@@ -1057,7 +1057,7 @@ function planLineupSlides(matrix, opt){
     }
   }
 
-  const leftX = 0.24, yColW = 0.88, gridW = 12.85 - yColW, gridTop = 0.66, colHeadH = 0.48, bodyBottom = 7.10;
+  const leftX = 0.24, yColW = 0.98, gridW = 12.85 - yColW, gridTop = 0.66, colHeadH = 0.48, bodyBottom = 7.10;
   let overflowCells = 0, overflowCards = 0, hiddenWfCards = 0, twoRowCells = 0, totalCards = 0;
 
   const pages = slideSpecs.map((sp, si) => {
@@ -1137,6 +1137,9 @@ function planLineupSlides(matrix, opt){
 
   return {
     prefs, emptyRowsMode, multiBrand, showBrand,
+    totalScopeU: (matrix && matrix.totalScopeU) || 0,
+    maxBandShareU: (matrix && matrix.maxBandShareU) || 0,
+    focusLabel: (matrix && matrix.focusLabel) || '',
     totalPages: pages.length, colPageCount, totalCards,
     overflowCells, overflowCards, hiddenWfCards, twoRowCells,
     pages,
@@ -1205,7 +1208,7 @@ function buildLineupSlideRenderers(mediaList, matrix, opt, appVer){
       fill: 'F1F5F9', stroke: 'CBD5E1', strokeW: 0.5, padX: 0.04, padY: 0.02, valign: 'ctr',
       paragraphs: [
         {text: '价格档', size: 8.0, bold: true, color: PALETTE.ink, align: 'ctr'},
-        {text: '均价 · EUR', size: 6.8, color: PALETTE.muted, align: 'ctr'},
+        {text: '均价 · 大盘权重', size: 6.4, color: PALETTE.muted, align: 'ctr'},
       ],
     });
 
@@ -1262,11 +1265,66 @@ function buildLineupSlideRenderers(mediaList, matrix, opt, appVer){
       const ry = bodyTop + ri * rowH;
       const rowBg = ri % 2 === 1 ? 'F8FAFC' : PALETTE.white;
 
+      const hasBandWt = plan.totalScopeU > 0 && row.bandMktU != null && rowH >= 0.44;
+      const bandPct = (row.bandShareU || 0) * 100;
+      const isKeyBand = bandPct >= 15;
+      const bandPars = [{
+        text: row.band.label,
+        size: rowH < 0.56 ? 6.8 : 7.6,
+        bold: true,
+        color: row.isEmpty ? PALETTE.muted : PALETTE.ink,
+        align: 'ctr',
+        spaceAfter: hasBandWt ? 1 : 0,
+      }];
+      if(hasBandWt){
+        bandPars.push({
+          text: row.bandMktU > 0 ? `大盘 ${bandPct.toFixed(1)}%` : '大盘 0%',
+          size: rowH < 0.56 ? 5.6 : 6.2,
+          bold: isKeyBand,
+          color: isKeyBand ? PALETTE.titleBlue : PALETTE.muted,
+          align: 'ctr',
+        });
+        if(rowH >= 0.64 && plan.focusLabel && row.bandMktU > 0 && row.bandFocusShareU != null){
+          const fPct = row.bandFocusShareU * 100;
+          const isZeroKey = row.bandFocusU === 0 && (row.bandShareU || 0) >= 0.08;
+          bandPars.push({
+            text: `${truncateVisual(plan.focusLabel, 6)} ${fPct.toFixed(0)}%`,
+            size: 5.8,
+            bold: isZeroKey,
+            color: isZeroKey ? 'B45309' : PALETTE.ink2,
+            align: 'ctr',
+          });
+        }
+      }
       sb.addRect(`LuBand_${ri}`, {
         x: inEmu(leftX), y: inEmu(ry), w: inEmu(yColW), h: inEmu(rowH),
-        fill: 'F8FAFC', stroke: 'CBD5E1', strokeW: 0.5, padX: 0.03, padY: 0.01, valign: 'ctr',
-        paragraphs: [{text: row.band.label, size: rowH < 0.56 ? 7.0 : 7.8, bold: true, color: row.isEmpty ? PALETTE.muted : PALETTE.ink, align: 'ctr'}],
+        fill: 'F8FAFC', stroke: 'CBD5E1', strokeW: 0.5, padX: 0.03, padY: 0.02, valign: hasBandWt ? 't' : 'ctr',
+        paragraphs: bandPars,
       });
+      if(hasBandWt && plan.maxBandShareU > 0 && rowH >= 0.48){
+        const bPad = 0.07;
+        const bW = Math.max(0.20, yColW - bPad * 2);
+        const bY = ry + rowH - 0.075;
+        const rel = Math.max(0, Math.min(1, (row.bandShareU || 0) / plan.maxBandShareU));
+        sb.addRect(`LuBandBarBg_${ri}`, {
+          x: inEmu(leftX + bPad), y: inEmu(bY), w: inEmu(bW), h: inEmu(0.032),
+          fill: 'E2E8F0', round: true, adj: 50000,
+        });
+        if(rel > 0.01){
+          const mW = Math.max(0.035, bW * rel);
+          sb.addRect(`LuBandBarM_${ri}`, {
+            x: inEmu(leftX + bPad), y: inEmu(bY), w: inEmu(mW), h: inEmu(0.032),
+            fill: isKeyBand ? '60A5FA' : '93C5FD', round: true, adj: 50000,
+          });
+          if(plan.focusLabel && row.bandFocusShareU > 0.01){
+            const fW = Math.max(0.025, mW * Math.max(0, Math.min(1, row.bandFocusShareU)));
+            sb.addRect(`LuBandBarF_${ri}`, {
+              x: inEmu(leftX + bPad), y: inEmu(bY), w: inEmu(fW), h: inEmu(0.032),
+              fill: PALETTE.titleBlue, round: true, adj: 50000,
+            });
+          }
+        }
+      }
 
       pageCols.forEach((c, ci) => {
         const cx = colXs[ci], cw = colWs[ci];

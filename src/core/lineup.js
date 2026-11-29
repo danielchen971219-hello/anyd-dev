@@ -246,6 +246,108 @@ function formatLaunchYm(input){
   return '';
 }
 
+function parseLaunchYearMonth(input){
+  const s = typeof input === 'string' ? input.trim() : formatLaunchYm(input);
+  if(!s) return null;
+  const m = s.match(/^(\d{4})(?:\.(\d{1,2}))?$/);
+  if(!m) return null;
+  const y = +m[1];
+  const mo = m[2] != null ? +m[2] : null;
+  if(y <= 1990 || y >= 2100) return null;
+  if(mo != null && (mo < 1 || mo > 12)) return null;
+  return {y, m: mo};
+}
+
+const SPOTLIGHT_LENSES = [
+  {
+    id: 'new12m',
+    label: '近12月新品',
+    hex: '2563EB',
+    tip: '近 12 个月上市，或同期无销量的当期新品',
+    test(card, ctx){
+      if(!card) return false;
+      if(card.isNew) return true;
+      const ym = parseLaunchYearMonth(card.launchYm || card.attr || card);
+      if(!ym) return false;
+      const ref = Number(ctx && ctx.refYm);
+      if(!Number.isFinite(ref) || ref < 199001) return false;
+      const refY = Math.floor(ref / 100), refM = ref % 100;
+      if(ym.m == null) return ym.y >= refY || (refM <= 6 && ym.y >= refY - 1);
+      const diff = (refY - ym.y) * 12 + (refM - ym.m);
+      return diff >= 0 && diff <= 12;
+    },
+  },
+  {
+    id: 'eecHigh',
+    label: '高能效 A–C',
+    hex: '15803D',
+    tip: '能效等级为 A / B / C（含旧标 A+ 及以上）',
+    test(card){
+      const eec = String((card && card.eec) || '').trim();
+      return /^(A\+*|B|C)$/i.test(eec);
+    },
+  },
+  {
+    id: 'growing',
+    label: '同比正增长',
+    hex: '0F766E',
+    group: 'yoy',
+    tip: '销量同比增幅 > +0.5%',
+    test(card){
+      return !!(card && Number.isFinite(card.gr) && card.gr > 0.005);
+    },
+  },
+  {
+    id: 'declining',
+    label: '同比下滑',
+    hex: 'DC2626',
+    group: 'yoy',
+    tip: '销量同比跌幅超过 -5%',
+    test(card){
+      return !!(card && Number.isFinite(card.gr) && card.gr < -0.05);
+    },
+  },
+  {
+    id: 'leader',
+    label: '主销领跑',
+    hex: 'D97706',
+    tip: '每列内量额双首 / 销量第1 / 销额第1',
+    test(card){
+      return !!(card && card.badge);
+    },
+  },
+  {
+    id: 'largeVol',
+    label: '大容积 ≥400L',
+    hex: '6D28D9',
+    tip: '总容积达到 400L 及以上',
+    test(card){
+      return !!(card && Number.isFinite(card.vol) && card.vol >= 400);
+    },
+  },
+];
+const SPOTLIGHT_LENS_MAP = new Map(SPOTLIGHT_LENSES.map(l => [l.id, l]));
+
+function matchSpotlightLenses(card, activeIds, ctx){
+  if(!activeIds) return true;
+  const ids = activeIds instanceof Set ? [...activeIds] : (Array.isArray(activeIds) ? activeIds : []);
+  if(!ids.length) return true;
+  for(const id of ids){
+    const def = SPOTLIGHT_LENS_MAP.get(id);
+    if(def && !def.test(card, ctx)) return false;
+  }
+  return true;
+}
+
+function summarizeSpotlightLenses(cards, ctx){
+  const list = Array.isArray(cards) ? cards : [];
+  return SPOTLIGHT_LENSES.map(def => {
+    let count = 0;
+    for(const c of list){ if(def.test(c, ctx)) count++; }
+    return {id: def.id, label: def.label, hex: def.hex, group: def.group || '', tip: def.tip, count};
+  });
+}
+
 function formatUnitsShort(u){
   const n = Number(u);
   if(!Number.isFinite(n)) return '—';
@@ -441,7 +543,7 @@ const CARD_TONES = {
 const CARD_FIELDS = [
   {id: 'model',    label: '型号',       sample: 'HFR79F18DNMB', tone: 'ink',    bold: true,  required: true},
   {id: 'eecVol',   label: '能效 / 容积', sample: 'C/700L',       tone: 'green',  bold: true},
-  {id: 'dims',     label: '尺寸 W*D*H', sample: '905*738*1825', tone: 'muted',  bold: false, small: true},
+  {id: 'dims',     label: '尺寸 W*D*H', sample: '905*738*1825', tone: 'slate',  bold: false, small: true},
   {id: 'asp',      label: '价格 ASP',   sample: 'ASP:1499€',    tone: 'blue',   bold: true},
   {id: 'units',    label: '销量 Units', sample: 'Units: 9.46K', tone: 'orange', bold: true,  yoy: true},
   {id: 'launch',   label: '上市时间',   sample: '2026.7',       tone: 'slate',  bold: false},
@@ -878,11 +980,30 @@ function buildMatrix(items, allScopeRows, opt){
   const hasHaier = cards.some(c => /haier/i.test(c.brand || '') || /haier/i.test(c.group || ''));
   const focusLabel = focusRaw || (multiBrand && hasHaier ? 'Haier' : '');
   const fvLower = focusLabel.toLowerCase();
+  const matchFocus = r => {
+    if(!fvLower) return false;
+    const b = String(r.brand || '').toLowerCase();
+    const g = String(r.group || '').toLowerCase();
+    return b === fvLower || g === fvLower || (fvLower === 'haier' && (/haier/i.test(b) || /haier/i.test(g)));
+  };
   if(fvLower){
     for(const card of cards){
-      card.isFocus = String(card.brand || '').toLowerCase() === fvLower
-        || String(card.group || '').toLowerCase() === fvLower
-        || (fvLower === 'haier' && (/haier/i.test(card.brand || '') || /haier/i.test(card.group || '')));
+      card.isFocus = matchFocus(card);
+    }
+  }
+
+  let totalScopeU = 0, totalScopeE = 0;
+  const bandTotals = bands.map(() => ({u: 0, e: 0, focusU: 0}));
+  for(const r of allScopeRows){
+    const ru = Number.isFinite(r.u) ? r.u : 0;
+    const re = Number.isFinite(r.e) ? r.e : 0;
+    totalScopeU += ru;
+    totalScopeE += re;
+    const bi = matchPriceBand(r.asp, bands);
+    if(bi >= 0){
+      bandTotals[bi].u += ru;
+      bandTotals[bi].e += re;
+      if(fvLower && matchFocus(r)) bandTotals[bi].focusU += ru;
     }
   }
 
@@ -893,8 +1014,15 @@ function buildMatrix(items, allScopeRows, opt){
       return {colKey: c.key, cards: list, mktU: cmk ? cmk.u : 0, mktE: cmk ? cmk.e : 0};
     });
     const hasAny = cells.some(cell => cell.cards.length > 0);
-    return {band: b, bandIdx: bi, cells, isEmpty: !hasAny};
+    const bt = bandTotals[bi];
+    const bandMktU = bt ? bt.u : 0;
+    const bandMktE = bt ? bt.e : 0;
+    const bandShareU = totalScopeU > 0 ? bandMktU / totalScopeU : 0;
+    const bandFocusU = bt ? bt.focusU : 0;
+    const bandFocusShareU = (focusLabel && bandMktU > 0) ? (bandFocusU / bandMktU) : null;
+    return {band: b, bandIdx: bi, cells, isEmpty: !hasAny, bandMktU, bandMktE, bandShareU, bandFocusU, bandFocusShareU};
   });
+  const maxBandShareU = allRows.reduce((mx, r) => Math.max(mx, r.bandShareU || 0), 0);
   const rows = filterMatrixRows(allRows, emptyRowsMode);
 
   const totalMembers = cards.reduce((s, c) => s + c.members.length, 0);
@@ -904,6 +1032,9 @@ function buildMatrix(items, allScopeRows, opt){
     emptyRowsMode,
     multiBrand,
     focusLabel,
+    totalScopeU,
+    totalScopeE,
+    maxBandShareU,
     bands,
     cols: activeCols,
     superGroups: hasSuperGroups ? superGroups : [],
@@ -1031,6 +1162,10 @@ const api = {
   formatDimsMm,
   formatDimsCompact,
   formatLaunchYm,
+  parseLaunchYearMonth,
+  SPOTLIGHT_LENSES,
+  matchSpotlightLenses,
+  summarizeSpotlightLenses,
   formatUnitsShort,
   formatEurShort,
   formatFeatureTags,

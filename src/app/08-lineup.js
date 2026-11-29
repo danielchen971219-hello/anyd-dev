@@ -19,6 +19,7 @@ function luBrandColor(brand){
 
 let LINEUPS=[], LINEUP_ACTIVE='', LINEUP_VIEW='matrix', LINEUP_PRESENT=false;
 let LINEUP_PK_REF='', LINEUP_PK_DIFF=false, LINEUP_PK_METRIC='u', LINEUP_SPOTLIGHT='';
+const LINEUP_LENSES=new Set();
 let LINEUP_PK_ORDER=[], LINEUP_PK_SCROLL_X=0, LINEUP_MX_SCROLL_X=0;
 let LINEUP_PK_CHART=null, LINEUP_PK_RO=null;
 const LINEUP_SEL=new Set();
@@ -234,6 +235,8 @@ function loadLineups(){
   const savedAct=ls.get('lineupActive','');
   LINEUP_ACTIVE=LINEUPS.some(x=>x.id===savedAct)?savedAct:(LINEUPS[0]?.id||'');
   LINEUP_SEL.clear();
+  LINEUP_LENSES.clear();
+  LINEUP_SPOTLIGHT='';
   LINEUP_PK_ORDER=[];
   updateLineupCount();
 }
@@ -483,6 +486,8 @@ function luAutoSeed(perCell,rankBy){
   });
   lu.items=picked.map(p=>({id:'it_'+uid(), members:p.members, name:''}));
   LINEUP_SEL.clear();
+  LINEUP_LENSES.clear();
+  LINEUP_SPOTLIGHT='';
   LINEUP_PK_ORDER=[];
   saveLineups();
   toast(`已按当前范围初选 ${lu.items.length} 个主力型号（每格 Top ${perCell}）`);
@@ -695,7 +700,7 @@ function renderLineupPngBlob(lu,matrix,overridePrefs,overrideEm){
     ctx.textAlign='center'; ctx.fillStyle='#1d1d1f'; ctx.font=`700 11px ${ff}`;
     ctx.fillText('价格档',px(pg.leftX+pg.yColW/2),py(pg.gridTop+(pg.superH+pg.colHeadH)/2-0.08));
     ctx.fillStyle='#64748b'; ctx.font=`500 9.5px ${ff}`;
-    ctx.fillText('均价·EUR',px(pg.leftX+pg.yColW/2),py(pg.gridTop+(pg.superH+pg.colHeadH)/2+0.09));
+    ctx.fillText('均价 · 大盘权重',px(pg.leftX+pg.yColW/2),py(pg.gridTop+(pg.superH+pg.colHeadH)/2+0.09));
 
     // 双层一级表头
     if(pg.hasSuper){
@@ -736,8 +741,40 @@ function renderLineupPngBlob(lu,matrix,overridePrefs,overrideEm){
       ctx.fillStyle='#f8fafc'; ctx.strokeStyle='#cbd5e1'; ctx.lineWidth=0.7;
       ctx.fillRect(px(pg.leftX),py(ry),px(pg.yColW),px(pg.rowH));
       ctx.strokeRect(px(pg.leftX),py(ry),px(pg.yColW),px(pg.rowH));
-      ctx.textAlign='center'; ctx.fillStyle=row.isEmpty?'#94a3b8':'#1d1d1f'; ctx.font=`700 10.5px ${ff}`;
-      ctx.fillText(row.band.label,px(pg.leftX+pg.yColW/2),py(ry+pg.rowH/2));
+      const hasWt=plan.totalScopeU>0&&row.bandMktU!=null&&pg.rowH>=0.44;
+      const bPct=(row.bandShareU||0)*100;
+      const isKey=bPct>=15;
+      const showFoc=hasWt&&pg.rowH>=0.64&&plan.focusLabel&&row.bandMktU>0&&row.bandFocusShareU!=null;
+      ctx.textAlign='center'; ctx.textBaseline='middle';
+      if(hasWt){
+        const cxY=px(pg.leftX+pg.yColW/2);
+        const topOff=showFoc?0.16:0.19;
+        ctx.fillStyle=row.isEmpty?'#94a3b8':'#1d1d1f'; ctx.font=`700 ${pg.rowH<0.56?9.5:10.5}px ${ff}`;
+        ctx.fillText(clipText(row.band.label,px(pg.yColW-0.08),ctx.font),cxY,py(ry+topOff));
+        ctx.fillStyle=isKey?'#015aaa':'#64748b'; ctx.font=`${isKey?'700':'500'} ${pg.rowH<0.56?8.2:8.8}px ${ff}`;
+        ctx.fillText(row.bandMktU>0?`大盘 ${bPct.toFixed(1)}%`:'大盘 0%',cxY,py(ry+topOff+0.15));
+        if(showFoc){
+          const isZeroKey=row.bandFocusU===0&&(row.bandShareU||0)>=0.08;
+          ctx.fillStyle=isZeroKey?'#b45309':'#475569'; ctx.font=`${isZeroKey?'700':'500'} 8.2px ${ff}`;
+          ctx.fillText(clipText(`${plan.focusLabel} ${(row.bandFocusShareU*100).toFixed(0)}%`,px(pg.yColW-0.08),ctx.font),cxY,py(ry+topOff+0.29));
+        }
+        if(plan.maxBandShareU>0&&pg.rowH>=0.48){
+          const bp=0.07, bw=Math.max(0.20,pg.yColW-bp*2), by=ry+pg.rowH-0.08;
+          const rel=Math.max(0,Math.min(1,(row.bandShareU||0)/plan.maxBandShareU));
+          ctx.fillStyle='#e2e8f0'; rrect(px(pg.leftX+bp),py(by),px(bw),3.5,2); ctx.fill();
+          if(rel>0.01){
+            const mw=Math.max(0.035,bw*rel);
+            ctx.fillStyle=isKey?'#60a5fa':'#93c5fd'; rrect(px(pg.leftX+bp),py(by),px(mw),3.5,2); ctx.fill();
+            if(plan.focusLabel&&row.bandFocusShareU>0.01){
+              const fw=Math.max(0.025,mw*Math.max(0,Math.min(1,row.bandFocusShareU)));
+              ctx.fillStyle='#015aaa'; rrect(px(pg.leftX+bp),py(by),px(fw),3.5,2); ctx.fill();
+            }
+          }
+        }
+      }else{
+        ctx.fillStyle=row.isEmpty?'#94a3b8':'#1d1d1f'; ctx.font=`700 10.5px ${ff}`;
+        ctx.fillText(row.band.label,px(pg.leftX+pg.yColW/2),py(ry+pg.rowH/2));
+      }
 
       pg.cols.forEach((c,ci)=>{
         const cx=pg.colXs[ci], cw=pg.colWs[ci];
@@ -1652,11 +1689,20 @@ function renderLineupMatrix(host,lu,mr,matrix,hiddenCount){
     return;
   }
 
-  // 统计当前矩阵中的品牌分布，提供一键聚光灯高亮条
+  // 统计当前矩阵中的品牌分布与多维透视镜，支持正交叠加高亮
   const brandCnt=new Map();
   matrix.cards.forEach(c=>{ const b=c.brand||'其他'; brandCnt.set(b,(brandCnt.get(b)||0)+1); });
   const brands=[...brandCnt.entries()].sort((a,b)=>b[1]-a[1]);
   if(LINEUP_SPOTLIGHT&&!brandCnt.has(LINEUP_SPOTLIGHT)) LINEUP_SPOTLIGHT='';
+
+  const [, hiIdx]=resolvePeriod(luEffectivePeriod(lu));
+  const refYm=(DS&&Number.isFinite(DS.baseA)&&Number.isFinite(hiIdx))?ymOfA(DS.baseA+hiIdx):null;
+  const lensCtx={refYm};
+  const lensSummary=AnyDLineup.summarizeSpotlightLenses(matrix.cards,lensCtx);
+  const visibleLenses=lensSummary.filter(l=>l.count>0||LINEUP_LENSES.has(l.id));
+  const hasSpotFilter=!!(LINEUP_SPOTLIGHT||LINEUP_LENSES.size);
+  const cardSpotMatch=card=>(!LINEUP_SPOTLIGHT||(card.brand||'其他')===LINEUP_SPOTLIGHT)&&AnyDLineup.matchSpotlightLenses(card,LINEUP_LENSES,lensCtx);
+  const hitCount=hasSpotFilter?matrix.cards.reduce((s,c)=>s+(cardSpotMatch(c)?1:0),0):matrix.cards.length;
 
   const title=lu.title.trim()||luDefaultTitle(lu);
   const board=h('section',{class:'lu-board'});
@@ -1671,10 +1717,38 @@ function renderLineupMatrix(host,lu,mr,matrix,hiddenCount){
       onclick:()=>{ LINEUP_SPOTLIGHT=LINEUP_SPOTLIGHT===b?'':b; renderLineupTab(); },
     },h('i',{class:'lu-sdot'}),b,h('em',null,String(n))))):null;
 
+  const lensBar=visibleLenses.length?h('div',{class:'lu-spot lu-lenses'},
+    h('span',{class:'lu-spot-label'},'多维透视'),
+    ...visibleLenses.map(l=>{
+      const on=LINEUP_LENSES.has(l.id);
+      return h('button',{
+        type:'button',
+        class:'lu-spot-btn'+(on?' on':''),
+        'aria-pressed':String(on),
+        'data-tip':l.tip||null,
+        style:`--lu-brand:#${l.hex}`,
+        onclick:()=>{
+          hideTip();
+          if(on){
+            LINEUP_LENSES.delete(l.id);
+          }else{
+            if(l.group){
+              lensSummary.forEach(o=>{ if(o.group===l.group&&o.id!==l.id) LINEUP_LENSES.delete(o.id); });
+            }
+            LINEUP_LENSES.add(l.id);
+          }
+          renderLineupTab();
+        },
+      },h('i',{class:'lu-sdot'}),l.label,h('em',null,String(l.count)));
+    }),
+    hasSpotFilter?h('span',{class:'lu-lens-hit'+(hitCount===0?' zero':'')},`命中 ${hitCount}/${matrix.cards.length}`):null,
+    hasSpotFilter?h('button',{type:'button',class:'link lu-spot-reset',onclick:()=>{ LINEUP_SPOTLIGHT=''; LINEUP_LENSES.clear(); renderLineupTab(); }},'重置'):null):null;
+
   board.append(h('div',{class:'lu-board-hd'},
     h('div',{class:'lu-board-tl'},
       h('h2',null,title),
-      spotBar),
+      spotBar,
+      lensBar),
     h('div',{class:'lu-board-meta'},
       h('b',null,`${matrix.cols.length} 列 · ${matrix.seriesCount} 系列`),
       h('span',null,`${matrix.memberCount} 款型号`+(hiddenCount?` · ${hiddenCount} 款不在当前范围`:'')))));
@@ -1688,7 +1762,7 @@ function renderLineupMatrix(host,lu,mr,matrix,hiddenCount){
   const wfScale=extraFields>=3?0.64:extraFields>=1?0.58:0.54;
   const tbl=h('table',{class:'lu-table',style:`--lu-cols:${matrix.cols.length};--lu-card-w:${cardW}px`});
   const thead=h('thead');
-  const priceHead=rows=>h('th',{class:'lu-yhead',rowspan:rows,scope:'col'},h('span',null,'价格档'),h('small',null,'均价 · EUR'));
+  const priceHead=rows=>h('th',{class:'lu-yhead',rowspan:rows,scope:'col'},h('span',null,'价格档'),h('small',null,'均价 · 大盘权重'));
   if(matrix.superGroups.length){
     const tr0=h('tr',{class:'lu-tr-super'},priceHead('2'));
     matrix.superGroups.forEach(g=>{
@@ -1757,7 +1831,24 @@ function renderLineupMatrix(host,lu,mr,matrix,hiddenCount){
     const tr=h('tr',row.isEmpty?{class:'lu-row-empty'}:null);
     const range=luBandLabel(row.band);
     const customLabel=normalizedBandLabel(row.band.label)!==normalizedBandLabel(range)?row.band.label:null;
-    tr.append(h('th',{class:'lu-band',scope:'row'},range,customLabel?h('small',null,customLabel):null));
+    let wtNode=null, bandTip='';
+    if(matrix.totalScopeU>0&&row.bandMktU!=null){
+      const bPct=(row.bandShareU||0)*100;
+      const isKey=bPct>=15;
+      const relPct=matrix.maxBandShareU>0?Math.max(0,Math.min(100,(row.bandShareU||0)/matrix.maxBandShareU*100)):0;
+      const hasFocus=!!(matrix.focusLabel&&row.bandMktU>0&&row.bandFocusShareU!=null);
+      const fPct=hasFocus?row.bandFocusShareU*100:0;
+      const isZeroKey=hasFocus&&row.bandFocusU===0&&(row.bandShareU||0)>=0.08;
+      bandTip=`价格档 ${range}：全范围大盘 ${nf0.format(Math.round(row.bandMktU))} 台（占全盘 ${bPct.toFixed(1)}%）`
+        +(hasFocus?`\n${matrix.focusLabel} 在该档销量 ${nf0.format(Math.round(row.bandFocusU))} 台（该档份额 ${fPct.toFixed(1)}%）`:'');
+      wtNode=h('div',{class:'lu-band-wt'},
+        h('div',{class:'lu-band-stat'+(isKey?' key':'')},row.bandMktU>0?`大盘 ${bPct.toFixed(1)}% · ${AnyDLineup.formatUnitsShort(row.bandMktU)}`:'大盘 0'),
+        hasFocus?h('div',{class:'lu-band-focus'+(isZeroKey?' zero':'')},`${matrix.focusLabel} ${fPct.toFixed(1)}%`):null,
+        h('div',{class:'lu-band-bar'},
+          relPct>0?h('span',{class:'lu-band-bar-m'+(isKey?' key':''),style:`width:${Math.max(3,relPct).toFixed(1)}%`},
+            hasFocus&&fPct>0?h('i',{class:'lu-band-bar-f',style:`width:${Math.max(4,Math.min(100,fPct)).toFixed(1)}%`}):null):null));
+    }
+    tr.append(h('th',{class:'lu-band',scope:'row',title:bandTip||null},range,customLabel?h('small',null,customLabel):null,wtNode));
     row.cells.forEach(cell=>{
       const oppOn=prefs.showOppGaps&&!cell.cards.length&&cell.mktU>0;
       const td=h('td',{class:'lu-cell'+(oppOn?' opp':'')});
@@ -1767,7 +1858,7 @@ function renderLineupMatrix(host,lu,mr,matrix,hiddenCount){
           const clr=luBrandColor(card.brand);
           const sel=LINEUP_SEL.has(card.id);
           const isFocus=!!(prefs.focusHighlight&&matrix.multiBrand&&card.isFocus);
-          const spotMatch=!LINEUP_SPOTLIGHT||(card.brand||'其他')===LINEUP_SPOTLIGHT;
+          const spotMatch=cardSpotMatch(card);
           const cb=h('input',{type:'checkbox',class:'lu-cb',checked:sel,title:'勾选合并系列或定向 PK','aria-label':`选择 ${card.displayName}`});
           cb.onclick=e=>{ e.stopPropagation(); if(cb.checked) LINEUP_SEL.add(card.id); else LINEUP_SEL.delete(card.id); renderLineupTab(); };
 
@@ -1791,7 +1882,7 @@ function renderLineupMatrix(host,lu,mr,matrix,hiddenCount){
           });
 
           const el=h('article',{
-            class:'lu-card'+(sel?' on':'')+(card.badge?' leader':'')+(isFocus?' is-focus':'')+(spotMatch?'':' dim')+(showBrand||isBi?'':' no-brand'),
+            class:'lu-card'+(sel?' on':'')+(card.badge?' leader':'')+(isFocus?' is-focus':'')+(spotMatch?(hasSpotFilter?' spot-hit':''):' dim')+(showBrand||isBi?'':' no-brand'),
             style:`--lu-brand:${clr}`,
             title:`${card.brand} ${card.displayName}${card.members.length>1?'\n成员：'+card.members.join(', '):''}`,
           },
@@ -2198,16 +2289,16 @@ function renderLineupTab(){
     h('button',{class:'btn sm primary',onclick:()=>setLineupPresent(false)},'退出全屏')));
 
   // 主控制栏（精简、无前缀废话、无多余括号数字）
-  const presetSel=h('select',{class:'inp sm lu-preset-sel',title:'切换阵容',onchange:e=>{ LINEUP_ACTIVE=e.target.value; LINEUP_SEL.clear(); LINEUP_SPOTLIGHT=''; LINEUP_PK_ORDER=[]; saveLineups(); renderLineupTab(); }});
+  const presetSel=h('select',{class:'inp sm lu-preset-sel',title:'切换阵容',onchange:e=>{ LINEUP_ACTIVE=e.target.value; LINEUP_SEL.clear(); LINEUP_SPOTLIGHT=''; LINEUP_LENSES.clear(); LINEUP_PK_ORDER=[]; saveLineups(); renderLineupTab(); }});
   LINEUPS.forEach(x=>presetSel.append(h('option',{value:x.id,selected:x.id===lu.id},x.name)));
 
   const hasCustomCols=!!(lu.colOrder&&lu.colOrder[lu.axisMode]&&lu.colOrder[lu.axisMode].length);
   const presetBtn=h('button',{class:'btn sm icon-txt',title:'阵容管理',onclick:e=>menu(e.currentTarget,{title:lu.name},[
-    {label:'＋ 新建阵容',fn:()=>{ const n=prompt('新阵容名称：','新对阵阵容'); if(!n||!n.trim()) return; const nl=makeDefaultLineup(n.trim()); LINEUPS.push(nl); LINEUP_ACTIVE=nl.id; LINEUP_SEL.clear(); LINEUP_SPOTLIGHT=''; LINEUP_PK_ORDER=[]; saveLineups(); renderLineupTab(); }},
+    {label:'＋ 新建阵容',fn:()=>{ const n=prompt('新阵容名称：','新对阵阵容'); if(!n||!n.trim()) return; const nl=makeDefaultLineup(n.trim()); LINEUPS.push(nl); LINEUP_ACTIVE=nl.id; LINEUP_SEL.clear(); LINEUP_SPOTLIGHT=''; LINEUP_LENSES.clear(); LINEUP_PK_ORDER=[]; saveLineups(); renderLineupTab(); }},
     {label:'重命名',fn:()=>{ const n=prompt('阵容名称：',lu.name); if(!n||!n.trim()) return; lu.name=n.trim(); saveLineups(); renderLineupTab(); }},
     {label:'复制阵容',fn:()=>{ const cp=clone(lu); cp.id='lu_'+uid(); cp.name=lu.name+'（副本）'; LINEUPS.push(cp); LINEUP_ACTIVE=cp.id; LINEUP_PK_ORDER=[]; saveLineups(); renderLineupTab(); }},
     ...(hasCustomCols?[{label:'↺ 恢复默认列序',fn:()=>{ delete lu.colOrder[lu.axisMode]; saveLineups(); renderLineupTab(); }}]:[]),
-    {label:'删除阵容',danger:true,fn:()=>{ if(LINEUPS.length<=1){ lu.items=[]; LINEUP_SEL.clear(); LINEUP_PK_ORDER=[]; saveLineups(); renderLineupTab(); return; } LINEUPS=LINEUPS.filter(x=>x.id!==lu.id); LINEUP_ACTIVE=LINEUPS[0].id; LINEUP_SEL.clear(); LINEUP_PK_ORDER=[]; saveLineups(); renderLineupTab(); }},
+    {label:'删除阵容',danger:true,fn:()=>{ if(LINEUPS.length<=1){ lu.items=[]; LINEUP_SEL.clear(); LINEUP_SPOTLIGHT=''; LINEUP_LENSES.clear(); LINEUP_PK_ORDER=[]; saveLineups(); renderLineupTab(); return; } LINEUPS=LINEUPS.filter(x=>x.id!==lu.id); LINEUP_ACTIVE=LINEUPS[0].id; LINEUP_SEL.clear(); LINEUP_SPOTLIGHT=''; LINEUP_LENSES.clear(); LINEUP_PK_ORDER=[]; saveLineups(); renderLineupTab(); }},
   ])},'⋯');
 
   const titleInp=h('input',{class:'inp sm lu-title-inp',placeholder:luDefaultTitle(lu),value:lu.title,title:'演示标题'});
@@ -2229,7 +2320,7 @@ function renderLineupTab(){
     {label:'每格 Top 2（主力 + 补充）',fn:()=>luAutoSeed(2,'both')},
     {label:'每格按销量 Top 1',fn:()=>luAutoSeed(1,'units')},
     {label:'每格按销额 Top 1',fn:()=>luAutoSeed(1,'eur')},
-    {label:'清空阵容',danger:true,fn:()=>{ lu.items=[]; LINEUP_SEL.clear(); LINEUP_SPOTLIGHT=''; LINEUP_PK_ORDER=[]; saveLineups(); renderLineupTab(); }},
+    {label:'清空阵容',danger:true,fn:()=>{ lu.items=[]; LINEUP_SEL.clear(); LINEUP_SPOTLIGHT=''; LINEUP_LENSES.clear(); LINEUP_PK_ORDER=[]; saveLineups(); renderLineupTab(); }},
   ])},'自动选品 ▾');
 
   const expBtn=h('button',{id:'luExportBtn',type:'button',class:'btn sm primary',disabled:!matrix.cards.length,title:'PPT 实时分页体检、16:9 预览、防乱版设置与一键导出 PPT / PNG / Excel',onclick:e=>openLineupExportPop(e.currentTarget,lu)},'导出 ▾');
