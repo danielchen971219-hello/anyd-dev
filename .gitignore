@@ -1,0 +1,7 @@
+dist/
+.backup/
+__pycache__/
+*.pyc
+.DS_Store
+AnyD工作台_*.html
+_anyd_tmp/

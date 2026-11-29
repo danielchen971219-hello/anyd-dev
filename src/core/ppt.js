@@ -1,0 +1,1532 @@
+/* src/ppt.js */
+/* AnyD 多维分析工作台 · 离线原生 PowerPoint (.pptx) 导出引擎（零外部依赖）
+   按《AnyD PPT 导出设计说明 v1》的务实首版边界实现：
+   - 16:9 宽屏（13.333 × 7.5 in），海尔/AnyD 蓝白视觉体系（#004C93 → #3D8AD0 渐变、#015AAA 标题蓝、#E9F1FB 浅蓝卡片）
+   - 标题、期间/市场/口径、KPI 卡片、AI 解读、数据要点、型号榜/数据表全部为原生可编辑 PPT 对象
+   - 图表采用高保真 PNG，自动读取 PNG 真实宽高并等比适配，不变形
+   - 型号榜 / 明细表按每页 8 行自动续页并重复表头；统一供报告页手动导出与智小能文件联动调用 */
+(function(root){
+'use strict';
+
+const IN = 914400; // 1 inch = 914,400 EMU
+const SLIDE_W = 12192000; // 13.3333 in
+const SLIDE_H = 6858000;  // 7.5 in
+const PPTX_MIME = 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
+
+const PALETTE = {
+  titleBlue: '015AAA',
+  gradDark: '004C93',
+  gradMid: '3D8AD0',
+  softBlue: 'E9F1FB',
+  altRow: 'F4F8FD',
+  border: 'D0E1F3',
+  line: 'E2E8F0',
+  tableInk: '163A5D',
+  ink: '1D1D1F',
+  ink2: '4A4945',
+  muted: '6B7280',
+  white: 'FFFFFF',
+  up: '0B7A35',
+  down: 'D03B3B',
+  warn: '9A6200',
+  warnBg: 'FEF7E6',
+};
+
+const FONT = 'Microsoft YaHei';
+
+const enc = new TextEncoder();
+
+function xmlEsc(s){
+  return String(s == null ? '' : s)
+    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function inEmu(inches){ return Math.round(inches * IN); }
+
+/* ============================== 纯 JS ZIP 打包器（STORE，支持 UTF-8 文件名） ============================== */
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for(let n = 0; n < 256; n++){
+    let c = n;
+    for(let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+    t[n] = c >>> 0;
+  }
+  return t;
+})();
+
+function crc32(bytes){
+  let c = 0xFFFFFFFF;
+  for(let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xFF] ^ (c >>> 8);
+  return (c ^ 0xFFFFFFFF) >>> 0;
+}
+
+function buildZipBytes(entries){
+  const parts = [], central = [];
+  let offset = 0;
+  for(const item of entries){
+    const name = enc.encode(item.name);
+    const data = typeof item.data === 'string' ? enc.encode(item.data) : item.data;
+    const crc = crc32(data);
+    const len = data.length;
+
+    const lh = new Uint8Array(30 + name.length);
+    const lhv = new DataView(lh.buffer);
+    lhv.setUint32(0, 0x04034B50, true);
+    lhv.setUint16(4, 20, true);      // version needed
+    lhv.setUint16(6, 0x0800, true);  // UTF-8 filename flag
+    lhv.setUint16(8, 0, true);       // STORE
+    lhv.setUint16(10, 0, true);
+    lhv.setUint16(12, 0x21, true);   // valid DOS date
+    lhv.setUint32(14, crc, true);
+    lhv.setUint32(18, len, true);
+    lhv.setUint32(22, len, true);
+    lhv.setUint16(26, name.length, true);
+    lhv.setUint16(28, 0, true);
+    lh.set(name, 30);
+    parts.push(lh, data);
+
+    const cd = new Uint8Array(46 + name.length);
+    const cdv = new DataView(cd.buffer);
+    cdv.setUint32(0, 0x02014B50, true);
+    cdv.setUint16(4, 20, true);
+    cdv.setUint16(6, 20, true);
+    cdv.setUint16(8, 0x0800, true);
+    cdv.setUint16(10, 0, true);
+    cdv.setUint16(12, 0, true);
+    cdv.setUint16(14, 0x21, true);
+    cdv.setUint32(16, crc, true);
+    cdv.setUint32(20, len, true);
+    cdv.setUint32(24, len, true);
+    cdv.setUint16(28, name.length, true);
+    cdv.setUint16(30, 0, true);
+    cdv.setUint16(32, 0, true);
+    cdv.setUint16(34, 0, true);
+    cdv.setUint16(36, 0, true);
+    cdv.setUint32(38, 0, true);
+    cdv.setUint32(42, offset, true);
+    cd.set(name, 46);
+    central.push(cd);
+
+    offset += lh.length + len;
+  }
+
+  let cdSize = 0;
+  for(const c of central) cdSize += c.length;
+  const eocd = new Uint8Array(22);
+  const ev = new DataView(eocd.buffer);
+  ev.setUint32(0, 0x06054B50, true);
+  ev.setUint16(4, 0, true);
+  ev.setUint16(6, 0, true);
+  ev.setUint16(8, entries.length, true);
+  ev.setUint16(10, entries.length, true);
+  ev.setUint32(12, cdSize, true);
+  ev.setUint32(16, offset, true);
+  ev.setUint16(20, 0, true);
+
+  const total = offset + cdSize + eocd.length;
+  const out = new Uint8Array(total);
+  let pos = 0;
+  for(const p of parts){ out.set(p, pos); pos += p.length; }
+  for(const c of central){ out.set(c, pos); pos += c.length; }
+  out.set(eocd, pos);
+  return out;
+}
+
+/* ============================== 图片解析（PNG DataURL → Uint8Array + 真实像素宽高） ============================== */
+function decodeDataUrl(url){
+  if(typeof url !== 'string') return null;
+  const m = /^data:image\/(png|jpeg|jpg);base64,(.+)$/i.exec(url.trim());
+  if(!m) return null;
+  const ext = m[1].toLowerCase() === 'png' ? 'png' : 'jpeg';
+  const b64 = m[2];
+  let bytes;
+  if(typeof Buffer !== 'undefined'){
+    bytes = new Uint8Array(Buffer.from(b64, 'base64'));
+  }else{
+    const bin = atob(b64);
+    bytes = new Uint8Array(bin.length);
+    for(let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  }
+  let w = 900, h = 500;
+  if(ext === 'png' && bytes.length >= 24 && bytes[0] === 0x89 && bytes[1] === 0x50){
+    const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const pw = dv.getUint32(16, false), ph = dv.getUint32(20, false);
+    if(pw > 0 && ph > 0){ w = pw; h = ph; }
+  }else if(ext === 'jpeg' && bytes.length >= 4 && bytes[0] === 0xFF && bytes[1] === 0xD8){
+    // 解析 JPEG SOF0/SOF2 帧头以获取真实像素宽高，避免竖版产品图变形
+    let i = 2;
+    while(i + 9 < bytes.length){
+      if(bytes[i] !== 0xFF){ i++; continue; }
+      const marker = bytes[i + 1];
+      if(marker === 0xD9 || marker === 0xDA) break;
+      const segLen = (bytes[i + 2] << 8) | bytes[i + 3];
+      if(segLen < 2) break;
+      if((marker >= 0xC0 && marker <= 0xC3) || (marker >= 0xC5 && marker <= 0xC7) || (marker >= 0xC9 && marker <= 0xCB)){
+        const ph = (bytes[i + 5] << 8) | bytes[i + 6];
+        const pw = (bytes[i + 7] << 8) | bytes[i + 8];
+        if(pw > 0 && ph > 0){ w = pw; h = ph; }
+        break;
+      }
+      i += 2 + segLen;
+    }
+  }
+  return {ext, bytes, w, h};
+}
+
+function fitContain(boxX, boxY, boxW, boxH, imgW, imgH){
+  const rBox = boxW / boxH, rImg = (imgW || 16) / (imgH || 9);
+  let w = boxW, h = boxH;
+  if(rImg > rBox){
+    h = Math.round(boxW / rImg);
+  }else{
+    w = Math.round(boxH * rImg);
+  }
+  return {
+    x: Math.round(boxX + (boxW - w) / 2),
+    y: Math.round(boxY + (boxH - h) / 2),
+    w: Math.max(1, w),
+    h: Math.max(1, h),
+  };
+}
+
+/* ============================== DrawingML 形状与排版原语 ============================== */
+function fontXml(name){
+  const f = xmlEsc(name || FONT);
+  return `<a:latin typeface="${f}"/><a:ea typeface="${f}"/><a:cs typeface="${f}"/>`;
+}
+
+function fillXml(fill){
+  if(!fill) return '<a:noFill/>';
+  if(fill.grad){
+    return `<a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="${fill.grad[0]}"/></a:gs><a:gs pos="100000"><a:srgbClr val="${fill.grad[1]}"/></a:gs></a:gsLst><a:lin ang="${fill.ang ?? 0}" scaled="1"/></a:gradFill>`;
+  }
+  return `<a:solidFill><a:srgbClr val="${fill}"/></a:solidFill>`;
+}
+
+function lineXml(stroke, widthPt, dash){
+  if(!stroke) return '<a:ln><a:noFill/></a:ln>';
+  const w = Math.round((widthPt || 0.75) * 12700);
+  const d = dash ? `<a:prstDash val="${dash}"/>` : '';
+  return `<a:ln w="${w}"><a:solidFill><a:srgbClr val="${stroke}"/></a:solidFill>${d}</a:ln>`;
+}
+
+function paragraphXml(p){
+  const algn = p.align || 'l';
+  const spcBef = p.spaceBefore ? `<a:spcBef><a:spcPts val="${Math.round(p.spaceBefore * 100)}"/></a:spcBef>` : '';
+  const spcAft = p.spaceAfter ? `<a:spcAft><a:spcPts val="${Math.round(p.spaceAfter * 100)}"/></a:spcAft>` : '';
+  const lnSpc = p.lineHeight ? `<a:lnSpc><a:spcPct val="${Math.round(p.lineHeight * 100000)}"/></a:lnSpc>` : '';
+  const bullet = p.bullet ? `<a:buFont typeface="${FONT}"/><a:buChar char="${xmlEsc(p.bullet)}"/>` : '<a:buNone/>';
+  const marL = p.bullet ? ' marL="200000" indent="-160000"' : '';
+  const runs = (p.runs || [{text: p.text || '', size: p.size, bold: p.bold, color: p.color, font: p.font}]).map(r => {
+    const sz = Math.round((r.size || p.size || 12) * 100);
+    const b = (r.bold ?? p.bold) ? ' b="1"' : '';
+    const clr = r.color || p.color || PALETTE.ink;
+    return `<a:r><a:rPr lang="zh-CN" altLang="en-US" sz="${sz}"${b} dirty="0"><a:solidFill><a:srgbClr val="${clr}"/></a:solidFill>${fontXml(r.font || p.font || FONT)}</a:rPr><a:t>${xmlEsc(r.text)}</a:t></a:r>`;
+  }).join('');
+  return `<a:p><a:pPr algn="${algn}"${marL}>${lnSpc}${spcBef}${spcAft}${bullet}</a:pPr>${runs}<a:endParaRPr lang="zh-CN" sz="${Math.round((p.size || 12) * 100)}"/></a:p>`;
+}
+
+function rectShape(id, name, o){
+  const geom = o.round ? `<a:prstGeom prst="roundRect"><a:avLst><a:gd name="adj" fmla="val ${o.adj ?? 4000}"/></a:avLst></a:prstGeom>` : '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>';
+  const padL = inEmu(o.padX ?? 0.12), padT = inEmu(o.padY ?? 0.08);
+  const anchor = o.valign || 't';
+  const paras = (o.paragraphs || []).map(paragraphXml).join('') || '<a:p><a:endParaRPr lang="zh-CN"/></a:p>';
+  return `<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="${xmlEsc(name)}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="${o.x}" y="${o.y}"/><a:ext cx="${o.w}" cy="${o.h}"/></a:xfrm>${geom}${fillXml(o.fill)}${lineXml(o.stroke, o.strokeW, o.strokeDash)}</p:spPr><p:txBody><a:bodyPr wrap="square" lIns="${padL}" tIns="${padT}" rIns="${padL}" bIns="${padT}" anchor="${anchor}"/><a:lstStyle/>${paras}</p:txBody></p:sp>`;
+}
+
+function picShape(id, name, rId, o){
+  return `<p:pic><p:nvPicPr><p:cNvPr id="${id}" name="${xmlEsc(name)}"/><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="${rId}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x="${o.x}" y="${o.y}"/><a:ext cx="${o.w}" cy="${o.h}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom>${lineXml(o.stroke, o.strokeW)}</p:spPr></p:pic>`;
+}
+
+function cellBorderXml(side, color){
+  return `<a:${side} w="6350" cap="flat" cmpd="sng" algn="ctr"><a:solidFill><a:srgbClr val="${color}"/></a:solidFill></a:${side}>`;
+}
+
+function tableShape(id, name, o){
+  const rows = o.rows || [];
+  if(!rows.length) return '';
+  const nCols = rows[0].length;
+  const colWidths = o.colWidths && o.colWidths.length === nCols
+    ? o.colWidths
+    : Array.from({length: nCols}, () => Math.floor(o.w / nCols));
+  // 修正最后列宽，确保与表格总宽完全一致
+  const sumExceptLast = colWidths.slice(0, -1).reduce((a, b) => a + b, 0);
+  colWidths[nCols - 1] = Math.max(100000, o.w - sumExceptLast);
+
+  const grid = colWidths.map(cw => `<a:gridCol w="${cw}"/>`).join('');
+  const headerH = inEmu(o.headerH ?? 0.36);
+  const bodyH = inEmu(o.rowH ?? 0.42);
+  const fontSize = o.fontSize ?? (nCols >= 9 ? 9.5 : 10.5);
+
+  const trXml = rows.map((row, ri) => {
+    const isHead = ri === 0;
+    const rh = isHead ? headerH : bodyH;
+    const bg = isHead ? PALETTE.gradDark : (ri % 2 === 0 ? PALETTE.altRow : PALETTE.white);
+    const tcXml = row.map((val, ci) => {
+      const txt = String(val == null ? '—' : val);
+      const isLeft = o.leftCols ? o.leftCols.has(ci) : (ci === 0);
+      const align = isLeft ? 'l' : 'r';
+      let color = isHead ? PALETTE.white : PALETTE.tableInk;
+      if(!isHead && (/^[+]/.test(txt) && /(%|pp)$/.test(txt) || txt === '✓ 有')) color = PALETTE.up;
+      else if(!isHead && /^[-−]/.test(txt) && /(%|pp)$/.test(txt)) color = PALETTE.down;
+      else if(!isHead && txt === '–') color = PALETTE.muted;
+      const isGrpRow = !isHead && ci === 0 && /^【.+】$/.test(txt);
+      const cellBg = isGrpRow ? PALETTE.softBlue : bg;
+      if(isGrpRow) color = PALETTE.titleBlue;
+      const cellPara = paragraphXml({
+        text: txt,
+        size: isHead ? Math.max(9, fontSize - 0.5) : fontSize,
+        bold: isHead || ci === 0 || txt === '✓ 有',
+        color,
+        align,
+      });
+      const bClr = isHead ? PALETTE.gradDark : PALETTE.border;
+      return `<a:tc><a:txBody><a:bodyPr wrap="square" lIns="54000" tIns="36000" rIns="54000" bIns="36000" anchor="ctr"/><a:lstStyle/>${cellPara}</a:txBody><a:tcPr anchor="ctr">${cellBorderXml('lnL', bClr)}${cellBorderXml('lnR', bClr)}${cellBorderXml('lnT', bClr)}${cellBorderXml('lnB', bClr)}<a:solidFill><a:srgbClr val="${cellBg}"/></a:solidFill></a:tcPr></a:tc>`;
+    }).join('');
+    return `<a:tr h="${rh}">${tcXml}</a:tr>`;
+  }).join('');
+
+  return `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="${id}" name="${xmlEsc(name)}"/><p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="${o.x}" y="${o.y}"/><a:ext cx="${o.w}" cy="${o.h}"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr firstRow="1" bandRow="1"/><a:tblGrid>${grid}</a:tblGrid>${trXml}</a:tbl></a:graphicData></a:graphic></p:graphicFrame>`;
+}
+
+/* ============================== 文本整理辅助 ============================== */
+function cleanMarkdownLines(md){
+  return String(md || '')
+    .split(/\r?\n/)
+    .map(l => l.trim())
+    .filter(Boolean)
+    .map(l => l.replace(/^\s*[-•·*]\s+/, '').replace(/\*\*(.+?)\*\*/g, '$1'));
+}
+
+function truncateText(s, maxLen){
+  const t = String(s == null ? '' : s).trim();
+  return t.length > maxLen ? t.slice(0, maxLen - 1) + '…' : t;
+}
+
+/* 视觉宽度截断（中文/全角按 1.75 计宽，英文/数字按 1 计宽），防止对阵卡片混排折行溢出 */
+function truncateVisual(s, maxUnits){
+  const t = String(s == null ? '' : s).trim();
+  let used = 0, out = '';
+  for(const ch of t){
+    const w = ch.charCodeAt(0) > 0x2E80 ? 1.75 : 1;
+    if(used + w > maxUnits) return out.replace(/[\s/·-]+$/, '') + '…';
+    used += w;
+    out += ch;
+  }
+  return t;
+}
+
+function fmtCell(v){
+  if(v == null || v === '') return '—';
+  if(typeof v === 'number'){
+    if(!Number.isFinite(v)) return '—';
+    return Math.abs(v) >= 1000 ? Math.round(v).toLocaleString('en-US') : String(Math.round(v * 100) / 100);
+  }
+  return String(v);
+}
+
+function modelRowsFromSection(ms){
+  if(!ms || !ms.length) return null;
+  const f = ms[0] || {};
+  const has = k => Object.prototype.hasOwnProperty.call(f, k);
+  const byEur = f['排名依据'] === '销售额';
+  if(!has('销售额') && !byEur){
+    return [
+      ['#', '型号', '品牌', '分类', '销量', '份额%', '同比%', '均价€'],
+      ...ms.map(m => [m['排名'], m['型号'], m['品牌'], m['分类'], m['销量'], m['份额'], m['销量同比'], m['均价']].map(fmtCell)),
+    ];
+  }
+  const cols = [
+    ['#', '排名'],
+    ['型号', '型号'],
+    ['品牌', '品牌'],
+    ['销量', '销量'],
+    ['量份额%', '份额'],
+    ['量同比%', '销量同比'],
+    ['销售额€', '销售额'],
+    ['额份额%', '销额份额'],
+    ['额同比%', '销额同比'],
+    ['均价€', '均价'],
+    ['型号PI', '型号 PI'],
+  ].filter(([, k]) => has(k) || (k === '型号 PI' && has('型号价格指数')));
+  return [
+    cols.map(c => c[0]),
+    ...ms.map(m => cols.map(([, k]) => fmtCell(k === '型号 PI' && !(k in m) ? m['型号价格指数'] : m[k]))),
+  ];
+}
+
+function calcTableColWidths(rows, totalW){
+  const n = rows[0].length;
+  const weights = rows[0].map((hd, ci) => {
+    const h = String(hd || '');
+    if(h === '#' || h === '排名') return 0.55;
+    if(/型号/.test(h) && !/PI/.test(h)) return 2.2;
+    if(/品牌|分类|集团|名称|维度/.test(h) || ci === 0) return 1.5;
+    if(/近 \d+ 个月/.test(h)) return 2.1;
+    return 1.0;
+  });
+  const sum = weights.reduce((a, b) => a + b, 0) || n;
+  return weights.map(w => Math.floor((w / sum) * totalW));
+}
+
+function buildSectionOutline(sections){
+  let chap = '', ci = 0, n = 0;
+  return (sections || []).map(s => {
+    if(s.chapter && s.chapter !== chap){ chap = s.chapter; ci++; n = 0; }
+    n++;
+    return {
+      no: ci ? `${ci}.${n}` : String(n),
+      chapter: s.chapter || '',
+    };
+  });
+}
+
+/* ============================== 页面构造器 ============================== */
+function makeSlideBuilder(mediaList){
+  let nextId = 2;
+  const shapes = [];
+  const rels = [];
+  const attachHelpers = target => ({
+    addRect(name, o){ target.push(rectShape(nextId++, name, o)); },
+    addTable(name, o){ const xml = tableShape(nextId++, name, o); if(xml) target.push(xml); },
+    addImage(name, dataUrl, box){
+      const img = decodeDataUrl(dataUrl);
+      if(!img) return false;
+      const idx = mediaList.length + 1;
+      const fname = `image${idx}.${img.ext}`;
+      mediaList.push({name: `ppt/media/${fname}`, ext: img.ext, bytes: img.bytes});
+      const rId = `rId${rels.length + 2}`; // rId1 固定给 slideLayout1
+      rels.push({id: rId, type: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/image', target: `../media/${fname}`});
+      const fitted = fitContain(box.x, box.y, box.w, box.h, img.w, img.h);
+      target.push(picShape(nextId++, name, rId, {...fitted, stroke: box.stroke, strokeW: box.strokeW}));
+      return true;
+    },
+    addGroup(name, box, fn){
+      const gid = nextId++;
+      const kids = [];
+      fn(attachHelpers(kids));
+      if(!kids.length) return;
+      target.push(`<p:grpSp><p:nvGrpSpPr><p:cNvPr id="${gid}" name="${xmlEsc(name)}"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="${box.x}" y="${box.y}"/><a:ext cx="${box.w}" cy="${box.h}"/><a:chOff x="${box.x}" y="${box.y}"/><a:chExt cx="${box.w}" cy="${box.h}"/></a:xfrm></p:grpSpPr>${kids.join('')}</p:grpSp>`);
+    },
+  });
+  return {
+    ...attachHelpers(shapes),
+    render(){
+      const sldXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:bg><p:bgPr><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill><a:effectLst/></p:bgPr></p:bg><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>${shapes.join('')}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>`;
+      const relItems = [
+        `<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>`,
+        ...rels.map(r => `<Relationship Id="${r.id}" Type="${r.type}" Target="${r.target}"/>`),
+      ].join('');
+      const relXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${relItems}</Relationships>`;
+      return {sldXml, relXml};
+    },
+  };
+}
+
+function addChrome(sb, opt){
+  // 顶部蓝底渐变标题条
+  sb.addRect('HeaderBar', {
+    x: inEmu(0.35), y: inEmu(0.22), w: inEmu(12.63), h: inEmu(0.56),
+    fill: {grad: [PALETTE.gradDark, PALETTE.gradMid], ang: 0},
+    round: true, adj: 8000, padX: 0.18, padY: 0.06, valign: 'ctr',
+    paragraphs: [{
+      text: truncateText(opt.title, 60),
+      size: 18, bold: true, color: PALETTE.white,
+    }],
+  });
+  // 副标题（期间 · 市场 · 章节）
+  if(opt.subtitle){
+    sb.addRect('Subtitle', {
+      x: inEmu(0.35), y: inEmu(0.84), w: inEmu(12.63), h: inEmu(0.34),
+      fill: PALETTE.softBlue, stroke: PALETTE.border, strokeW: 0.5,
+      round: true, adj: 8000, padX: 0.14, padY: 0.04, valign: 'ctr',
+      paragraphs: [{
+        text: truncateText(opt.subtitle, 110),
+        size: 10.5, color: PALETTE.tableInk,
+      }],
+    });
+  }
+  // 底部页脚分隔线与页脚文字
+  sb.addRect('FooterLine', {
+    x: inEmu(0.35), y: inEmu(7.05), w: inEmu(12.63), h: inEmu(0.015),
+    fill: PALETTE.border,
+  });
+  sb.addRect('FooterLeft', {
+    x: inEmu(0.35), y: inEmu(7.08), w: inEmu(9.8), h: inEmu(0.32),
+    padX: 0.04, padY: 0.02, valign: 'ctr',
+    paragraphs: [{
+      text: truncateText(opt.footerLeft || '', 115),
+      size: 9, color: PALETTE.muted,
+    }],
+  });
+  sb.addRect('FooterRight', {
+    x: inEmu(10.2), y: inEmu(7.08), w: inEmu(2.78), h: inEmu(0.32),
+    padX: 0.04, padY: 0.02, valign: 'ctr',
+    paragraphs: [{
+      text: opt.footerRight || '',
+      size: 9, color: PALETTE.muted, align: 'r',
+    }],
+  });
+}
+
+function addKpiRow(sb, kpis, yIn, hIn){
+  const list = (kpis || []).slice(0, 5);
+  if(!list.length) return;
+  const gap = 0.18;
+  const totalW = 12.63;
+  const cardW = (totalW - gap * (list.length - 1)) / list.length;
+  list.forEach((k, i) => {
+    const chg = String(k.change || '').replace(/[▲▼■]\s*/, '');
+    const chgClr = /▲/.test(k.change || '') ? PALETTE.up : /▼/.test(k.change || '') ? PALETTE.down : PALETTE.muted;
+    sb.addRect(`KpiCard_${i}`, {
+      x: inEmu(0.35 + i * (cardW + gap)),
+      y: inEmu(yIn),
+      w: inEmu(cardW),
+      h: inEmu(hIn),
+      fill: PALETTE.softBlue,
+      stroke: PALETTE.border,
+      strokeW: 0.75,
+      round: true,
+      adj: 6000,
+      padX: 0.14,
+      padY: 0.1,
+      valign: 'ctr',
+      paragraphs: [
+        {text: truncateText(k.name || '', 24), size: 10.5, color: PALETTE.muted, spaceAfter: 3},
+        {text: truncateText(k.value || '—', 22), size: 22, bold: true, color: PALETTE.titleBlue, spaceAfter: 3},
+        ...(chg ? [{text: truncateText(chg, 30), size: 10.5, bold: true, color: chgClr}] : []),
+      ],
+    });
+  });
+}
+
+function buildInsightParagraphs(text, facts, maxFacts){
+  const paras = [];
+  const commentLines = cleanMarkdownLines(text);
+  const longText = commentLines.reduce((s, l) => s + l.length, 0) > 260;
+  const bodySize = longText ? 9.8 : 11;
+  if(commentLines.length){
+    paras.push({text: '核心解读', size: 12.5, bold: true, color: PALETTE.titleBlue, spaceAfter: 4});
+    commentLines.slice(0, 10).forEach(line => {
+      paras.push({text: truncateText(line, 220), size: bodySize, color: PALETTE.ink, bullet: '▪', lineHeight: 1.22, spaceAfter: 3.5});
+    });
+  }
+  const factList = (facts || []).slice(0, maxFacts ?? (commentLines.length ? 5 : 8));
+  if(factList.length){
+    paras.push({
+      text: '数据要点',
+      size: 12,
+      bold: true,
+      color: PALETTE.tableInk,
+      spaceBefore: commentLines.length ? 7 : 0,
+      spaceAfter: 3.5,
+    });
+    factList.forEach(f => {
+      const warn = /^注意/.test(String(f || ''));
+      paras.push({
+        text: truncateText(f, 150),
+        size: longText ? 9.5 : 10.5,
+        color: warn ? PALETTE.warn : PALETTE.ink2,
+        bullet: '•',
+        lineHeight: 1.2,
+        spaceAfter: 3,
+      });
+    });
+  }
+  if(!paras.length){
+    paras.push({text: '（本节暂无解读与要点，可在工作台报告页补充后重新导出）', size: 10.5, color: PALETTE.muted});
+  }
+  return paras;
+}
+
+/* ============================== 报告 → 幻灯片编排 ============================== */
+function buildSlides(rp, appVer){
+  const mediaList = [];
+  const rawSlides = [];
+  const now = new Date(rp.provenance?.generatedAt || Date.now());
+  const dateStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  const ruleset = rp.provenance?.ruleset || '默认口径';
+  const dataHash = String(rp.provenance?.dataHash || '旧版').slice(0, 10);
+  const srcLabel = rp.sourceType === 'sample' ? '示例数据（虚构）' : 'GfK 零售监测数据';
+
+  // ---------- 1. 封面 / 总览页 ----------
+  rawSlides.push((pageNo, totalPages) => {
+    const sb = makeSlideBuilder(mediaList);
+    // 顶部大梯度色带
+    sb.addRect('CoverBanner', {
+      x: 0, y: 0, w: SLIDE_W, h: inEmu(2.05),
+      fill: {grad: [PALETTE.gradDark, PALETTE.gradMid], ang: 0},
+      padX: 0.55, padY: 0.25, valign: 'ctr',
+      paragraphs: [
+        {text: 'AnyD for GfK · 市场分析报告', size: 12, bold: true, color: 'CBE2FA', spaceAfter: 6},
+        {text: truncateText(rp.title || 'GfK 多维分析报告', 44), size: 28, bold: true, color: PALETTE.white, spaceAfter: 8},
+        {text: `期间：${rp.period || '—'}   |   市场：${rp.market || '全部'}   |   口径：${ruleset}   |   生成：${dateStr}`, size: 11, color: 'E8F2FC'},
+      ],
+    });
+
+    let curY = 2.3;
+    if(rp.kpis && rp.kpis.length){
+      addKpiRow(sb, rp.kpis, curY, 1.32);
+      curY += 1.56;
+    }
+
+    const summaryLines = cleanMarkdownLines(rp.summary);
+    const pointLines = (rp.points || []).slice(0, 7);
+    const sumH = Math.max(1.8, 6.82 - curY);
+    const sumParas = [];
+    if(summaryLines.length){
+      const longSum = summaryLines.reduce((s, l) => s + l.length, 0) > 300;
+      sumParas.push({text: '核心结论', size: 14, bold: true, color: PALETTE.titleBlue, spaceAfter: 5});
+      summaryLines.slice(0, 12).forEach(l => {
+        sumParas.push({text: truncateText(l, 220), size: longSum ? 10.8 : 12.2, color: PALETTE.ink, bullet: '▪', lineHeight: 1.25, spaceAfter: 4.5});
+      });
+    }else if(pointLines.length){
+      sumParas.push({text: '数据要点汇总（工作台按数据自动整理）', size: 14, bold: true, color: PALETTE.titleBlue, spaceAfter: 6});
+      pointLines.forEach(p => {
+        sumParas.push({text: truncateText(p, 120), size: 11.5, color: PALETTE.ink2, bullet: '•', lineHeight: 1.28, spaceAfter: 5});
+      });
+    }else{
+      sumParas.push({text: '报告概览', size: 14, bold: true, color: PALETTE.titleBlue, spaceAfter: 6});
+      sumParas.push({text: `本报告共包含 ${(rp.sections || []).length} 个分析章节，数据口径与数字均来自 AnyD 确定性计算快照。`, size: 12, color: PALETTE.ink2});
+    }
+
+    sb.addRect('CoverSummary', {
+      x: inEmu(0.35), y: inEmu(curY), w: inEmu(12.63), h: inEmu(sumH),
+      fill: PALETTE.softBlue, stroke: PALETTE.border, strokeW: 0.75,
+      round: true, adj: 3000, padX: 0.24, padY: 0.18, valign: 't',
+      paragraphs: sumParas,
+    });
+
+    sb.addRect('CoverFooterLeft', {
+      x: inEmu(0.35), y: inEmu(7.06), w: inEmu(9.8), h: inEmu(0.32),
+      padX: 0.04, padY: 0.02, valign: 'ctr',
+      paragraphs: [{text: `数据来源：${srcLabel} · 数据版本 ${dataHash} · 内部使用`, size: 9, color: PALETTE.muted}],
+    });
+    sb.addRect('CoverFooterRight', {
+      x: inEmu(10.2), y: inEmu(7.06), w: inEmu(2.78), h: inEmu(0.32),
+      padX: 0.04, padY: 0.02, valign: 'ctr',
+      paragraphs: [{text: `AnyD v${appVer} · ${pageNo} / ${totalPages}`, size: 9, color: PALETTE.muted, align: 'r'}],
+    });
+    return sb.render();
+  });
+
+  // ---------- 2. 逐章节生成幻灯片 ----------
+  const outline = buildSectionOutline(rp.sections || []);
+  (rp.sections || []).forEach((s, idx) => {
+    const meta = outline[idx] || {no: String(idx + 1), chapter: ''};
+    const baseTitle = `${meta.no} ${s.title || '分析章节'}`;
+    const subParts = [meta.chapter, s.period, s.market, s.viewTitle && s.viewTitle !== s.title ? s.viewTitle : ''].filter(Boolean);
+    const subtitle = subParts.join('  ·  ');
+    const footerLeft = `口径：${s.scope || '默认口径'}`;
+
+    // 情况 0：报告内嵌「二维对阵图」或「参数 PK 表」章节 → 16:9 原生渲染
+    if(s.lineupMatrix){
+      buildLineupSlideRenderers(mediaList, s.lineupMatrix, {
+        title: baseTitle, period: s.period, market: s.market, scope: s.scope, insight: s.text,
+        cardPrefs: s.cardPrefs, emptyRowsMode: s.emptyRowsMode,
+      }, appVer).forEach(fn => rawSlides.push(fn));
+      return;
+    }
+    if(s.pkTable){
+      buildPkSlideRenderers(mediaList, s.pkTable, {
+        title: baseTitle, period: s.period, market: s.market, scope: s.scope, insight: s.text,
+      }, appVer).forEach(fn => rawSlides.push(fn));
+      return;
+    }
+
+    // 情况 A：型号榜或纯表格主视图 → 原生 PowerPoint 表格，按每页 8 行自动分页
+    const tableMatrix = s.models ? modelRowsFromSection(s.models) : (s.tableMain && s.table && s.table.length >= 2 ? s.table : null);
+    if(tableMatrix && tableMatrix.length >= 2){
+      const header = tableMatrix[0].slice(0, 11).map(fmtCell);
+      const bodyRows = tableMatrix.slice(1).map(r => r.slice(0, header.length).map(fmtCell));
+      const pageSize = 8;
+      const chunks = [];
+      for(let i = 0; i < bodyRows.length; i += pageSize) chunks.push(bodyRows.slice(i, i + pageSize));
+      if(!chunks.length) chunks.push([]);
+
+      chunks.forEach((chunk, ci) => {
+        rawSlides.push((pageNo, totalPages) => {
+          const sb = makeSlideBuilder(mediaList);
+          const pageTitle = chunks.length > 1 ? `${baseTitle}（${ci + 1}/${chunks.length}）` : baseTitle;
+          addChrome(sb, {title: pageTitle, subtitle, footerLeft, footerRight: `AnyD v${appVer} · ${pageNo} / ${totalPages}`});
+
+          let topY = 1.32;
+          // 第一页顶部放紧凑解读条（如有解读或首条数据要点）
+          if(ci === 0 && (s.text || (s.facts && s.facts.length))){
+            const briefLines = cleanMarkdownLines(s.text);
+            const stripParas = briefLines.length
+              ? [{text: '解读：' + truncateText(briefLines.join('；'), 140), size: 11, bold: true, color: PALETTE.titleBlue}]
+              : [{text: '要点：' + truncateText(s.facts[0], 140), size: 11, color: PALETTE.ink2}];
+            sb.addRect('TableInsight', {
+              x: inEmu(0.35), y: inEmu(topY), w: inEmu(12.63), h: inEmu(0.58),
+              fill: PALETTE.softBlue, stroke: PALETTE.border, strokeW: 0.5,
+              round: true, adj: 8000, padX: 0.14, padY: 0.06, valign: 'ctr',
+              paragraphs: stripParas,
+            });
+            topY += 0.72;
+          }
+
+          const pageRows = [header, ...chunk];
+          const tblW = inEmu(12.63);
+          const rowHIn = Math.min(0.52, Math.max(0.36, (6.82 - topY - 0.42) / Math.max(1, chunk.length)));
+          const tblH = inEmu(0.4 + chunk.length * rowHIn);
+          const leftCols = new Set([0]);
+          header.forEach((h, hi) => { if(/型号|品牌|分类|集团|市场/.test(h)) leftCols.add(hi); });
+          sb.addTable('DataTable', {
+            x: inEmu(0.35), y: inEmu(topY), w: tblW, h: tblH,
+            rows: pageRows,
+            colWidths: calcTableColWidths(pageRows, tblW),
+            headerH: 0.4,
+            rowH: rowHIn,
+            fontSize: header.length >= 9 ? 9.5 : 10.5,
+            leftCols,
+          });
+          return sb.render();
+        });
+      });
+      return;
+    }
+
+    // 情况 B：带图表 PNG 的标准分析页（左 2/3 图表 + 右 1/3 原生可编辑解读与要点）
+    rawSlides.push((pageNo, totalPages) => {
+      const sb = makeSlideBuilder(mediaList);
+      addChrome(sb, {title: baseTitle, subtitle, footerLeft, footerRight: `AnyD v${appVer} · ${pageNo} / ${totalPages}`});
+
+      const contentTop = 1.32;
+      const contentH = 5.56;
+      const hasImg = !!decodeDataUrl(s.img);
+
+      if(hasImg){
+        // 左侧图表白底容器
+        sb.addRect('ChartFrame', {
+          x: inEmu(0.35), y: inEmu(contentTop), w: inEmu(8.25), h: inEmu(contentH),
+          fill: PALETTE.white, stroke: PALETTE.border, strokeW: 0.75, round: true, adj: 2000,
+        });
+        sb.addImage('ChartImage', s.img, {
+          x: inEmu(0.47), y: inEmu(contentTop + 0.12), w: inEmu(8.01), h: inEmu(contentH - 0.24),
+        });
+        // 右侧解读 + 要点浅蓝卡片
+        sb.addRect('InsightPanel', {
+          x: inEmu(8.82), y: inEmu(contentTop), w: inEmu(4.16), h: inEmu(contentH),
+          fill: PALETTE.softBlue, stroke: PALETTE.border, strokeW: 0.75, round: true, adj: 3000,
+          padX: 0.18, padY: 0.16, valign: 't',
+          paragraphs: buildInsightParagraphs(s.text, s.facts),
+        });
+      }else{
+        // 无图表（如 KPI 卡片章节）
+        let y = contentTop;
+        if(s.kpis && s.kpis.length){
+          addKpiRow(sb, s.kpis, y, 1.35);
+          y += 1.58;
+        }
+        sb.addRect('FullInsightPanel', {
+          x: inEmu(0.35), y: inEmu(y), w: inEmu(12.63), h: inEmu(Math.max(1.5, 6.88 - y)),
+          fill: PALETTE.softBlue, stroke: PALETTE.border, strokeW: 0.75, round: true, adj: 3000,
+          padX: 0.22, padY: 0.18, valign: 't',
+          paragraphs: buildInsightParagraphs(s.text, s.facts, 10),
+        });
+      }
+      return sb.render();
+    });
+  });
+
+  const totalPages = rawSlides.length;
+  const slides = rawSlides.map((fn, i) => fn(i + 1, totalPages));
+  return {slides, mediaList};
+}
+
+/* ============================== OOXML 包组装 ============================== */
+const THEME_XML = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="AnyD Blue"><a:themeElements><a:clrScheme name="AnyD"><a:dk1><a:srgbClr val="1D1D1F"/></a:dk1><a:lt1><a:srgbClr val="FFFFFF"/></a:lt1><a:dk2><a:srgbClr val="163A5D"/></a:dk2><a:lt2><a:srgbClr val="E9F1FB"/></a:lt2><a:accent1><a:srgbClr val="015AAA"/></a:accent1><a:accent2><a:srgbClr val="3D8AD0"/></a:accent2><a:accent3><a:srgbClr val="0B7A35"/></a:accent3><a:accent4><a:srgbClr val="D03B3B"/></a:accent4><a:accent5><a:srgbClr val="9A6200"/></a:accent5><a:accent6><a:srgbClr val="6B7280"/></a:accent6><a:hlink><a:srgbClr val="015AAA"/></a:hlink><a:folHlink><a:srgbClr val="3D8AD0"/></a:folHlink></a:clrScheme><a:fontScheme name="AnyD"><a:majorFont><a:latin typeface="Microsoft YaHei"/><a:ea typeface="Microsoft YaHei"/><a:cs typeface="Microsoft YaHei"/></a:majorFont><a:minorFont><a:latin typeface="Microsoft YaHei"/><a:ea typeface="Microsoft YaHei"/><a:cs typeface="Microsoft YaHei"/></a:minorFont></a:fontScheme><a:fmtScheme name="AnyD"><a:fillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:fillStyleLst><a:lnStyleLst><a:ln w="9525"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln><a:ln w="19050"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln><a:ln w="25400"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln></a:lnStyleLst><a:effectStyleLst><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle></a:effectStyleLst><a:bgFillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:bgFillStyleLst></a:fmtScheme></a:themeElements><a:objectDefaults/><a:extraClrSchemeLst/></a:theme>`;
+
+const SLIDE_MASTER_XML = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:sldMaster xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:bg><p:bgRef idx="1001"><a:schemeClr val="bg1"/></p:bgRef></p:bg><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr></p:spTree></p:cSld><p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/><p:sldLayoutIdLst><p:sldLayoutId id="2147483649" r:id="rId1"/></p:sldLayoutIdLst><p:txStyles><p:titleStyle><a:lvl1pPr algn="l"><a:defRPr sz="2400" b="1"/></a:lvl1pPr></p:titleStyle><p:bodyStyle><a:lvl1pPr algn="l"><a:defRPr sz="1400"/></a:lvl1pPr></p:bodyStyle><p:otherStyle><a:defPPr><a:defRPr lang="zh-CN"/></a:defPPr></p:otherStyle></p:txStyles></p:sldMaster>`;
+
+const SLIDE_MASTER_RELS = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="../theme/theme1.xml"/></Relationships>`;
+
+const SLIDE_LAYOUT_XML = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:sldLayout xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" type="blank" preserve="1"><p:cSld name="Blank"><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr></p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sldLayout>`;
+
+const SLIDE_LAYOUT_RELS = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="../slideMasters/slideMaster1.xml"/></Relationships>`;
+
+const PRES_PROPS_XML = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:presentationPr xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"/>`;
+
+const VIEW_PROPS_XML = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:viewPr xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" lastView="sldView"><p:normalViewPr><p:restoredLeft sz="15620"/><p:restoredTop sz="94660"/></p:normalViewPr><p:slideViewPr><p:cSldViewPr snapToGrid="0" snapToObjects="1"><p:cViewPr varScale="1"><p:scale><a:sx n="100" d="100"/><a:sy n="100" d="100"/></p:scale><p:origin x="0" y="0"/></p:cViewPr></p:cSldViewPr></p:slideViewPr></p:viewPr>`;
+
+const TABLE_STYLES_XML = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<a:tblStyleLst xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" def="{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}"/>`;
+
+const ROOT_RELS = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties" Target="docProps/app.xml"/></Relationships>`;
+
+function packagePptxSlides(slides, mediaList, title, appVer){
+  const created = new Date().toISOString().replace(/\.\d+Z$/, 'Z');
+  const hasPng = mediaList.some(m => m.ext === 'png');
+  const hasJpeg = mediaList.some(m => m.ext === 'jpeg');
+  const slideOverrides = slides.map((_, i) => `<Override PartName="/ppt/slides/slide${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>`).join('');
+  const contentTypes = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>${hasPng ? '<Default Extension="png" ContentType="image/png"/>' : ''}${hasJpeg ? '<Default Extension="jpeg" ContentType="image/jpeg"/>' : ''}<Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/><Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"/><Override PartName="/ppt/slideLayouts/slideLayout1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml"/><Override PartName="/ppt/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/><Override PartName="/ppt/presProps.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presProps+xml"/><Override PartName="/ppt/viewProps.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.viewProps+xml"/><Override PartName="/ppt/tableStyles.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.tableStyles+xml"/><Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/><Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/>${slideOverrides}</Types>`;
+
+  const sldIdLst = slides.map((_, i) => `<p:sldId id="${256 + i}" r:id="rId${6 + i}"/>`).join('');
+  const presentationXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:presentation xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" saveSubsetFonts="1"><p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst><p:sldIdLst>${sldIdLst}</p:sldIdLst><p:sldSz cx="${SLIDE_W}" cy="${SLIDE_H}" type="screen16x9"/><p:notesSz cx="6858000" cy="9144000"/></p:presentation>`;
+
+  const presRels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="slideMasters/slideMaster1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="theme/theme1.xml"/><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/presProps" Target="presProps.xml"/><Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/viewProps" Target="viewProps.xml"/><Relationship Id="rId5" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/tableStyles" Target="tableStyles.xml"/>${slides.map((_, i) => `<Relationship Id="rId${6 + i}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide${i + 1}.xml"/>`).join('')}</Relationships>`;
+
+  const coreXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><dc:title>${xmlEsc(title)}</dc:title><dc:creator>AnyD for GfK v${xmlEsc(appVer)}</dc:creator><dcterms:created xsi:type="dcterms:W3CDTF">${created}</dcterms:created><dcterms:modified xsi:type="dcterms:W3CDTF">${created}</dcterms:modified></cp:coreProperties>`;
+
+  const appXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"><Application>AnyD for GfK v${xmlEsc(appVer)}</Application><Slides>${slides.length}</Slides><PresentationFormat>On-screen Show (16:9)</PresentationFormat></Properties>`;
+
+  const entries = [
+    {name: '[Content_Types].xml', data: contentTypes},
+    {name: '_rels/.rels', data: ROOT_RELS},
+    {name: 'docProps/core.xml', data: coreXml},
+    {name: 'docProps/app.xml', data: appXml},
+    {name: 'ppt/presentation.xml', data: presentationXml},
+    {name: 'ppt/_rels/presentation.xml.rels', data: presRels},
+    {name: 'ppt/theme/theme1.xml', data: THEME_XML},
+    {name: 'ppt/slideMasters/slideMaster1.xml', data: SLIDE_MASTER_XML},
+    {name: 'ppt/slideMasters/_rels/slideMaster1.xml.rels', data: SLIDE_MASTER_RELS},
+    {name: 'ppt/slideLayouts/slideLayout1.xml', data: SLIDE_LAYOUT_XML},
+    {name: 'ppt/slideLayouts/_rels/slideLayout1.xml.rels', data: SLIDE_LAYOUT_RELS},
+    {name: 'ppt/presProps.xml', data: PRES_PROPS_XML},
+    {name: 'ppt/viewProps.xml', data: VIEW_PROPS_XML},
+    {name: 'ppt/tableStyles.xml', data: TABLE_STYLES_XML},
+  ];
+  slides.forEach((s, i) => {
+    entries.push({name: `ppt/slides/slide${i + 1}.xml`, data: s.sldXml});
+    entries.push({name: `ppt/slides/_rels/slide${i + 1}.xml.rels`, data: s.relXml});
+  });
+  mediaList.forEach(m => entries.push({name: m.name, data: m.bytes}));
+
+  return {bytes: buildZipBytes(entries), slides: slides.length, images: mediaList.length};
+}
+
+function buildReportPptxBytes(rp, opt){
+  const appVer = (opt && opt.version) || (root.AnyDVersion && root.AnyDVersion.app) || '4.6.0';
+  const {slides, mediaList} = buildSlides(rp || {}, appVer);
+  const title = (rp && rp.title) || 'AnyD GfK 分析报告';
+  return packagePptxSlides(slides, mediaList, title, appVer);
+}
+
+function buildReportPptxBlob(rp, opt){
+  const res = buildReportPptxBytes(rp, opt);
+  return {blob: new Blob([res.bytes], {type: PPTX_MIME}), slides: res.slides, images: res.images};
+}
+
+/* ============================== 产品阵容二维对阵图 → 原生 16:9 PPTX ============================== */
+const BRAND_COLORS = {
+  haier: '015AAA', candy: '0284C7', hoover: '0369A1',
+  beko: '0072CE', blomberg: '1D4ED8', grundig: '334155', indesit: '2563EB', hotpoint: 'C2410C', whirlpool: 'D97706',
+  hisense: '00897B', gorenje: '0F766E', fridgemaster: '0D9488',
+  bosch: 'B91C1C', siemens: '0F4C81', neff: '7C3AED', bsh: 'B91C1C',
+  lg: 'A50034', samsung: '1428A0', liebherr: '92400E', miele: '991B1B',
+  electrolux: '1E3A8A', aeg: '374151', zanussi: 'CA8A04',
+};
+const FALLBACK_COLORS = ['015AAA', '0F766E', 'B45309', '6D28D9', 'BE123C', '1D4ED8', '334155'];
+
+function brandHex(brand){
+  const k = String(brand || '').trim().toLowerCase();
+  if(BRAND_COLORS[k]) return BRAND_COLORS[k];
+  let h = 0;
+  for(let i = 0; i < k.length; i++) h = (h * 31 + k.charCodeAt(i)) >>> 0;
+  return FALLBACK_COLORS[h % FALLBACK_COLORS.length];
+}
+
+function fmtCompactUnits(u){
+  const n = Number(u);
+  if(!Number.isFinite(n)) return '—';
+  return `${Math.round(n).toLocaleString('en-US')}台`;
+}
+
+function fmtCompactEur(e){
+  const n = Number(e);
+  if(!Number.isFinite(n)) return '';
+  if(Math.abs(n) >= 1e6) return `€${(n / 1e6).toFixed(2)}M`;
+  if(Math.abs(n) >= 1e4) return `€${(n / 1e4).toFixed(1)}万`;
+  return `€${Math.round(n).toLocaleString('en-US')}`;
+}
+
+function getLineupMod(){
+  if(root.AnyDLineup) return root.AnyDLineup;
+  if(typeof require === 'function'){
+    try{ return require('./lineup.js'); }catch(e){ return null; }
+  }
+  return null;
+}
+
+/* 计算文本视觉宽度（加粗大写计 0.74，普通大写 0.66，半角 0.56，全角 1.02）与单行自适应字号 */
+function visualTextWidth(s, bold){
+  let w = 0;
+  for(const ch of String(s || '')){
+    const code = ch.charCodeAt(0);
+    if(code > 255) w += 1.02;
+    else if(/[MW]/.test(ch)) w += bold ? 0.88 : 0.80;
+    else if(/[A-Z@#%&]/.test(ch)) w += bold ? 0.74 : 0.66;
+    else if(/[ilI.,:*/]/.test(ch)) w += 0.36;
+    else w += bold ? 0.58 : 0.54;
+  }
+  return w;
+}
+function fitSingleLineSize(text, widthIn, maxPt, minPt, bold){
+  const vw = Math.max(1, visualTextWidth(text, bold));
+  const availPt = Math.max(12, (widthIn - 0.03) * 72);
+  const ideal = availPt / vw;
+  return Math.max(minPt, Math.min(maxPt, +ideal.toFixed(2)));
+}
+
+/* 原生 OOXML 矢量冰箱线框图（与 Web SVG 共用 buildWireframeSpec & computeWireframeBox，支持按真实尺寸等比缩放与底对齐） */
+function drawWireframePpt(sb, pfx, spec, bx, by, bw, bh, trueScale){
+  if(!spec || bw < 0.09 || bh < 0.18) return;
+  const LU = getLineupMod();
+  const box = (LU && LU.computeWireframeBox)
+    ? LU.computeWireframeBox(spec, bx, by, bw, bh, !!trueScale)
+    : (() => {
+        const aspect = Math.max(0.34, Math.min(0.68, Number(spec.aspect) || 0.42));
+        const isBi = !!(spec.builtIn || spec.dashed);
+        const outerAspect = isBi ? Math.min(0.74, aspect * 1.18) : aspect;
+        let ow = bw, oh = bw / outerAspect;
+        if(oh > bh){ oh = bh; ow = bh * outerAspect; }
+        const ox = bx + (bw - ow) / 2, oy = by + (bh - oh) / 2;
+        return {isBi, ox, oy, ow, oh, topH: oh * 0.085, fx: ox, fy: oy, fw: ow, fh: oh, floorY: oy + oh};
+      })();
+  const {isBi, ox, oy, ow, oh, topH, fx, fy, fw, fh, floorY} = box;
+  const ink = '1E293B';
+  const slim = ow < 0.24;
+
+  if(trueScale){
+    // 等比尺寸模式：底部轻基线，使同排不同高度机型立在同一地平线上
+    const flW = Math.min(bw, Math.max(ow + 0.04, bw * 0.86));
+    const flX = bx + (bw - flW) / 2;
+    sb.addRect(`${pfx}_Floor`, {
+      x: inEmu(flX), y: inEmu(floorY - 0.004), w: inEmu(flW), h: inEmu(0.009),
+      fill: 'CBD5E1',
+    });
+  }
+
+  if(isBi){
+    // 方案 A：浅灰橱柜外框 + 顶部橱柜板，把实线冰箱「嵌」在柜内
+    sb.addRect(`${pfx}_Cab`, {
+      x: inEmu(ox), y: inEmu(oy), w: inEmu(ow), h: inEmu(oh),
+      fill: 'E2E8F0', stroke: '94A3B8', strokeW: slim ? 0.45 : 0.65,
+      round: true, adj: 3000,
+    });
+    const tH = Math.max(0.022, topH || oh * 0.085);
+    sb.addRect(`${pfx}_CabTop`, {
+      x: inEmu(ox + 0.005), y: inEmu(oy + 0.005), w: inEmu(Math.max(0.035, ow - 0.010)), h: inEmu(tH),
+      fill: 'CBD5E1', round: true, adj: 2000,
+    });
+  }
+
+  // 冰箱本体：一律清晰实线外框
+  sb.addRect(`${pfx}_O`, {
+    x: inEmu(fx), y: inEmu(fy), w: inEmu(fw), h: inEmu(fh),
+    fill: 'FFFFFF', stroke: ink, strokeW: slim ? 0.65 : 0.9,
+    round: true, adj: 2200,
+  });
+
+  // 门缝与抽屉分隔线（极细纯色矩形，兼容 PowerPoint / WPS / Keynote 无连接线方向异常）
+  (spec.lines || []).forEach((l, li) => {
+    const x1 = fx + l.x1 * fw, y1 = fy + l.y1 * fh;
+    const x2 = fx + l.x2 * fw, y2 = fy + l.y2 * fh;
+    const th = (slim ? 0.0072 : 0.010) * (l.w || 1);
+    const isHoriz = Math.abs(y2 - y1) <= Math.abs(x2 - x1);
+    if(isHoriz){
+      sb.addRect(`${pfx}_L${li}`, {
+        x: inEmu(Math.min(x1, x2)), y: inEmu(y1 - th / 2),
+        w: inEmu(Math.max(0.015, Math.abs(x2 - x1))), h: inEmu(th),
+        fill: ink,
+      });
+    }else{
+      sb.addRect(`${pfx}_L${li}`, {
+        x: inEmu(x1 - th / 2), y: inEmu(Math.min(y1, y2)),
+        w: inEmu(th), h: inEmu(Math.max(0.015, Math.abs(y2 - y1))),
+        fill: ink,
+      });
+    }
+  });
+
+  // 面板细节（外取水 / 制冰器小方框、门中门虚线框）
+  (spec.rects || []).forEach((r, ri) => {
+    sb.addRect(`${pfx}_R${ri}`, {
+      x: inEmu(fx + r.x * fw), y: inEmu(fy + r.y * fh),
+      w: inEmu(Math.max(0.022, r.w * fw)), h: inEmu(Math.max(0.022, r.h * fh)),
+      fill: 'F8FAFC', stroke: '475569', strokeW: slim ? 0.45 : 0.55,
+      strokeDash: r.dashed ? 'sysDot' : null,
+    });
+  });
+}
+
+/* 按每列最大并行卡数加权分配列宽（设保底最小宽，避免窄列挤爆、宽列留白浪费） */
+function computeWeightedColWidths(pageCols, startIdx, pageRows, gridW, maxSlots, weighted){
+  const n = pageCols.length;
+  if(!n) return [];
+  if(!weighted || n === 1) return Array.from({length: n}, () => gridW / n);
+  const raw = pageCols.map((_, ci) => {
+    let peak = 1;
+    for(const r of pageRows){
+      const cell = r.cells && r.cells[startIdx + ci];
+      const cnt = cell && cell.cards ? cell.cards.length : 0;
+      if(cnt > peak) peak = cnt;
+    }
+    const capped = Math.min(maxSlots, peak);
+    return Math.pow(capped, 0.58);
+  });
+  const minW = Math.min(1.28, (gridW / n) * 0.72);
+  const rawSum = raw.reduce((a, b) => a + b, 0) || n;
+  let ws = raw.map(w => Math.max(minW, (w / rawSum) * gridW));
+  const sum = ws.reduce((a, b) => a + b, 0) || gridW;
+  ws = ws.map(w => (w / sum) * gridW);
+  return ws;
+}
+
+/* 对阵 PPT 统一布局规划器（同时供导出前体检、16:9 分页缩略预览与真实 OOXML 渲染器共用，保证 100% 一致） */
+function planLineupSlides(matrix, opt){
+  const LU = getLineupMod();
+  const cols = (matrix && matrix.cols) || [];
+  const rows = (matrix && matrix.rows) || [];
+  const prefs = LU ? LU.normCardPrefs(opt && opt.cardPrefs) : {
+    wireframe: true, brandMode: 'auto', fields: ['model', 'eecVol', 'dims', 'asp', 'units', 'launch'],
+    emptyRowsMode: 'trim', focusHighlight: true, showOppGaps: false,
+    pptMaxPerCell: 3, pptWeightedCols: true, pptAutoRowPaginate: true,
+  };
+  const emptyRowsMode = (opt && ['trim', 'hide', 'all'].includes(opt.emptyRowsMode))
+    ? opt.emptyRowsMode
+    : ((matrix && ['trim', 'hide', 'all'].includes(matrix.emptyRowsMode)) ? matrix.emptyRowsMode : prefs.emptyRowsMode);
+  const multiBrand = matrix && matrix.multiBrand != null
+    ? !!matrix.multiBrand
+    : (new Set(((matrix && matrix.cards) || []).map(c => String(c.brand || '').trim().toUpperCase()).filter(Boolean)).size > 1);
+  const showBrand = LU ? LU.cardShowBrand(prefs, {multiBrand}) : multiBrand;
+
+  if(!cols.length || !rows.length){
+    return {
+      prefs, emptyRowsMode, multiBrand, showBrand,
+      totalPages: 1, colPageCount: 0, totalCards: 0,
+      overflowCells: 0, overflowCards: 0, hiddenWfCards: 0, twoRowCells: 0,
+      pages: [],
+    };
+  }
+
+  // 1. 横向列分页（每页最多 8 列，均衡分页）
+  const maxPerPage = Math.max(4, Math.min(8, Number(opt && opt.maxColsPerSlide) || 8));
+  const colPageCount = Math.ceil(cols.length / maxPerPage);
+  const colsPerPage = Math.ceil(cols.length / colPageCount);
+  const colPages = [];
+  for(let i = 0; i < cols.length; i += colsPerPage){
+    colPages.push({start: i, slice: cols.slice(i, i + colsPerPage)});
+  }
+
+  // 2. 每列页按当前页独立过滤空行，并在超出行高阈值时自动均衡纵向分页
+  const slideSpecs = [];
+  for(const pg of colPages){
+    const pageCols = pg.slice;
+    const hasSuper = pageCols.some(c => c.superGroup);
+    const bodyTop = 0.66 + (hasSuper ? 0.24 : 0) + 0.48;
+    const bodyH = 7.10 - bodyTop;
+    const pageRows = LU
+      ? LU.filterMatrixRows(rows, emptyRowsMode, pg.start, pg.start + pageCols.length)
+      : rows.slice();
+    const effRows = pageRows.length ? pageRows : rows.slice(0, 1);
+
+    const estLines = prefs.fields.length + (showBrand ? 1 : 0);
+    const minRowH = Math.max(0.60, 0.16 + estLines * 0.106);
+    const maxRowsPerSlide = Math.max(3, Math.floor(bodyH / minRowH));
+
+    if(prefs.pptAutoRowPaginate && effRows.length > maxRowsPerSlide){
+      const vPages = Math.ceil(effRows.length / maxRowsPerSlide);
+      const vStep = Math.ceil(effRows.length / vPages);
+      for(let r0 = 0; r0 < effRows.length; r0 += vStep){
+        const rChunk = effRows.slice(r0, r0 + vStep);
+        if(rChunk.length) slideSpecs.push({pg, rChunk, vSplit: true});
+      }
+    }else{
+      slideSpecs.push({pg, rChunk: effRows, vSplit: false});
+    }
+  }
+
+  const leftX = 0.24, yColW = 0.88, gridW = 12.85 - yColW, gridTop = 0.66, colHeadH = 0.48, bodyBottom = 7.10;
+  let overflowCells = 0, overflowCards = 0, hiddenWfCards = 0, twoRowCells = 0, totalCards = 0;
+
+  const pages = slideSpecs.map((sp, si) => {
+    const pageCols = sp.pg.slice;
+    const pageRows = sp.rChunk;
+    const sgs = [];
+    for(const c of pageCols){
+      const sg = c.superGroup || '';
+      const last = sgs[sgs.length - 1];
+      if(last && last.label === sg) last.span++;
+      else sgs.push({label: sg, span: 1});
+    }
+    const hasSuper = sgs.some(g => g.label);
+    const superH = hasSuper ? 0.24 : 0;
+    const bodyTop = gridTop + superH + colHeadH;
+    const rowH = (bodyBottom - bodyTop) / Math.max(1, pageRows.length);
+    const colWs = computeWeightedColWidths(pageCols, sp.pg.start, pageRows, gridW, prefs.pptMaxPerCell, prefs.pptWeightedCols);
+    const colXs = [];
+    let accX = leftX + yColW;
+    for(let ci = 0; ci < pageCols.length; ci++){ colXs.push(accX); accX += colWs[ci]; }
+
+    let pageOverflowCards = 0;
+    let pageHiddenWf = 0;
+    const cellPlans = pageRows.map((row, ri) => pageCols.map((c, ci) => {
+      const cw = colWs[ci];
+      const cell = row.cells[sp.pg.start + ci];
+      const cellCards = (cell && cell.cards) || [];
+      totalCards += cellCards.length;
+      if(!cellCards.length){
+        return {cards: [], visible: [], folded: [], colsInCell: 1, rowsInCell: 1, slotW: cw - 0.064, slotH: Math.max(0.26, rowH - 0.064), mktU: (cell && cell.mktU) || 0};
+      }
+      const widthCap = cw < 1.25 ? 1 : cw < 1.95 ? 2 : cw < 2.95 ? 3 : 4;
+      const colsInCell = Math.max(1, Math.min(prefs.pptMaxPerCell || 3, widthCap));
+      // 行高充裕且单行放不下时，自动升级为格内 2 行排布，大幅减少 +N 折叠
+      const rowsInCell = (cellCards.length > colsInCell && rowH >= 1.18) ? 2 : 1;
+      if(rowsInCell === 2) twoRowCells++;
+      const capacity = colsInCell * rowsInCell;
+      const hasOverflow = cellCards.length > capacity;
+      const visible = hasOverflow ? cellCards.slice(0, capacity - 1) : cellCards.slice(0, capacity);
+      const folded = hasOverflow ? cellCards.slice(capacity - 1) : [];
+      const totalSlots = visible.length + (hasOverflow ? 1 : 0);
+      const actualCols = Math.min(colsInCell, totalSlots);
+      const actualRows = Math.ceil(totalSlots / Math.max(1, actualCols));
+      const pad = 0.032, gapX = 0.032, gapY = 0.028;
+      const slotW = (cw - pad * 2 - gapX * (actualCols - 1)) / Math.max(1, actualCols);
+      const slotH = Math.max(0.26, (rowH - pad * 2 - gapY * (actualRows - 1)) / Math.max(1, actualRows));
+
+      if(folded.length){
+        overflowCells++;
+        overflowCards += folded.length;
+        pageOverflowCards += folded.length;
+      }
+      const canWf = !!(prefs.wireframe && slotW >= 0.52 && slotH >= 0.32);
+      if(prefs.wireframe){
+        for(const card of visible){
+          const hasPhoto = !!decodeDataUrl(card.image) && slotW >= 0.60 && slotH >= 0.34;
+          if(!hasPhoto && !canWf){ hiddenWfCards++; pageHiddenWf++; }
+        }
+      }
+      return {cards: cellCards, visible, folded, colsInCell: actualCols, rowsInCell: actualRows, slotW, slotH, canWf, mktU: (cell && cell.mktU) || 0};
+    }));
+
+    return {
+      pageNo: si + 1,
+      totalPages: slideSpecs.length,
+      colStart: sp.pg.start,
+      cols: pageCols,
+      rows: pageRows,
+      vSplit: sp.vSplit,
+      sgs, hasSuper, superH, colHeadH, gridTop, bodyTop, bodyBottom, rowH,
+      leftX, yColW, gridW, colWs, colXs,
+      cellPlans,
+      overflowCards: pageOverflowCards,
+      hiddenWfCards: pageHiddenWf,
+    };
+  });
+
+  return {
+    prefs, emptyRowsMode, multiBrand, showBrand,
+    totalPages: pages.length, colPageCount, totalCards,
+    overflowCells, overflowCards, hiddenWfCards, twoRowCells,
+    pages,
+  };
+}
+
+function buildLineupSlideRenderers(mediaList, matrix, opt, appVer){
+  const LU = getLineupMod();
+  const cols = (matrix && matrix.cols) || [];
+  const rows = (matrix && matrix.rows) || [];
+  const titleBase = (opt && opt.title) || '产品阵容与竞品对阵';
+  const metaRightTop = [opt && opt.period, opt && opt.market].filter(Boolean).join(' · ') || 'GfK 零售监测';
+  const metaRightSub = `${cols.length} 列 · ${(matrix && matrix.seriesCount) || 0} 个系列（含 ${(matrix && matrix.memberCount) || 0} 款型号）`;
+  const insightLine = cleanMarkdownLines(opt && opt.insight).join('；');
+  const scopeNote = insightLine
+    ? `解读：${truncateVisual(insightLine, 92)}  |  口径：${(opt && opt.scope) || '当前筛选范围'}`
+    : `口径：${(opt && opt.scope) || '当前筛选范围'} · 系列以斜杠缩写同平台后缀，销量/销额为成员合计，均价为加权均价`;
+
+  const plan = planLineupSlides(matrix, opt);
+  if(!plan.pages.length){
+    return [(pageNo, totalPages) => {
+      const sb = makeSlideBuilder(mediaList);
+      addChrome(sb, {title: titleBase, subtitle: metaRightTop, footerLeft: scopeNote, footerRight: `AnyD v${appVer} · ${pageNo} / ${totalPages}`});
+      sb.addRect('EmptyMsg', {
+        x: inEmu(1.5), y: inEmu(2.8), w: inEmu(10.33), h: inEmu(1.6),
+        fill: PALETTE.softBlue, stroke: PALETTE.border, strokeW: 0.75, round: true, adj: 4000, valign: 'ctr',
+        paragraphs: [{text: '当前对阵阵容暂无型号，请先在工作台「对阵」页添加或一键初选型号后再导出。', size: 14, color: PALETTE.tableInk, align: 'ctr'}],
+      });
+      return sb.render();
+    }];
+  }
+
+  const {prefs, showBrand, multiBrand} = plan;
+
+  return plan.pages.map((pg, si) => (pageNo, totalPages) => {
+    const sb = makeSlideBuilder(mediaList);
+    const {cols: pageCols, rows: pageRows, sgs, hasSuper, superH, colHeadH, gridTop, bodyTop, rowH, leftX, yColW, colWs, colXs, cellPlans} = pg;
+    const pageTitle = plan.pages.length > 1 ? `${titleBase}（${si + 1}/${plan.pages.length}）` : titleBase;
+    const bandRangeNote = pg.vSplit && pageRows.length > 1
+      ? `${pageRows[0].band.label} ～ ${pageRows[pageRows.length - 1].band.label} · `
+      : '';
+    const rightSub = bandRangeNote + metaRightSub;
+
+    // 顶部标题区（与 Web 对阵白板视觉一致）
+    sb.addRect('LuTitle', {
+      x: inEmu(0.24), y: inEmu(0.11), w: inEmu(8.35), h: inEmu(0.46),
+      padX: 0.02, padY: 0.02, valign: 'ctr',
+      paragraphs: [{text: truncateVisual(pageTitle, 56), size: 15.5, bold: true, color: PALETTE.ink}],
+    });
+    sb.addRect('LuMeta', {
+      x: inEmu(8.65), y: inEmu(0.10), w: inEmu(4.44), h: inEmu(0.48),
+      padX: 0.02, padY: 0.01, valign: 'ctr',
+      paragraphs: [
+        {text: truncateVisual(metaRightTop, 46), size: 8.5, bold: true, color: PALETTE.tableInk, align: 'r', spaceAfter: 1},
+        {text: truncateVisual(rightSub, 56), size: 7.5, color: PALETTE.muted, align: 'r'},
+      ],
+    });
+    sb.addRect('LuTopRule', {
+      x: inEmu(0.24), y: inEmu(0.60), w: inEmu(12.85), h: inEmu(0.02),
+      fill: PALETTE.gradDark,
+    });
+
+    // 左上角纵轴标题格
+    sb.addRect('LuCorner', {
+      x: inEmu(leftX), y: inEmu(gridTop), w: inEmu(yColW), h: inEmu(superH + colHeadH),
+      fill: 'F1F5F9', stroke: 'CBD5E1', strokeW: 0.5, padX: 0.04, padY: 0.02, valign: 'ctr',
+      paragraphs: [
+        {text: '价格档', size: 8.0, bold: true, color: PALETTE.ink, align: 'ctr'},
+        {text: '均价 · EUR', size: 6.8, color: PALETTE.muted, align: 'ctr'},
+      ],
+    });
+
+    // 双层一级分组条（与 Web .lu-sg-fs / .lu-sg-bi 柔色标准对齐）
+    if(hasSuper){
+      let cursor = 0;
+      sgs.forEach((g, gi) => {
+        let spanW = 0;
+        for(let k = 0; k < g.span; k++) spanW += colWs[cursor + k] || 0;
+        const gx = colXs[cursor];
+        const bg = g.label === '自由式' ? 'E9F1FB' : g.label === '嵌入式' ? 'EFEBF9' : 'F1F5F9';
+        const fg = g.label === '自由式' ? '015AAA' : g.label === '嵌入式' ? '4F4698' : '334155';
+        sb.addRect(`LuSuper_${gi}`, {
+          x: inEmu(gx), y: inEmu(gridTop),
+          w: inEmu(spanW), h: inEmu(superH),
+          fill: bg, stroke: 'CBD5E1', strokeW: 0.5, padX: 0.04, padY: 0.01, valign: 'ctr',
+          paragraphs: [{text: g.label || '其他', size: 8.6, bold: true, color: fg, align: 'ctr'}],
+        });
+        cursor += g.span;
+      });
+    }
+
+    // 列标题（与 Web .lu-colhd 对齐：类名 + 销量占比 + 迷你覆盖率进度条）
+    pageCols.forEach((c, ci) => {
+      const cx = colXs[ci], cw = colWs[ci];
+      const covPct = Math.max(0, Math.min(100, (c.coverageU || 0) * 100));
+      const covTxt = `${fmtCompactUnits(c.totalU)} · ${covPct.toFixed(1)}%`;
+      sb.addRect(`LuCol_${ci}`, {
+        x: inEmu(cx), y: inEmu(gridTop + superH), w: inEmu(cw), h: inEmu(colHeadH),
+        fill: 'F8FAFC', stroke: 'CBD5E1', strokeW: 0.5, padX: 0.04, padY: 0.02, valign: 't',
+        paragraphs: [
+          {text: truncateVisual(c.label, cw < 1.45 ? 12 : 20), size: cw < 1.45 ? 8.0 : 8.8, bold: true, color: PALETTE.ink, align: 'ctr', spaceAfter: 1},
+          {text: covTxt, size: cw < 1.45 ? 6.2 : 6.8, color: PALETTE.muted, align: 'ctr'},
+        ],
+      });
+      const barPad = Math.min(0.16, cw * 0.12);
+      const barW = Math.max(0.24, cw - barPad * 2);
+      const barY = gridTop + superH + colHeadH - 0.075;
+      sb.addRect(`LuBarBg_${ci}`, {
+        x: inEmu(cx + barPad), y: inEmu(barY), w: inEmu(barW), h: inEmu(0.032),
+        fill: 'E2E8F0', round: true, adj: 50000,
+      });
+      if(covPct > 0.5){
+        sb.addRect(`LuBarFg_${ci}`, {
+          x: inEmu(cx + barPad), y: inEmu(barY), w: inEmu(Math.max(0.04, barW * covPct / 100)), h: inEmu(0.032),
+          fill: PALETTE.titleBlue, round: true, adj: 50000,
+        });
+      }
+    });
+
+    // 价位行与原生组合语义色卡片
+    const pad = 0.032, gapX = 0.032, gapY = 0.028;
+    pageRows.forEach((row, ri) => {
+      const ry = bodyTop + ri * rowH;
+      const rowBg = ri % 2 === 1 ? 'F8FAFC' : PALETTE.white;
+
+      sb.addRect(`LuBand_${ri}`, {
+        x: inEmu(leftX), y: inEmu(ry), w: inEmu(yColW), h: inEmu(rowH),
+        fill: 'F8FAFC', stroke: 'CBD5E1', strokeW: 0.5, padX: 0.03, padY: 0.01, valign: 'ctr',
+        paragraphs: [{text: row.band.label, size: rowH < 0.56 ? 7.0 : 7.8, bold: true, color: row.isEmpty ? PALETTE.muted : PALETTE.ink, align: 'ctr'}],
+      });
+
+      pageCols.forEach((c, ci) => {
+        const cx = colXs[ci], cw = colWs[ci];
+        const cp = cellPlans[ri][ci];
+        const oppOn = prefs.showOppGaps && !cp.cards.length && cp.mktU > 0;
+        sb.addRect(`LuCell_${ri}_${ci}`, {
+          x: inEmu(cx), y: inEmu(ry), w: inEmu(cw), h: inEmu(rowH),
+          fill: oppOn ? 'FFFBEB' : rowBg, stroke: PALETTE.line, strokeW: 0.4,
+          padX: 0.03, padY: 0.02, valign: 'ctr',
+          paragraphs: oppOn ? [
+            {text: '机会带', size: 6.8, bold: true, color: 'B45309', align: 'ctr'},
+            {text: `大盘 ${LU ? LU.formatUnitsShort(cp.mktU) : fmtCompactUnits(cp.mktU)}`, size: 6.4, color: '92400E', align: 'ctr'},
+          ] : undefined,
+        });
+        if(!cp.cards.length) return;
+
+        const {visible, folded, colsInCell, slotW, slotH} = cp;
+
+        visible.forEach((card, ki) => {
+          const gridC = ki % colsInCell;
+          const gridR = Math.floor(ki / colsInCell);
+          const sx = cx + pad + gridC * (slotW + gapX);
+          const rawSy = ry + pad + gridR * (slotH + gapY);
+          const lines = LU ? LU.buildCardLines(card, prefs) : [{id: 'model', text: card.displayName, hex: PALETTE.ink, bold: true}];
+          const badgeShort = card.badge === '量额双首' ? '★量额双首' : card.badge === '销量第1' ? '★量#1' : card.badge === '销额第1' ? '★额#1' : '';
+          const isBuiltIn = String(card.fb || '').toUpperCase() === 'BI' || !!(card.wireframe && card.wireframe.builtIn);
+          const hasTopMeta = showBrand || !!badgeShort;
+          const totalLines = lines.length + (hasTopMeta ? 1 : 0);
+          // 按选中字段数自适应卡片最大高度（选 7–11 项时自动增高，少数行时不拉成巨型空壳卡）
+          const maxCardH = Math.max(1.18, 0.30 + totalLines * 0.195);
+          const cardH = Math.min(slotH, maxCardH);
+          const sy = rawSy + (slotH - cardH) / 2;
+
+          const bClr = brandHex(card.brand);
+          const isFocusCard = !!(prefs.focusHighlight && multiBrand && card.isFocus);
+          const hasPhoto = !!decodeDataUrl(card.image) && slotW >= 0.60 && cardH >= 0.34;
+          const hasWf = !hasPhoto && cp.canWf;
+          const visualW = hasPhoto
+            ? Math.min(0.50, Math.max(0.18, slotW * 0.27))
+            : (hasWf ? Math.min(0.46, Math.max(0.155, slotW * 0.24)) : 0);
+          const cornerAdj = Math.max(1500, Math.min(6000, Math.round((0.05 / Math.max(0.25, Math.min(slotW, cardH))) * 100000)));
+
+          // 原生 OOXML 组合对象 (<p:grpSp>)：在 PowerPoint / WPS 里单击即可整张卡片拖动缩放
+          sb.addGroup(`LuCardGrp_${ri}_${ci}_${ki}`, {
+            x: inEmu(sx), y: inEmu(sy), w: inEmu(slotW), h: inEmu(cardH),
+          }, g => {
+            g.addRect(`LuCard_${ri}_${ci}_${ki}`, {
+              x: inEmu(sx), y: inEmu(sy), w: inEmu(slotW), h: inEmu(cardH),
+              fill: isFocusCard ? 'F0F7FF' : (card.badge ? 'FAFBFD' : PALETTE.white),
+              stroke: (isFocusCard || card.badge) ? bClr : '94A3B8',
+              strokeW: isFocusCard ? 1.05 : (card.badge ? 0.95 : 0.6),
+              round: true, adj: cornerAdj,
+            });
+
+            if(hasPhoto){
+              g.addImage(`LuImg_${ri}_${ci}_${ki}`, card.image, {
+                x: inEmu(sx + 0.035), y: inEmu(sy + 0.035), w: inEmu(visualW - 0.025), h: inEmu(cardH - 0.07),
+              });
+            }else if(hasWf){
+              const wfSpec = card.wireframe || (LU ? LU.buildWireframeSpec(card) : null);
+              drawWireframePpt(g, `LuWf_${ri}_${ci}_${ki}`, wfSpec, sx + 0.032, sy + 0.045, visualW - 0.028, cardH - 0.09, !!prefs.wfTrueScale);
+            }
+
+            // 方案 A：嵌入式卡片右上角紫灰 BI 微标（与嵌入式分组表头同色系，零歧义）
+            const showBiPill = isBuiltIn && slotW >= 0.68 && cardH >= 0.44;
+            const biPillW = showBiPill ? 0.21 : 0;
+            if(showBiPill){
+              g.addRect(`LuBi_${ri}_${ci}_${ki}`, {
+                x: inEmu(sx + slotW - biPillW - 0.035), y: inEmu(sy + 0.032),
+                w: inEmu(biPillW), h: inEmu(0.135),
+                fill: 'EFEBF9', stroke: 'D8CFF2', strokeW: 0.45,
+                round: true, adj: 22000, padX: 0.01, padY: 0.005, valign: 'ctr',
+                paragraphs: [{text: 'BI', size: 5.2, bold: true, color: '4F4698', align: 'ctr'}],
+              });
+            }
+
+            const tx = sx + 0.025 + visualW;
+            const tw = Math.max(0.32, slotW - 0.038 - visualW);
+
+            const availPt = Math.max(18, (cardH - 0.05) * 72);
+            const pitchPt = availPt / Math.max(1, totalLines);
+            const maxBodyByW = slotW >= 1.55 ? 9.2 : slotW >= 1.05 ? 7.8 : 6.8;
+            const bodyFs = Math.max(4.0, Math.min(maxBodyByW, +(pitchPt / 1.24).toFixed(2)));
+            const smallFs = Math.max(3.8, +(bodyFs * 0.87).toFixed(2));
+            const maxModelFs = Math.max(4.4, Math.min(maxBodyByW + 0.9, +(bodyFs * 1.08).toFixed(2)));
+
+            const paras = [];
+            if(hasTopMeta){
+              const topW = Math.max(0.24, tw - (showBiPill ? biPillW + 0.03 : 0));
+              const topFs = Math.max(4.0, +(bodyFs * 0.84).toFixed(2));
+              const maxTopVis = Math.max(8, Math.floor((topW - 0.02) * 72 / (topFs * 0.65)));
+              const runs = [];
+              if(showBrand) runs.push({text: truncateVisual(card.brand || '', Math.max(6, maxTopVis - (badgeShort ? 7 : 0))), size: topFs, bold: true, color: bClr});
+              if(badgeShort) runs.push({text: (showBrand ? ' ' : '') + badgeShort, size: topFs, bold: true, color: PALETTE.warn});
+              paras.push({lineHeight: 1.08, runs});
+            }
+
+            const dltHex = dir => dir === 'up' ? '15803D' : dir === 'down' ? 'DC2626' : dir === 'new' ? '2563EB' : PALETTE.muted;
+            for(const ln of lines){
+              if(ln.id === 'model'){
+                const mW = (!hasTopMeta && showBiPill) ? Math.max(0.28, tw - biPillW - 0.03) : tw;
+                const mFs = fitSingleLineSize(ln.text, mW, maxModelFs, 3.6, true);
+                const maxVis = Math.max(10, Math.floor((mW - 0.02) * 72 / (mFs * 0.64)));
+                paras.push({
+                  text: truncateVisual(ln.text, maxVis),
+                  size: mFs, bold: true, color: ln.hex || PALETTE.ink, lineHeight: 1.12,
+                });
+              }else if(ln.delta){
+                const fs = ln.small ? smallFs : bodyFs;
+                const fullTxt = `${ln.text} (${ln.delta})`;
+                const fitFs = fitSingleLineSize(fullTxt, tw, fs, 3.4, !!ln.bold);
+                const dFs = Math.max(3.3, +(fitFs * 0.88).toFixed(2));
+                paras.push({
+                  lineHeight: 1.10,
+                  runs: [
+                    {text: ln.text, size: fitFs, bold: !!ln.bold, color: ln.hex || PALETTE.ink2},
+                    {text: ` (${ln.delta})`, size: dFs, bold: true, color: dltHex(ln.deltaDir)},
+                  ],
+                });
+              }else{
+                const fs = ln.small ? smallFs : bodyFs;
+                const fitFs = fitSingleLineSize(ln.text, tw, fs, 3.5, !!ln.bold);
+                const maxVis = Math.max(14, Math.floor((tw - 0.02) * 72 / (fitFs * 0.54)));
+                paras.push({
+                  text: truncateVisual(ln.text, maxVis),
+                  size: fitFs, bold: !!ln.bold, color: ln.hex || PALETTE.ink2, lineHeight: 1.10,
+                });
+              }
+            }
+
+            g.addRect(`LuTxt_${ri}_${ci}_${ki}`, {
+              x: inEmu(tx), y: inEmu(sy + 0.015), w: inEmu(tw), h: inEmu(Math.max(0.20, cardH - 0.03)),
+              padX: 0.01, padY: 0.01, valign: 'ctr', paragraphs: paras,
+            });
+          });
+        });
+
+        if(folded.length){
+          const fIdx = visible.length;
+          const gridC = fIdx % colsInCell;
+          const gridR = Math.floor(fIdx / colsInCell);
+          const ox = cx + pad + gridC * (slotW + gapX);
+          const oy = ry + pad + gridR * (slotH + gapY);
+          const maxBriefs = slotH >= 0.66 ? 3 : slotH >= 0.48 ? 2 : 1;
+          const maxVis = Math.max(10, Math.floor((slotW - 0.06) * 72 / 3.4));
+          const moreParas = [
+            {text: `+${folded.length} 个系列`, size: 6.8, bold: true, color: PALETTE.titleBlue, align: 'ctr', spaceAfter: 1},
+            ...folded.slice(0, maxBriefs).map(fc => ({
+              text: truncateVisual(`${fc.displayName}${Number.isFinite(fc.asp) ? ' €' + Math.round(fc.asp) : ''}`, maxVis),
+              size: 5.0, color: PALETTE.tableInk, align: 'ctr', lineHeight: 1.08,
+            })),
+          ];
+          sb.addRect(`LuMore_${ri}_${ci}`, {
+            x: inEmu(ox), y: inEmu(oy), w: inEmu(slotW), h: inEmu(slotH),
+            fill: PALETTE.softBlue, stroke: PALETTE.border, strokeW: 0.5, round: true, adj: 6000,
+            padX: 0.03, padY: 0.02, valign: 'ctr',
+            paragraphs: moreParas,
+          });
+        }
+      });
+    });
+
+    // 底部说明条
+    sb.addRect('LuFootL', {
+      x: inEmu(0.24), y: inEmu(7.14), w: inEmu(10.3), h: inEmu(0.28),
+      padX: 0.02, padY: 0.01, valign: 'ctr',
+      paragraphs: [{text: truncateVisual(scopeNote, 130), size: 7.5, color: PALETTE.muted}],
+    });
+    sb.addRect('LuFootR', {
+      x: inEmu(10.6), y: inEmu(7.14), w: inEmu(2.49), h: inEmu(0.28),
+      padX: 0.02, padY: 0.01, valign: 'ctr',
+      paragraphs: [{text: `AnyD v${appVer} · ${pageNo} / ${totalPages}`, size: 7.5, color: PALETTE.muted, align: 'r'}],
+    });
+
+    return sb.render();
+  });
+}
+
+/* ============================== 参数 PK 表 → 原生 16:9 PPTX（每页 12 行自动分页） ============================== */
+function buildPkSlideRenderers(mediaList, pk, opt, appVer){
+  if(!pk || !Array.isArray(pk.cards) || pk.cards.length < 2 || !Array.isArray(pk.rows) || !pk.rows.length) return [];
+  const titleBase = (opt && opt.title) || '核心型号参数 PK';
+  const ref = pk.cards[0];
+  const subBase = [opt && opt.period, opt && opt.market, `基准机：${ref.brand} ${ref.displayName} · 共对比 ${pk.cards.length} 个系列`].filter(Boolean).join('  ·  ');
+  const footerLeft = `口径：${(opt && opt.scope) || '当前筛选范围'}`;
+
+  const header = ['对比维度', ...pk.cards.map((c, i) => truncateVisual(`${c.brand} ${c.displayName}${i === 0 ? ' (基准)' : ''}`, 24))];
+  const flatRows = [];
+  let lastGrp = '';
+  for(const r of pk.rows){
+    if(r.group && r.group !== lastGrp){
+      lastGrp = r.group;
+      flatRows.push([`【${r.group}】`, ...pk.cards.map(() => '')]);
+    }
+    flatRows.push([r.label, ...(r.vals || []).slice(0, pk.cards.length).map(v => truncateVisual(String(v == null ? '—' : v), 26))]);
+  }
+
+  const pageSize = 12;
+  const chunks = [];
+  for(let i = 0; i < flatRows.length; i += pageSize) chunks.push(flatRows.slice(i, i + pageSize));
+
+  return chunks.map((chunk, ci) => (pageNo, totalPages) => {
+    const sb = makeSlideBuilder(mediaList);
+    const pageTitle = chunks.length > 1 ? `${titleBase}（${ci + 1}/${chunks.length}）` : titleBase;
+    addChrome(sb, {title: pageTitle, subtitle: subBase, footerLeft, footerRight: `AnyD v${appVer} · ${pageNo} / ${totalPages}`});
+
+    let topY = 1.30;
+    if(ci === 0 && opt && opt.insight){
+      const brief = cleanMarkdownLines(opt.insight).join('；');
+      if(brief){
+        sb.addRect('PkInsight', {
+          x: inEmu(0.35), y: inEmu(topY), w: inEmu(12.63), h: inEmu(0.50),
+          fill: PALETTE.softBlue, stroke: PALETTE.border, strokeW: 0.5,
+          round: true, adj: 8000, padX: 0.14, padY: 0.05, valign: 'ctr',
+          paragraphs: [{text: '解读：' + truncateVisual(brief, 130), size: 10.5, bold: true, color: PALETTE.titleBlue}],
+        });
+        topY += 0.62;
+      }
+    }
+
+    const pageRows = [header, ...chunk];
+    const tblW = inEmu(12.63);
+    const firstW = inEmu(1.75);
+    const eachW = Math.floor((tblW - firstW) / pk.cards.length);
+    const colWidths = [firstW, ...pk.cards.map(() => eachW)];
+    const rowHIn = Math.min(0.44, Math.max(0.32, (6.88 - topY - 0.42) / Math.max(1, chunk.length)));
+    const tblH = inEmu(0.40 + chunk.length * rowHIn);
+    const leftCols = new Set(Array.from({length: header.length}, (_, i) => i));
+
+    sb.addTable('PkTable', {
+      x: inEmu(0.35), y: inEmu(topY), w: tblW, h: tblH,
+      rows: pageRows, colWidths, headerH: 0.40, rowH: rowHIn,
+      fontSize: pk.cards.length >= 6 ? 8.8 : 9.6, leftCols,
+    });
+    return sb.render();
+  });
+}
+
+function buildLineupPptxBytes(matrix, opt){
+  const appVer = (opt && opt.version) || (root.AnyDVersion && root.AnyDVersion.app) || '4.7.0';
+  const mediaList = [];
+  const rawSlides = buildLineupSlideRenderers(mediaList, matrix || {}, opt || {}, appVer);
+  if(opt && opt.pkTable){
+    buildPkSlideRenderers(mediaList, opt.pkTable, {
+      title: `${(opt && opt.title) || '产品阵容'} · 核心型号参数 PK`,
+      period: opt.period, market: opt.market, scope: opt.scope,
+    }, appVer).forEach(fn => rawSlides.push(fn));
+  }
+  const totalPages = rawSlides.length;
+  const slides = rawSlides.map((fn, i) => fn(i + 1, totalPages));
+  const title = (opt && opt.title) || '产品阵容与竞品对阵';
+  return packagePptxSlides(slides, mediaList, title, appVer);
+}
+
+function buildLineupPptxBlob(matrix, opt){
+  const res = buildLineupPptxBytes(matrix, opt);
+  return {blob: new Blob([res.bytes], {type: PPTX_MIME}), slides: res.slides, images: res.images};
+}
+
+const api = {PPTX_MIME, planLineupSlides, buildReportPptxBytes, buildReportPptxBlob, buildLineupPptxBytes, buildLineupPptxBlob};
+if(typeof module !== 'undefined' && module.exports) module.exports = api;
+else root.AnyDPPT = api;
+})(globalThis);

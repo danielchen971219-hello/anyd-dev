@@ -1,0 +1,398 @@
+/* ===== BEGIN 05-data-export.js ===== */
+/* AnyD 应用模块 · 05-data-export.js — 长操作进度面板、数据导入/说明、杂项工具与带数据工作台导出 */
+/* ============================== 数据导入 / 数据说明 ============================== */
+/* 前台长操作共享进度面板；嵌套导出不能提前关闭父操作。百分比只来自实际完成数。 */
+const OPERATIONS=[];
+let LEGACY_OPERATION=null,OPERATION_CLOCK=null;
+function operationView(){
+ const top=OPERATIONS.at(-1)||LEGACY_OPERATION,op=top?.suspended?null:top,box=$('#loading');if(!box)return;
+ box.hidden=!op;document.body.toggleAttribute('data-operation-busy',!!op);
+ if(!op){clearInterval(OPERATION_CLOCK);OPERATION_CLOCK=null;return;}
+ if($('#loadingTitle').textContent!==op.title)$('#loadingTitle').textContent=op.title;const detail=op.detail||'正在处理…';if($('#loadingText').textContent!==detail)$('#loadingText').textContent=detail;
+ const seconds=Math.floor((performance.now()-op.started)/1000);$('#loadingElapsed').textContent='已用 '+(seconds<60?seconds+' 秒':Math.floor(seconds/60)+' 分 '+seconds%60+' 秒');
+ $('#loadingHint').textContent=seconds>=10?'这一步耗时较长，请保持页面打开；完成后会显示结果。':'正在处理，请稍候。';
+ const measured=Number.isFinite(op.total)&&op.total>0,progress=$('#loadingProgress');
+ progress.classList.toggle('indeterminate',!measured);progress.setAttribute('aria-valuetext',measured?`已完成 ${op.completed} / ${op.total} ${op.unit||'项'}`:'正在处理，完成比例暂不可测');
+ if(measured){progress.setAttribute('aria-valuenow',Math.round(op.completed/op.total*100));$('#loadingFill').style.width=(op.completed/op.total*100)+'%';}else{progress.removeAttribute('aria-valuenow');$('#loadingFill').style.width='';}
+ $('#loadingCount').textContent=measured?`已完成 ${op.completed} / ${op.total} ${op.unit||'项'}`:'处理中';
+ $('#loadingStages').replaceChildren(...op.stages.map((name,i)=>h('li',{'data-state':i<op.stage?'done':i===op.stage?'current':'pending','aria-current':i===op.stage?'step':null},h('span',{'aria-hidden':'true'},i<op.stage?'✓':i+1),name)));
+ if(!OPERATION_CLOCK)OPERATION_CLOCK=setInterval(operationView,1000);
+}
+function operationStage(index,detail,counts){const op=OPERATIONS.at(-1)||LEGACY_OPERATION;if(!op)return;op.stage=index;op.detail=detail;op.completed=null;op.total=null;if(counts)Object.assign(op,counts);operationView();}
+async function withOperation(title,stages,fn){
+ if(!OPERATIONS.length)LEGACY_OPERATION=null;
+ const op={title,stages,stage:0,detail:stages[0]+'…',started:performance.now()},previous=document.activeElement;
+ OPERATIONS.push(op);operationView();$('#loading').focus({preventScroll:true});
+ try{await tick();return await fn();}
+ finally{const i=OPERATIONS.indexOf(op);if(i>=0)OPERATIONS.splice(i,1);operationView();if(!OPERATIONS.length&&previous?.isConnected&&document.activeElement===$('#loading'))previous.focus({preventScroll:true});}
+}
+async function pauseOperation(fn){const op=OPERATIONS.at(-1);if(op)op.suspended=true;operationView();try{return await fn();}finally{if(op)op.suspended=false;operationView();}}
+function showLoading(t,counts){
+ if(WEB?.busy)WEB.queue.progress(t).catch(webFault);
+ let op=OPERATIONS.at(-1)||LEGACY_OPERATION;if(!op)op=LEGACY_OPERATION={title:'正在处理',stages:[],stage:0,started:performance.now()};op.detail=t;
+ if(counts)Object.assign(op,counts);operationView();
+}
+function hideLoading(){LEGACY_OPERATION=null;operationView();}
+let xlsxPromise=null;
+function ensureXLSX(){
+  if(window.XLSX) return Promise.resolve();
+  const load=src=>new Promise((res,rej)=>{ const s=document.createElement('script'); s.src=src; s.onload=()=>window.XLSX?res():rej(); s.onerror=rej; document.head.appendChild(s); });
+  xlsxPromise=xlsxPromise||load('lib/xlsx.full.min.js').catch(()=>load('https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js')).catch(()=>{ xlsxPromise=null; throw new Error('缺少 lib/xlsx.full.min.js，请联网或改用 CSV'); });
+  return xlsxPromise;
+}
+let LAST_CHECK=null;
+/* 4.0.0：累积导入前确认：新增哪些「国家 × 月份」、哪些已有会被新文件替换 */
+function confirmImportPreview(pv){
+  return new Promise(resolve=>{
+    const mm=ms=>ms.length>3?`${ymText(ms[0])} – ${ymText(ms[ms.length-1])}（${ms.length} 个月）`:ms.map(ymText).join('、');
+    const list=(t,arr,cls)=>arr.length?`<h3>${t}</h3><table class="imp-pv ${cls}"><tbody>${arr.map(x=>`<tr><th>${esc(x.market)}</th><td>${esc(mm(x.months))}</td></tr>`).join('')}</tbody></table>`:'';
+    $('#modalBody').innerHTML=`<h2>导入新数据</h2>${list('将新增',pv.add,'add')}${list('已有，将用新文件替换',pv.replace,'rep')}${!pv.add.length&&!pv.replace.length?'<p class="note">这些文件里没有认得的数据。</p>':''}${pv.bad.length?`<p class="note">认不出的表：${esc(pv.bad.join('、'))}（会跳过）</p>`:''}
+      <p class="note">同一国家同一月份以这次的文件为准；其余已有数据不动。</p><div class="row-end"><button class="btn" id="impNo">取消</button><button class="btn primary" id="impGo">导入</button></div>`;
+    $('#modal').hidden=false; const x=$('.modal-x'), done=v=>{ x.onclick=closeModal; closeModal(); resolve(v); };   // 关窗时把关闭按钮还原
+    $('#impNo').onclick=()=>done(false); $('#impGo').onclick=()=>done(true); x.onclick=()=>done(false);
+  });
+}
+function pickImport(mode){ const fi=$('#fileInput'); fi.dataset.mode=mode; fi.click(); }
+async function handleFiles(fileList,opt){return withOperation('导入数据',['读取文件','解析与检查','建立索引','保存数据'],()=>handleFilesInner(fileList,opt));}
+async function handleFilesInner(fileList,opt){
+  opt=opt||{};
+  const auto=!!window.ANYD_NONINTERACTIVE, interactive=opt.interactive!==false&&!auto, silent=!!opt.silent||auto;   // 脚本 / 智小能导入：不弹窗
+  const files=[...fileList].filter(f=>/\.(csv|txt|xlsx|xls)$/i.test(f.name));
+  if(!files.length){ toast('请选择 CSV 或 XLSX 文件'); return null; }
+  /* 4.0.0：不再弹「追加还是替换」。mode：accumulate（默认，累积导入：同一国家同一月份由新文件替换）/ replace（替换全部数据） */
+  const hasFile=!!(DS&&DS.source&&DS.source.type==='file');
+  const mode=opt.mode||('append' in opt?(opt.append?'accumulate':'replace'):'accumulate'), append=mode==='accumulate'&&hasFile;
+  const tables=[], rawErr=[], rawNotes=[];
+  try{
+    for(const [fileIndex,f] of files.entries()){
+      operationStage(0,`读取 ${f.name}…`,{completed:fileIndex,total:files.length,unit:'个文件'}); await tick();
+      const buf=await f.arrayBuffer();
+      if(/\.xlsx?$/i.test(f.name)){
+        await ensureXLSX(); showLoading(`解析 ${f.name}…`); await tick();
+        const wb=XLSX.read(buf,{type:'array'}), s0=wb.SheetNames[0], r0=readTypedSheet(wb.Sheets[s0]), g=gfkRawTable(r0,f.name);
+        if(g){ if(g.error) rawErr.push(`${f.name}：${g.error}`); else { tables.push({name:`${f.name}（GfK 原表 · ${g.label} ${ymText(g.ym)}）`,rows:g.rows}); if(wb.SheetNames.length>1) rawNotes.push(`「${f.name}」是 GfK 原表，只读第一个工作表「${s0}」，其余工作表（${wb.SheetNames.slice(1).join('、')}）没有导入`); } }   // 4.0.0：GfK 原表只读第一个 sheet
+        else for(const sn of wb.SheetNames) if(sn!=='字段说明') tables.push({name:`${f.name} › ${sn}`,rows:sn===s0?r0:readTypedSheet(wb.Sheets[sn])});
+      }else{ const rows=parseCSV(decodeBuf(buf)), g=gfkRawTable(rows,f.name); if(g&&g.error) rawErr.push(`${f.name}：${g.error}`); else tables.push({name:g?`${f.name}（GfK 原表 · ${g.label} ${ymText(g.ym)}）`:f.name,rows:g?g.rows:rows}); }
+    }
+  }catch(e){ hideLoading(); console.error(e); const ck={ok:false,rows:DS?DS.n:0,added:0,markets:[],months:{},files:[],skipped:['读取文件失败：'+e.message],badMonths:[],missing:[],unknown:[],quality:[],classification:'',notes:[]}; LAST_CHECK=ck; if(!silent) showImportCheck(ck); return ck; }
+  if(!tables.length&&rawErr.length){ hideLoading(); const ck={ok:false,rows:DS?DS.n:0,added:0,markets:[],months:{},files:[],skipped:rawErr,badMonths:[],missing:[],unknown:[],quality:[],classification:'',notes:[]}; LAST_CHECK=ck; if(!silent) showImportCheck(ck); return ck; }
+  operationStage(1,'检查表头与字段对应…');await tick();
+  const {tables:tbs,notes}=await resolveTables(tables,interactive);
+  notes.push(...rawNotes);
+  if(append&&interactive&&!opt.confirmed){ const pv=previewImport(tbs,DS); const go=await pauseOperation(()=>confirmImportPreview(pv)); if(!go){ hideLoading(); toast('已取消导入'); return null; } }   // 4.0.0：先看新增 / 替换哪些「国家 × 月份」
+  operationStage(2,'建立索引与分类结果…'); await tick();
+  const base=append?DS:null, prevFiles=base?base.report.files.length:0, prevSkipped=base?base.report.skipped.length:0;
+  let ds;
+  try{ ds=buildDataset(tbs,base,{type:'file',files:(base?base.source.files:[]).concat(files.map(f=>f.name)),loadedAt:new Date().toISOString()},{replace:append}); if(rawErr.length) ds.report.skipped.push(...rawErr); }
+  catch(e){ hideLoading(); const ck={ok:false,rows:DS?DS.n:0,added:0,markets:[],months:{},files:[],skipped:String(e.message).split('\n').filter(Boolean),badMonths:[],missing:[],unknown:[],quality:[],classification:'',notes}; LAST_CHECK=ck; if(!silent) showImportCheck(ck); return ck; }
+  operationStage(3,WEB?'保存数据到工作文件夹…':'更新分析视图…');await tick();
+  await useDataset(ds,true);if(WEB&&!WEB.busy)await webFlush(true); hideLoading();
+  const ck=buildImportCheck(ds,{prevFiles,skippedBefore:prevSkipped,notes}); ck.ruleCoverage=ruleCoverage(); LAST_CHECK=ck;
+  if(!silent) showImportCheck(ck); else toast(`已载入 ${nf0.format(ck.added)} 行`);
+  return ck;
+}
+async function useDataset(ds,persist){
+  DS=ds; prepare(DS);if(WEB)webDirty(true);const packed=encodeDataset(DS);DATA_CONTENT_HASH=await AnyDVersion.data(packed.meta,packed.bytes);
+  if(persist&&EMB){ try{ await idb.set(DSKEY,{n:ds.n,ym:ds.ym,cols:ds.cols,source:ds.source,report:ds.report}); }catch(e){ console.warn('缓存失败',e); toast('已载入，但无法缓存到本机'); } }
+  afterDataChange();
+}
+function afterDataChange(){
+  setTimeout(()=>{ try{ renderOnboard(); }catch(e){} },0);
+  bridgeSyncInfo();   // 数据变了：更新索引
+  if(mktCol()&&CUR_MKT!=='ALL'&&!mktCol().labels.includes(CUR_MKT)) CUR_MKT='ALL';
+  STATE=normCfg(STATE); dropStaleFilters();
+  const bd=$('#dataBadge'); bd.textContent=DS.source.embedded?`附带数据 · 导出于 ${String(DS.source.exportedAt||'').slice(0,10)}`:'示例数据'; bd.hidden=!(DS.source.type==='sample'||DS.source.embedded); $('#btnImport').classList.toggle('primary',DS.source.type==='sample');
+  $('#btnInfo').title=`${nf0.format(DS.n)} 行 · ${ymText(ymOfA(DS.baseA))} – ${ymText(ymOfA(DS.baseA+DS.span-1))}`;
+  $('#btnRules').hidden=!F('SEG');
+  if(chart){ chart.dispose(); chart=null; }
+  updateBoardCount(); updateLineupCount(); render(); if(!$('#board').hidden) renderBoard(); if(!$('#lineupView').hidden) renderLineupTab();
+}
+/* 使用说明：一屏看完 */
+const HELP=[
+  ['导入数据','点右上角「导入数据」，选 GfK 明细 Excel 或 CSV，可一次选多个；同一国家同一月份只算一次。至少要有「月份」和「销量」两列；导入后会弹出「导入检查」，列名认不出来时会让你手动对应。标准模板在「数据」里下载。没导入时显示的是示例数据。'],
+  ['选怎么看','顶部一句话：看【指标】的【数值 / 份额】，按【字段】分组，组内按【字段】区分，对比【同比 / 环比】。点任一个框就能换。'],
+  ['定范围','右侧「统计范围」= 分母：市场、期间、条件。「关注对象」= 分子，例如 品牌 = Haier。份额 = 关注对象 ÷ 统计范围，口径行会写明。'],
+  ['看细节','点图或表里任意一个数，弹出文字说明和对应型号；底部「型号榜」可搜索型号，右侧是型号信息卡片。'],
+  ['存起来','看板卡片右上角「修改」：在分析页改好，点顶部「保存并返回」。图右上角「☆ 保存」：存成常用分析，按主题归类，可以同时放到看板（显示为图、数据表或型号榜）。打开已存的分析后，按钮变成「★ 已保存」；改动后变成「保存修改」，旁边「▾」可另存为新分析。主题 = 常用分析里的文件夹 = 看板的一页 = 导出目录；删除的分析、主题、报告进回收站，30 天内可恢复。'],
+  ['图表与同时看','图表栏「图表 ▾」：前面是常用的 8 种（自动、竖柱、横条、折线、堆叠柱、表格、瀑布、哑铃），其余按类别直接展示在下方；按当前设置画不了的图是灰色，鼠标放上去看缺什么。句子里的「同时看 ▾」一处管两件事：柱子画什么（本期 / 和去年并排 / 只看变化），以及旁边再看哪些指标（最多 4 个）。加 1 个：月份和有顺序的分组画在右轴，品牌这类分组项少时用圆点，项多时用横条 + 右侧一栏；加 2 个以上：每个指标一栏、各有刻度，按月时上下排。每种图怎么用见本页上方「图表类型说明」。'],
+  ['小技巧','「⚙ 设置」改显示前几名、自选显示项和分段；顶部「口径」查看、修改项目的分类规则（每次应用是新的一版，先看影响再应用）；图和表都能导出，文件名按所选维度命名；保存到文件夹后导出的文件存进该文件夹「AnyD导出/文件夹/图片、表格、报告」。连接项目文件夹后自动保存项目和任务；未连接的示例模式只在内存中，关闭后不保存。'],
+  ['工作文件夹','打开工作台选择工作文件夹并允许编辑。常用分析、主题、看板、报告、口径和数据都存在文件夹的 AnyD数据 里，移动、改名、换电脑都不丢；不同文件夹互不影响。浏览器只记住上次打开的是哪个文件夹。选「先看示例数据」是示例模式，改动不保存。'],
+  ['用智小能','智小能的工作空间选同一个文件夹，之后在智小能里先选好「AnyD」技能，再说一句话，工作台就会跟着换图，智小能给出解读；保存分析、整理看板、导出也都能直接说。右上角「智小能」显示联动就绪、执行中或需要处理，点开查看联动指南和任务进度；工作文件夹另设按钮，可直接切换文件夹和备份。智小能执行任务时工作台页面不能关闭；切到其他窗口也会继续执行。'],
+  ['报告','顶部「报告」页保存所有生成的报告：图按当前数据现算、可悬停查看，每节右上角「修改」回到分析页改，保存后同步回报告（来自常用分析的，看板卡片也一起更新）；解读可以直接在页面上改。右上角「导出 ▾」：HTML / Word / PDF。新建：报告页「＋ 新建报告」（全面诊断 / 主题 / 自选常用分析）；要带解读，在智小能里说「出一份……的报告」。'],
+  ['转发给同事','点「数据」→「导出带数据的工作台」，得到一个 html 文件：对方双击就能看到同样的数据、常用分析和看板，不用再导入。只在公司内部转发。'],
+];
+/* 新手引导：按实际状态判断，不按「是不是第一次打开」。
+   还在用示例数据、或还没有任何常用分析时才显示（老用户已有数据和分析，看不到）；三步都做完自动消失。
+   「稍后」= 这次打开先不显示；「不再显示」= 长期关闭，使用说明里可重新打开。 */
+const OB_LATER='anyd-onboard-later';let OB_FORCE=false;
+function renderOnboard(){
+  const box=$('#onboard'); if(!box||!DS||!LIB) return;
+  const steps=[
+    {done:DS.source.type!=='sample',t:'导入你的 GfK 数据',d:'现在显示的是示例数据',btn:['导入数据',()=>$('#fileInput').click()]},
+    {done:!!WEB,t:'选择工作文件夹',d:'设置和数据存在文件夹里，现在是示例模式，改动不保存',btn:['选择',connectXiaoneng]},
+    {done:LIB.items.length>0,t:'保存一个常用分析',d:'点图右上角「☆ 保存」，可同时放到看板',btn:null}];
+  let later=false; try{ later=sessionStorage.getItem(OB_LATER)==='1'; }catch{}
+  const fresh=DS.source.type==='sample'||!LIB.items.length;
+  const show=!ls.get('onboardOff',false)&&!later&&(fresh||OB_FORCE)&&!steps.every(x=>x.done);
+  box.hidden=!show; if(!show){ box.replaceChildren(); return; }
+  const n=steps.filter(x=>x.done).length, next=steps.findIndex(x=>!x.done);
+  box.replaceChildren(
+    h('div',{class:'ob-h'},h('b',null,'开始使用'),h('span',{class:'ob-c'},`${n} / 3 已完成`),h('span',{class:'sp'}),
+      h('button',{class:'link',title:'这次先不显示，下次打开再提示',onclick:()=>{ try{ sessionStorage.setItem(OB_LATER,'1'); }catch{} OB_FORCE=false; renderOnboard(); }},'稍后'),
+      h('button',{class:'link',title:'长期关闭；在「使用说明」里可以重新打开',onclick:()=>{ ls.set('onboardOff',true); OB_FORCE=false; renderOnboard(); toast('已关闭新手引导，可在「使用说明」里重新打开'); }},'不再显示')),
+    h('ol',{class:'ob-steps'},steps.map((x,i)=>h('li',{class:x.done?'done':i===next?'next':null},
+      h('span',{class:'ob-n'},x.done?'✓':String(i+1)),
+      h('div',{class:'ob-t'},h('b',null,x.t),h('span',null,x.d)),
+      !x.done&&x.btn?h('button',{class:'btn sm'+(i===next?' primary':''),onclick:x.btn[1]},x.btn[0]):null))));
+}
+function showOnboard(){
+  ls.set('onboardOff',false); try{ sessionStorage.removeItem(OB_LATER); }catch{} OB_FORCE=true; closeModal(); setTab('explore'); renderOnboard();
+  if($('#onboard').hidden) toast('三步都已完成，不需要引导了'); else $('#onboard').scrollIntoView({block:'nearest'});
+}
+function openHelp(){
+  $('#modal .modal-box').classList.add('xl');
+  $('#modalBody').innerHTML=`<h2>使用说明</h2><div class="help-contact">有问题请联系：<b>温焕健</b><span>26022775</span></div><p class="note" style="margin:0 0 12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap">${HELP.length} 步看懂 AnyD · 任何「?」图标上悬停都有解释<button class="btn sm" id="btnChartGuide">图表类型说明</button><button class="btn sm" id="btnShowOnboard">显示新手引导</button></p>
+    <div class="help-grid">${HELP.map(([t,d],i)=>`<div class="help-step"><span class="hn">${i+1}</span><div><b>${esc(t)}</b><p>${esc(d)}</p></div></div>`).join('')}</div>`;
+  $('#btnChartGuide').onclick=openChartGuide; $('#btnShowOnboard').onclick=showOnboard;
+  $('#modal').hidden=false;
+}
+/* 3.11.0：数据质量补充说明（导入检查弹窗和给智小能的 importCheck.quality 共用） */
+function qualityNotes(q,ds){
+  const L=[], pct=v=>fmt(v,'pct'), fn=k=>fieldName(k);
+  if(q.neg&&q.neg.rows) L.push(`${nf0.format(q.neg.rows)} 行销量为负（合计 ${nf0.format(Math.round(q.neg.units))} 台）${q.neg.eurRows?`、${nf0.format(q.neg.eurRows)} 行销售额为负`:''}：多半是退货或更正，已原样计入合计`);
+  (q.size||[]).forEach(z=>L.push(`${z.key==='HEIGHT'?'高度':'宽度'}为 0 或空：${nf0.format(z.rows)} 行，占销量 ${pct(z.share)}`+(z.top.length?`，集中在 ${z.top.map(t=>`${t.market}（${pct(t.share)}）`).join('、')}`:'')+'。多半是源数据缺失，这些型号不会按这个尺寸归类，建议向数据来源确认'));
+  (q.yearLabels||[]).forEach(y=>L.push(`「${fn(y.key)}」的取值像是换了写法：`+y.groups.map(g=>`只在 ${g.years} 有：${g.labels.slice(0,6).join('、')}${g.labels.length>6?' 等':''}`).join('；')+`。跨年对比时同一档会分成两个值`+(y.key==='PBAND'?'；价位建议用「ASP 段」或「单价段」（按数值现算，各年一致）':'')));
+  if(q.conflict) L.push(`${nf0.format(q.conflict.models)} 个型号在同月同市场有属性互相矛盾的记录（门数 / 冷冻位置 / 尺寸不同，共 ${nf0.format(q.conflict.rows)} 行）`+(q.conflict.aggShare>0.5?`，${pct(q.conflict.aggShare)} 来自汇总型号（如 TRADE MODEL）：汇总型号不进型号榜、型号数、单型号产出，但这些行会被各自归到不同分类`:`，最多的是 ${q.conflict.top.join('、')}`));
+  if(q.brandVariants) L.push(`疑似同一品牌的不同写法（品牌数会被算多、份额被拆开）：`+q.brandVariants.map(g=>g.join(' / ')).join('；')+'。工作台不自动合并，建议在数据源统一');
+  if(q.groupFill){ const G=q.groupFill, ys=G.byYear.filter(x=>x.rows); L.push(`导入表里的集团（原始）为空：`+ys.map(x=>`${x.year} 年 ${nf0.format(x.rows)} 行`).join('、')+(G.byYear.some(x=>!x.rows)?`（${G.byYear.filter(x=>!x.rows).map(x=>x.year).join('、')} 年没有）`:'')+`。「集团」按口径里的集团对照算，不受影响（共 ${nf0.format(G.brands)} 个品牌，如 ${G.top.map(t=>`${t.brand} → ${t.group}`).join('、')}）`); }
+  /* 4.0.0：集团对照里没有的品牌（按销量）；算出的价位段和导入表里的价位段对不上 */
+  if(ds&&ds.cols.BRAND&&RULESET){ const G=rsGroups(RULESET), own=new Set(); G.list.forEach(g=>(g.brands||[]).forEach(b=>own.add(brandKey(b)))); const U=ds.cols.UNITS.vals, m=new Map(); let t=0;
+    for(let i=0;i<ds.n;i++){ const u=U[i]>0?U[i]:0; t+=u; const lb=ds.cols.BRAND.labels[ds.cols.BRAND.codes[i]]; if(lb===EMPTY||own.has(brandKey(lb))) continue; m.set(lb,(m.get(lb)||0)+u); }
+    const un=[...m].sort((p,q)=>q[1]-p[1]); if(un.length) L.push(`集团对照里没有的品牌 ${nf0.format(un.length)} 个（归「${G.other||'other'}」，占销量 ${pct(t?un.reduce((a,x)=>a+x[1],0)/t:0)}），销量最大的：${un.slice(0,6).map(([b,u])=>`${b}（${pct(t?u/t:0)}）`).join('、')}。要归到某个集团：口径 → 复制并修改 → 集团`); }
+  if(ds&&RULESET){ const ag=pbandAgreement(ds,RULESET); if(ag&&ag.rate<0.995) L.push(`按口径算的价位段和导入表里的价位段（${ag.from} 年起）按销量 ${pct(ag.rate)} 一致；不一致最多的：${ag.top.map(x=>`导入「${x.imported}」→ 算出「${x.computed}」（${pct(x.share)}）`).join('、')}。如果是分档定义不同：口径 → 复制并修改 → 价位段`); }
+  return L;
+}
+function closeModal(){ $('#modal').hidden=true;delete $('#modalBody').dataset.web; $('#modal .modal-box').classList.remove('xl','card-sheet'); disposeCharts($('#modalBody')); }
+/* 4.0.0：国家 × 月份 行数表（月份从新到旧） */
+function marketMonthGrid(ds){
+  const MC=ds.cols.COUNTRY; if(!MC||ds.source.type==='sample') return null;
+  const mk=MC.labels.map((l,i)=>[l,i]).filter(([l])=>l!==EMPTY), cnt=new Map();
+  for(let i=0;i<ds.n;i++){ const k=ds.mIdx[i]*1000+MC.codes[i]; cnt.set(k,(cnt.get(k)||0)+1); }
+  const rows=[]; for(let m=ds.span-1;m>=0;m--) rows.push({ym:ymOfA(ds.baseA+m),cells:mk.map(([,c])=>cnt.get(m*1000+c)||0)});
+  return {markets:mk.map(([l])=>l),rows};
+}
+function openInfo(){
+  const ds=DS, r=ds.report, q=ds.quality, sample=ds.source.type==='sample';
+  const rpm=[...ds.rowsPerMonth].map((n,i)=>`<td>${ymText(ymOfA(ds.baseA+i))}</td><td style="text-align:right">${nf0.format(n)}</td>`);
+  const rpmRows=[]; for(let i=0;i<rpm.length;i+=4) rpmRows.push('<tr>'+rpm.slice(i,i+4).join('')+'</tr>');
+  const known=Object.keys(ds.cols).filter(k=>!k.startsWith('X:')).length, unk=Object.keys(ds.cols).filter(k=>k.startsWith('X:')).map(k=>k.slice(2));
+  const missing=r.files.length?r.files[r.files.length-1].missing:[];
+  const fnm={GROUP:'Group',MATERIAL:'MATERIAL',COLOR:'COLOR',CAT2:'分类2'};
+  const MC=ds.cols.COUNTRY;
+  const mktCell=f=>f.markets&&f.markets.length?esc(f.markets.join('、'))+(f.dropped?`<span class="note">（另有 ${nf0.format(f.dropped)} 行同市场同月重复，已跳过）</span>`:''):'—';
+  const rec=reconcileCAT1(ds);
+  const hits=ds.ruleHits, ht=hits?hits.reduce((s,x)=>s+x,0):0;
+  $('#modalBody').innerHTML=`
+  <h2>数据</h2>
+  <div class="data-acts"><button class="btn primary" id="btnImpAcc" title="新增的月份加进来，已有的同国家同月份用新文件替换">导入新数据（累积）</button><button class="btn" id="btnImpAll" title="清空现有数据，只用这次选的文件">重新导入全部（替换）</button><button class="btn" id="btnHitlist" title="按年份分工作表，47 列和现在的 hitlist DB 表一致，后面接原表多出来的列"${sample?' disabled':''}>导出 hitlist DB 表</button><button class="btn" id="btnHitlistCsv"${sample?' disabled':''}>导出 CSV（按年）</button></div>
+  <table><tbody>
+    <tr><th>来源</th><td>${sample?'示例数据（随机生成）':esc((ds.source.files||[]).join('、'))}${ds.source.embedded?`<span class="note">（随工作台文件附带，导出于 ${esc(String(ds.source.exportedAt||'').slice(0,16).replace('T',' '))}）</span>`:''}</td></tr>
+    ${MC?`<tr><th>市场</th><td>${esc(MC.labels.join('、'))}（当前：${CUR_MKT==='ALL'?'全部市场':esc(CUR_MKT)}）</td></tr>`:''}
+    <tr><th>行数</th><td>${nf0.format(ds.n)}</td></tr>
+    <tr><th>月份</th><td>${ymText(ymOfA(ds.baseA))} – ${ymText(ymOfA(ds.baseA+ds.span-1))}</td></tr>
+    <tr><th>字段</th><td>识别 ${known} 个${unk.length?`；未识别：${esc(unk.join('、'))}`:''}${missing.length?`；缺少：${esc(missing.join('、'))}`:''}</td></tr>
+  </tbody></table>
+  ${sample?'':`<h3>文件</h3><table><thead><tr><th>文件 / 工作表</th><th>行数</th><th>市场</th><th>月份</th></tr></thead><tbody>${r.files.map(f=>`<tr><td>${esc(f.name)}</td><td>${nf0.format(f.rows)}</td><td>${mktCell(f)}</td><td>${ymText(f.from)} – ${ymText(f.to)}</td></tr>`).join('')}</tbody></table>`}
+  ${r.skipped.length?`<h3>已跳过</h3><ul>${r.skipped.map(x=>`<li>${esc(x)}</li>`).join('')}</ul>`:''}
+  <h3>分类口径：${esc(RULESET?RULESET.name:'—')}</h3>
+  ${ds.dcols.SEG?`<p class="note" style="margin:0 0 6px">兜底（${esc(RULESET.fallback||'other')}）占销量 ${fmt(ht?hits[hits.length-1]/ht:NaN,'pct')}${rec?`；和导入的「分类1」按销量 ${fmt(rec.rate,'pct')} 一致`:''}</p>
+    ${rec&&rec.top.length?`<table><thead><tr><th>导入的分类1</th><th>规则算出的分类</th><th>销量占比</th></tr></thead><tbody>${rec.top.map(x=>`<tr><td>${esc(x.imported)}</td><td>${esc(x.rule)}</td><td>${fmt(x.share,'pct')}</td></tr>`).join('')}</tbody></table>`:''}`
+    :'<p class="note">缺少门数 / 宽度 / 冷冻位置等原始字段，暂用导入的「分类1」。</p>'}
+  <h3>质量</h3>
+  <table><tbody>
+    ${q.empty.map(([k,v])=>`<tr><th>${fnm[k]||k} 为空</th><td>${fmt(v,'pct')}</td></tr>`).join('')}
+    ${q.divzero!=null?`<tr><th>价位段错误值</th><td>${nf0.format(q.divzero)} 行</td></tr>`:''}
+    ${q.aspMismatch!=null?`<tr><th>ASP ≠ 销额÷销量</th><td>${nf0.format(q.aspMismatch)} 行</td></tr>`:''}
+    <tr><th>销量为 0 / 空</th><td>${nf0.format(q.zeroUnits-((q.neg&&q.neg.rows)||0))} 行</td></tr>
+    ${q.neg?`<tr><th>销量为负</th><td>${nf0.format(q.neg.rows)} 行</td></tr>`+(q.neg.eurRows!=null?`<tr><th>销售额为负</th><td>${nf0.format(q.neg.eurRows)} 行</td></tr>`:''):''}
+  </tbody></table>
+  ${(()=>{ const L=qualityNotes(q,ds); return L.length?`<ul class="qa-notes">${L.map(x=>`<li>${esc(x)}</li>`).join('')}</ul>`:''; })()}
+  ${(()=>{ const G=marketMonthGrid(ds); if(!G) return ''; return `<h3>国家 × 月份（行数；— = 没有数据）</h3><div class="mm-wrap"><table class="mm-grid"><thead><tr><th>月份</th>${G.markets.map(m=>`<th>${esc(m)}</th>`).join('')}</tr></thead><tbody>${G.rows.map(r=>`<tr><th>${ymText(r.ym)}</th>${r.cells.map(n=>n?`<td>${nf0.format(n)}</td>`:'<td class="gap">—</td>').join('')}</tr>`).join('')}</tbody></table></div>`; })()}
+  <h3>每月行数（全部市场）</h3>
+  <table><tbody>${rpmRows.join('')}</tbody></table>
+  <h3>数据格式</h3>
+  <p class="note" style="margin:0 0 8px">必须有「月份」和「销量」两列；其他 GfK 标准列能识别多少用多少，表头认不出来时导入会弹出列对应窗口。</p>
+  <p><button id="btnTpl" class="btn">下载标准模板（含字段说明）</button>${LAST_CHECK?' <button id="btnLastCk" class="btn">查看上次导入检查</button>':''}</p>
+  <h3>转发给同事</h3>
+  <p class="note" style="margin:0 0 8px">导出一个带数据的工作台文件：对方双击打开，直接看到这份数据和你的常用分析、看板、分类口径，不用再导入。文件包含全部导入数据，请只在公司内部转发。</p>
+  <p style="display:flex;gap:8px;align-items:center"><button id="btnExportData" class="btn primary">导出带数据的工作台</button><span class="note" style="margin:0">${nf0.format(ds.n)} 行，约需几秒</span></p>
+  <p style="margin-top:16px;display:flex;gap:8px"><button id="btnClearCache" class="btn"${EMB?'':' hidden'}>${EMB?'清除本地改动（恢复附带数据）':'清除缓存（恢复示例数据）'}</button><button id="btnClearBoard" class="btn">全部移出看板</button></p>`;
+  $('#modal').hidden=false;
+  $('#btnTpl').onclick=downloadTemplate; if($('#btnLastCk')) $('#btnLastCk').onclick=()=>showImportCheck(LAST_CHECK);
+  $('#btnExportData').onclick=()=>{ closeModal(); exportWithData(); };
+  $('#btnImpAcc').onclick=()=>{ closeModal(); pickImport('accumulate'); };   // 4.0.0
+  $('#btnImpAll').onclick=()=>{ if(sample||confirm('重新导入全部：现有数据会被这次选的文件全部替换（常用分析、看板、报告、口径都保留）。继续？')){ closeModal(); pickImport('replace'); } };
+  $('#btnHitlist').onclick=()=>{ closeModal(); exportHitlist(); };
+  $('#btnHitlistCsv').onclick=()=>{ closeModal(); exportHitlist('csv'); };
+  $('#btnClearCache').onclick=async()=>{ try{ await idb.del(DSKEY); }catch(e){} closeModal(); await useDataset(EMB?await decodeEmbedded():sampleDataset(),false); toast('已恢复示例数据'); };
+  $('#btnClearBoard').onclick=()=>{ if(confirm('把所有卡片移出看板？（常用分析里都还在）')){ LIB.items.forEach(x=>x.onBoard=false); saveLib(); if(!$('#board').hidden) renderBoard(); toast('已全部移出看板'); } };
+}
+
+/* ============================== 杂项 ============================== */
+function rerenderAll(){ if(chart){ chart.dispose(); chart=null; } render(); if(!$('#board').hidden) renderBoard(); }
+const safeName=s=>String(s||'chart').replace(/[\\/:*?"<>|]/g,'_').slice(0,80);
+function download(url,name){ const a=document.createElement('a'); a.href=url; a.download=name; document.body.appendChild(a); a.click(); a.remove(); }
+let toastT=null;
+function toast(msg){ const t=$('#toast'); t.textContent=msg; t.hidden=false; clearTimeout(toastT); toastT=setTimeout(()=>t.hidden=true,3200); }
+function setLayout(l){
+  if(window.GFK_LAYOUT) l=window.GFK_LAYOUT;   // 句式版 / 拖拽版各自固定布局
+  LAYOUT=l==='C'?'C':'B'; ls.set('layout',LAYOUT); $('#explore').dataset.layout=LAYOUT;
+  $$('#layoutSw button').forEach(b=>b.classList.toggle('on',b.dataset.l===LAYOUT));
+  if(DS){ render(); setTimeout(()=>chart&&chart.resize(),0); }
+}
+function wire(){
+  const verEl=$('#appVer'); if(verEl&&window.AnyDVersion) verEl.textContent='v'+AnyDVersion.app;
+  document.addEventListener('keydown',e=>{if(!$('#loading').hidden&&['Tab','Escape'].includes(e.key)){e.preventDefault();e.stopImmediatePropagation();}},true);
+  $$('.tab').forEach(b=>b.onclick=()=>setTab(b.dataset.tab));
+  $$('#layoutSw button').forEach(b=>b.onclick=()=>setLayout(b.dataset.l));
+  $$('.btabs [data-bt]').forEach(b=>b.onclick=()=>setBT(b.dataset.bt));
+  $('#btnRules').onclick=e=>openRulesMenu(e.currentTarget);
+  const matrix=()=>BT==='models'?modelMatrix():tableMatrix();
+  $('#btnCsv').onclick=()=>{ const csv=matrix().map(r=>r.map(v=>{ const s=String(v); return /[",\n]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s; }).join(',')).join('\r\n'); exportOut('csv',(BT==='models'?'型号榜_':'')+dimName()+'.csv',new Blob(['﻿'+csv],{type:'text/csv;charset=utf-8'})); };
+  $('#btnCopy').onclick=async()=>{ const tsv=matrix().map(r=>r.join('\t')).join('\n'); try{ await navigator.clipboard.writeText(tsv); }catch(e){ const ta=document.createElement('textarea'); ta.value=tsv; document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove(); } toast('已复制，可直接粘贴到 Excel'); };
+  $('#btnImport').onclick=async()=>{ if(!EMB&&!WEB&&window.showDirectoryPicker&&confirm('示例模式不保存导入的数据。先选择工作文件夹，导入的数据就会保存在里面。\n\n确定：先选文件夹　取消：只看看，不保存')){ try{ await enterFolder(await pickProjectFolder()); }catch(e){ if(e.name!=='AbortError') toast(e.message); return; } } pickImport('accumulate'); };
+  $('#fileInput').onchange=async e=>{const fl=[...e.target.files],mode=e.target.dataset.mode||'accumulate';e.target.value='';delete e.target.dataset.mode;if(fl.length)try{await handleFiles(fl,{mode});}catch(error){toast('导入未完成：'+error.message);}};
+  $('#btnInfo').onclick=openInfo;
+  syncWorkspaceNav('board');
+  $('#btnBoardReport').onclick=()=>openReport({type:'folder',folder:BOARD_FOLDER||''});
+  $('#btnNewReport').onclick=()=>openReport();
+  $('#btnBoardExport').onclick=()=>exportBoardPage();
+  $('#btnHelp').onclick=openHelp;
+  $('#btnLink').onclick=openLinkHelp;
+  $('#btnFolder').onclick=e=>folderMenu(e.currentTarget);
+  const FS_SVG_ENTER='<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10"/></svg>';
+  const FS_SVG_EXIT='<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 2.5V6H2.5M13.5 6H10V2.5M10 13.5V10h3.5M2.5 10H6v3.5"/></svg>';
+  const isAppFs=()=>!!(document.fullscreenElement||document.webkitFullscreenElement);
+  const syncFsBtn=()=>{
+    const b=$('#btnFull'); if(!b) return;
+    const on=isAppFs();
+    b.classList.toggle('on',on);
+    b.setAttribute('aria-pressed',String(on));
+    b.setAttribute('aria-label',on?'退出全屏':'全屏工作台');
+    b.dataset.tip=on?'退出全屏 (F / Esc)':'全屏工作台 (F)';
+    b.innerHTML=on?FS_SVG_EXIT:FS_SVG_ENTER;
+  };
+  const toggleAppFs=async()=>{
+    try{
+      if(isAppFs()){
+        const ex=document.exitFullscreen||document.webkitExitFullscreen;
+        if(ex) await ex.call(document);
+      }else{
+        const el=document.documentElement;
+        const rq=el&&(el.requestFullscreen||el.webkitRequestFullscreen);
+        if(rq) await rq.call(el);
+        else toast('当前浏览器不支持网页全屏，可按 F11 切换');
+      }
+    }catch(e){ toast('无法切换全屏：'+(e?.message||'请点击页面后再试')); }
+    syncFsBtn();
+  };
+  if($('#btnFull')) $('#btnFull').onclick=toggleAppFs;
+  const onFsChange=()=>{ syncFsBtn(); setTimeout(()=>{ chart&&chart.resize(); BOARD_CHARTS.forEach(c=>c.resize()); REPORT_CHARTS.forEach(c=>c.resize()); if(typeof LINEUP_PK_CHART!=='undefined'&&LINEUP_PK_CHART&&!LINEUP_PK_CHART.isDisposed()) LINEUP_PK_CHART.resize(); },120); };
+  document.addEventListener('fullscreenchange',onFsChange);
+  document.addEventListener('webkitfullscreenchange',onFsChange);
+  $('#btnTheme').onclick=()=>{ const root=document.documentElement; const dark=root.dataset.theme?root.dataset.theme==='dark':matchMedia('(prefers-color-scheme: dark)').matches; root.dataset.theme=dark?'light':'dark'; ls.set('theme',root.dataset.theme); rerenderAll(); };
+  try{ matchMedia('(prefers-color-scheme: dark)').addEventListener('change',()=>rerenderAll()); }catch(e){}
+  $('.modal-x').onclick=closeModal;
+  $('#modal').onclick=e=>{ if(e.target.id==='modal') closeModal(); };
+  document.addEventListener('keydown',e=>{
+    if(e.key==='Escape'){ if(!$('#pop').hidden) closePop(); else closeModal(); hideTip(); return; }
+    if((e.key==='f'||e.key==='F')&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&!e.repeat){
+      const t=e.target;
+      const editing=t&&(t.tagName==='INPUT'||t.tagName==='TEXTAREA'||t.tagName==='SELECT'||t.isContentEditable||(t.closest&&t.closest('[contenteditable="true"]')));
+      if(editing||!$('#loading').hidden||!$('#intro').hidden) return;
+      e.preventDefault();
+      toggleAppFs();
+    }
+  });
+  document.addEventListener('mousedown',e=>{ const p=$('#pop'); if(!p.hidden&&!p.contains(e.target)&&!(POP_ANCHOR&&POP_ANCHOR.contains(e.target))) closePop(); });
+  document.addEventListener('mouseover',e=>{ const t=e.target.closest&&e.target.closest('[data-tip]'); if(t) showTip(t); });
+  document.addEventListener('mouseout',e=>{ const t=e.target.closest&&e.target.closest('[data-tip]'); if(t&&!t.contains(e.relatedTarget)) hideTip(); });
+  document.addEventListener('focusin',e=>{ const t=e.target.closest&&e.target.closest('[data-tip]'); if(t) showTip(t); });
+  document.addEventListener('focusout',hideTip);
+  document.addEventListener('scroll',hideTip,true);
+  let rt=null; window.addEventListener('resize',()=>{ clearTimeout(rt); rt=setTimeout(()=>{ chart&&chart.resize(); BOARD_CHARTS.forEach(c=>c.resize()); REPORT_CHARTS.forEach(c=>c.resize()); },120); });
+  let dragN=0;
+  window.addEventListener('dragenter',e=>{ if(e.dataTransfer&&[...e.dataTransfer.types].includes('Files')){ dragN++; $('#drop').hidden=false; } });
+  window.addEventListener('dragleave',e=>{ if(e.dataTransfer&&[...e.dataTransfer.types].includes('Files')){ dragN=Math.max(0,dragN-1); if(!dragN) $('#drop').hidden=true; } });
+  window.addEventListener('dragover',e=>e.preventDefault());
+  window.addEventListener('drop',e=>{ e.preventDefault(); dragN=0; $('#drop').hidden=true; if(e.dataTransfer.files&&e.dataTransfer.files.length) handleFiles(e.dataTransfer.files,{mode:'accumulate'}); });
+}
+
+/* ============================== 导出「带数据的工作台」 ==============================
+   数据按列存：类别列存「字典 + 编码」，数值列按需用 Int32 / Float32 / Float64，再 gzip + base64 嵌进 HTML。 */
+function encodeDataset(ds){
+  const parts=[]; let off=0;
+  const add=arr=>{ off+=(8-off%8)%8; const o=off; parts.push([o,arr]); off+=arr.byteLength; return o; };
+  const meta={n:ds.n,source:ds.source,report:ds.report,cols:{}};
+  meta.ym={enc:'i32',off:add(Int32Array.from(ds.ym))};
+  for(const [k,c] of Object.entries(ds.cols)){
+    if(c.kind==='cat'){ const L=c.labels.length, T=L<256?Uint8Array:L<65536?Uint16Array:Int32Array;
+      meta.cols[k]={kind:'cat',header:c.header,labels:c.labels,enc:T.name,off:add(T.from(c.codes))}; continue; }
+    const v=c.vals; let isInt=true, isF32=true;
+    for(let i=0;i<v.length&&(isInt||isF32);i++){ const x=v[i]; if(x!==x) continue; if(isInt&&!(Number.isInteger(x)&&x>-2147483648&&x<=2147483647)) isInt=false; if(isF32&&Math.fround(x)!==x) isF32=false; }
+    let arr, enc;
+    if(isInt){ arr=new Int32Array(v.length); for(let i=0;i<v.length;i++){ const x=v[i]; arr[i]=x===x?x:-2147483648; } enc='i32n'; }
+    else if(isF32){ arr=Float32Array.from(v); enc='f32'; } else { arr=Float64Array.from(v); enc='f64'; }
+    meta.cols[k]={kind:'num',header:c.header,enc,off:add(arr)};
+  }
+  for(const [k,c]of Object.entries(ds.cols))if(c.raw)meta.cols[k].raw={labels:c.raw.labels,off:add(Int32Array.from(c.raw.codes))};
+  const bytes=new Uint8Array(off); for(const [o,arr] of parts) bytes.set(new Uint8Array(arr.buffer,arr.byteOffset,arr.byteLength),o);
+  return {meta,bytes};
+}
+async function decodeEmbedded(){
+  const el=document.getElementById('gfk-embedded-data'); if(!el||!EMB) throw new Error('没有附带数据');
+  const bin=atob(el.textContent.trim()), u8=new Uint8Array(bin.length); for(let i=0;i<bin.length;i++) u8[i]=bin.charCodeAt(i);
+  const buf=await new Response(new Blob([u8]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+  const n=EMB.n, T={i32:Int32Array,i32n:Int32Array,f32:Float32Array,f64:Float64Array,Uint8Array,Uint16Array,Int32Array};
+  const view=(enc,off)=>new T[enc](buf,off,n);
+  const ds={n,ym:Int32Array.from(view('i32',EMB.ym.off)),cols:{},source:Object.assign({},EMB.source,{embedded:true,exportedAt:EMB.exportedAt}),report:EMB.report};
+  for(const [k,c] of Object.entries(EMB.cols)){
+    if(c.kind==='cat') ds.cols[k]={kind:'cat',header:c.header,labels:c.labels,codes:Int32Array.from(view(c.enc,c.off))};
+    else{ const v=view(c.enc,c.off), out=new Float64Array(n); if(c.enc==='i32n'){ for(let i=0;i<n;i++) out[i]=v[i]===-2147483648?NaN:v[i]; } else out.set(v); ds.cols[k]={kind:'num',header:c.header,vals:out}; }
+  }
+  decodeRaw(ds,EMB,view);return ds;
+}
+async function buildDataHtml(){
+  if(!window.__GFK_SHELL||[...document.scripts].some(s=>s.src)) throw new Error('请在「_单文件」版本里导出（当前打开的是开发版，代码分散在多个文件里）');
+  if(!('CompressionStream' in window)) throw new Error('浏览器版本太旧，不支持导出，请用新版 Edge / Chrome');
+  const {meta,bytes}=encodeDataset(DS);
+  const gz=new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer());
+  let b64=''; for(let i=0;i<gz.length;i+=0x8000) b64+=String.fromCharCode.apply(null,gz.subarray(i,i+0x8000)); b64=btoa(b64);
+  Object.assign(meta,{v:1,id:Date.now().toString(36),exportedAt:new Date().toISOString(),lib:LIB,reports:REPORTS,rulesets:RULESETS,rulePolicy:RULE_POLICY,hideBuiltin:builtinHidden(),ruleset:RULESET&&RULESET.id,market:CUR_MKT,state:STATE});
+  const safe=t=>String(t).replace(/<\/script/gi,'<\\/script');
+  const scripts=[...document.scripts].filter(x=>!['gfk-shell','gfk-embedded-meta','gfk-embedded-data'].includes(x.id))
+    .map(x=>`<script${x.type?` type="${x.type}"`:''}>${safe(x.textContent)}<\/script>`).join('\n');
+  const shell=window.__GFK_SHELL.replace(/<\/body>\s*<\/html>\s*$/i,'');
+  return '<!doctype html>\n'+shell+`\n<script type="application/json" id="gfk-embedded-meta">${safe(JSON.stringify(meta))}<\/script>\n<script type="application/octet-stream" id="gfk-embedded-data">${b64}<\/script>\n${scripts}\n</body></html>`;
+}
+async function exportWithData(){
+  const d=new Date(), ymd=`${d.getFullYear()}${String(d.getMonth()+1).padStart(2,'0')}${String(d.getDate()).padStart(2,'0')}`;
+  const fname=`AnyD_含数据_${ymd}.html`;
+  let preHandle=null;
+  if(!isAutoExport()&&exportAskSaveOn()&&typeof window.showSaveFilePicker==='function'){
+    const fh=await pickSaveHandle(fname);
+    if(fh&&fh.cancelled){ toast('已取消导出'); return null; }
+    if(fh&&typeof fh.createWritable==='function') preHandle=fh;
+  }
+  return withOperation('导出带数据的工作台',['打包数据','生成文件'],()=>exportWithDataInner(fname,preHandle));
+}
+async function exportWithDataInner(fname,preHandle){
+  showLoading('打包数据…'); await tick();
+  try{
+    const html=await buildDataHtml();operationStage(1,'保存带数据工作台…');await tick();
+    await exportOut('other',fname,new Blob([html],{type:'text/html'}),'',{handle:preHandle});
+    toast(`已导出带数据的工作台，约 ${(html.length/1e6).toFixed(1)} MB（${nf0.format(DS.n)} 行）`);
+  }catch(e){ console.error(e); alert('导出失败：'+e.message); }
+  finally{ hideLoading(); }
+}
+/* ===== END 05-data-export.js ===== */

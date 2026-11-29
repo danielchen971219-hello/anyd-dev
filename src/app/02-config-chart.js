@@ -1,0 +1,714 @@
+/* ===== BEGIN 02-config-chart.js ===== */
+/* AnyD 应用模块 · 02-config-chart.js — 主渲染管线、B 句式 / C 拖拽配置、口径条、KPI、同时看与图表增强 */
+/* ============================== 渲染主流程 ============================== */
+/* 页面在后台时浏览器暂停 requestAnimationFrame，改用微任务，保证智小能任务在后台也能出结果 */
+function schedule(){ if(renderQueued) return; renderQueued=true; const run=()=>{ if(!renderQueued) return; renderQueued=false; render(); }; if(document.hidden) Promise.resolve().then(run); else requestAnimationFrame(run); }
+function render(){
+  if(!DS) return;
+  STATE=normCfg(STATE);
+  let res;
+  try{ res=enrich(compute(STATE),{spark:true}); }catch(e){ console.error(e); toast('计算出错：'+e.message); return; }
+  lastRes=res;
+  renderConfig(); renderScope(res); renderKpis(); renderChart(res); renderBottom(res); renderSaveBtn();
+  if(!PANE_LOCK) renderPane();
+  try{ history.replaceState(null,'','#v='+encodeState(STATE)); }catch(e){}
+  ls.set('last',STATE);
+  bridgeOnRender();
+}
+const fieldName=k=>F(k)?F(k).sl:k;
+function rangeText(f){
+  const u=UNITS_OF[f.key]||'', fd=F(f.key), v=x=>fd&&fd.pct?String(+(x*100).toPrecision(12))+'%':String(x)+(u&&u!=='€'?u:'');
+  const pre=u==='€'?'€':'';
+  const dm=numDomain(f.key);
+  if(!dm.count)return f.min!=null||f.max!=null?'已保存区间 · 当前无有效数值':'无有效数值';
+  return `${pre}${v(f.min??dm.lo)} – ${pre}${v(f.max??dm.hi)}`+(f.min==null&&f.max==null?' · 全部数据':'');
+}
+function filterText(f,max){
+  max=max||2;
+  if(f.type==='range') return `${fieldName(f.key)} ${rangeText(f)}`;
+  const vs=f.values.length>max?f.values.slice(0,max).join('、')+` 等${f.values.length}项`:f.values.join('、');
+  return `${fieldName(f.key)}${f.exclude?'≠':'='}${vs}`;
+}
+const activeOf=scope=>STATE.filters.filter(f=>filterActive(f)&&(scope==='num'?f.scope==='num':f.scope!=='num'));
+function marketText(){ const C=mktCol(); if(CUR_MKT!=='ALL') return CUR_MKT; if(!C) return '全部'; return C.labels.length>1?'全部市场':C.labels[0]; }
+
+/* ---------- 配置区：B 句式 / C 货架 ---------- */
+function measureLabel(){ return measure(STATE.measure).label; }
+function showOpts(){
+  const Xs=STATE.x?fieldName(STATE.x):'', Ss=STATE.s?fieldName(STATE.s):'', M=measure(STATE.measure), ok=M.share, dis=ok?null:'该指标不能算份额';
+  const o=[{v:'value',l:'数值',d:`直接看「${M.label}」本身`}];
+  o.push({v:'pct_total',l:'份额',d:'每一项 ÷ 统计范围总量（统计范围 = 右侧第一栏的条件）',dis});
+  if(STATE.x) o.push(STATE.s?{v:'pct_x',l:`每个${Xs}内的构成`,d:`每个${Xs}内部，各${Ss}各占多少（每组合计 100%）`,dis}
+                            :{v:'pct_x',l:`在每个${Xs}里的份额`,d:`关注对象 ÷ 该${Xs}的总量。例：Haier 在每个${Xs}里的份额`,dis});
+  if(STATE.s) o.push({v:'pct_s',l:`每个${Ss}内的分布`,d:`每个${Ss}的总量分摊到各${Xs}（每个${Ss}合计 100%）`,dis});
+  return o;
+}
+function showLabel(){ const M=measure(STATE.measure); const v=M.share?STATE.show:'value'; const o=showOpts().find(x=>x.v===v); return o?o.l:'数值'; }
+function tok(label,onClick,o){
+  o=o||{};
+  const b=h('button',{class:'tok'+(o.empty?' blank':'')+(o.cls?' '+o.cls:''),title:o.title||null,onclick:e=>onClick(e.currentTarget)},h('span',{class:'lab'},label),h('span',{class:'cv'},'▾'));
+  return b;
+}
+function renderConfig(){
+  const box=$('#config'); box.innerHTML='';
+  if(LAYOUT==='C'){ renderShelves(box); renderLib(); return; }
+  const w=t=>h('span',{class:'w'},t);
+  const s=h('div',{class:'sentence'});
+  s.append(w('看'),tok(measureLabel(),pickMeasure,{title:measDesc(STATE.measure)}),w('的'),tok(showLabel(),pickShow),
+    w('，按'),tok(STATE.x?F(STATE.x).l:'＋ 选分组',a=>pickField(a,{title:'分组（横轴 / 表格行）',allowNone:true,noneText:'不分组（只看合计）',current:STATE.x,onPick:k=>setX(k)}),{empty:!STATE.x,title:TIPS.x}));
+  const swap=h('button',{class:'swap',title:'分组 ⇄ 分色 互换',onclick:swapXS},'⇄');
+  if(STATE.s){
+    s.append(w('×'),tok(F(STATE.s).l,a=>pickField(a,{title:'组内区分（不同颜色 / 表格列）',allowNone:true,noneText:'不区分',current:STATE.s,onPick:k=>setS(k)}),{title:TIPS.sB}),
+      h('button',{class:'tok-x',title:'去掉组内区分',onclick:()=>setS(null)},'×'),swap);
+  }else s.append(tok('＋ 分色',a=>pickField(a,{title:'组内区分（不同颜色 / 表格列）',current:null,exclude:[STATE.x],onPick:k=>setS(k)}),{empty:true,title:TIPS.sB}));
+  s.append(w('·'),tok(seeLabel(),pickSee,{title:TIPS.see,cls:'see-tok'}));
+  box.append(s);
+}
+/* 句式版：把当前选择翻成大白话（图长什么样 + 数代表什么 + 拿当前数据举个例子） */
+const MORE={units:'卖得越多',eur:'销售额越大',asp:'均价越高',models:'型号越多',brands:'品牌越多',upm:'单型号销量越高'};
+function more(M){ return MORE[M.id]||`${String(M.label).replace(/（.*）$/,'')}越大`; }
+/* 句式版：一句话说清这张图（图形 = 什么，颜色 = 什么；数代表什么。例：……） */
+function plainExplain(res){
+  const c=res.cfg, M=res.M, show=res.show, type=resolveChart(res), k=M.fmt;
+  const nat=key=>fieldName(key).replace(/补全$/,'').replace(/段$/,'');
+  const val=(key,l)=>{ const u=UNITS_OF[key]; return F(key).kind==='num'&&u&&l!==OTHER&&l!==EMPTY?(u==='€'?'€'+l:l+' '+u):l; };
+  const Xs=c.x?nat(c.x):'', Ss=c.s?nat(c.s):'';
+  const nu=activeOf('num').map(f=>filterText(f,3).replace(/补全(?=[=≠])/,'')).join('、');
+  const cmp=res.cmp&&res.prev?res.cmp:null, cmpTxt=cmp?`，对比${cmp.base}`:'';
+  if(!c.x) return `只看一个总数：${nu?nu+' 的':''}${M.label}合计${cmpTxt}。`;
+  const noun={barh:'横条',stackh:'横条',line:'线',area:'线',pie:'扇块',treemap:'方块',heatmap:'格子',table:'行'}[type]||'柱子';
+  const up=type==='line'||type==='area'?'越高':noun==='横条'?'越长':'越高';
+  // 图形 = 什么，颜色 = 什么
+  let t;
+  if(type==='heatmap') t=`格子 = ${Xs} × ${Ss}`;
+  else if(type==='line'||type==='area') t=c.s?`线 = ${Ss}，横轴 = ${Xs}`:`横轴 = ${Xs}`;
+  else t=`${noun} = ${Xs}`+(c.s?`，颜色 = ${Ss}`:'');
+  // 数代表什么
+  let m;
+  if(show==='value') m=type==='heatmap'?`颜色越深 = ${more(M)}`:`${up} = ${more(M)}`;
+  else if(show==='pct_total') m='数 = 占全部的比例';
+  else if(show==='pct_x') m=c.s?`每根拉满 100%，看${Ss}各占几成`:nu?`数 = ${nu} 在该${Xs}的占比`:'每项都是 100%（加个关注对象才有意义）';
+  else m=`数 = 占该${Ss}总量的比例`;
+  t+=`；${m}${cmpTxt}。`;
+  // 例：拿当前最大的一项
+  const xs=res.sel.x.labels, cur=res.cur;
+  let a=-1,best=-Infinity; xs.forEach((l,i)=>{ const v=c.s&&show==='pct_x'?cur.rawx[i]:cur.vx[i]; if(l!==OTHER&&Number.isFinite(v)&&v>best){ best=v; a=i; } });
+  if(a<0) return t;
+  const xl=val(c.x,xs[a]); let b=-1;
+  if(c.s){ let bv=-Infinity; res.sel.s.labels.forEach((l,j)=>{ const v=cur.raw[a][j]; if(l!==OTHER&&Number.isFinite(v)&&v>bv){ bv=v; b=j; } }); }
+  const sl=b>=0?val(c.s,res.sel.s.labels[b]):null, top=M.additive?'最多':'最高';
+  const d=(v,pv)=>!cmp?'':show==='value'?`（${fmt(pv>0?v/pv-1:NaN,'gr')}）`:`（${fmt(v-pv,'pp')}）`;
+  let e;
+  if(show==='value') e=sl?`${xl} ${fmt(cur.rawx[a],k,true)}，${sl} ${top}`:`${xl} ${fmt(cur.rawx[a],k,true)}${d(cur.vx[a],cmp&&res.prev.vx[a])}`;
+  else if(show==='pct_total') e=`${xl} 占 ${fmt(cur.vx[a],'pct')}${d(cur.vx[a],cmp&&res.prev.vx[a])}`;
+  else if(sl) e=`${xl} 里 ${sl} 占 ${fmt(cur.v[a][b],'pct')}${d(cur.v[a][b],cmp&&res.prev.v[a][b])}`;
+  else e=`${xl} ${fmt(cur.vx[a],'pct')}${d(cur.vx[a],cmp&&res.prev.vx[a])}`;
+  return `${t}例：${e}。`;
+}
+function setX(k){ if(STATE.pick) STATE.pick.x=[]; STATE.x=k||null; if(STATE.s===STATE.x) STATE.s=null; if(!STATE.x&&STATE.show==='pct_x') STATE.show='pct_total'; schedule(); }
+function setS(k){ if(STATE.pick) STATE.pick.s=[]; STATE.s=k||null; if(STATE.s&&STATE.s===STATE.x) STATE.x=null; if(!STATE.s&&STATE.show==='pct_s') STATE.show='pct_total'; schedule(); }
+function swapXS(){ if(!STATE.s){ toast('先选一个分色字段'); return; } const t=STATE.x; STATE.x=STATE.s; STATE.s=t; if(STATE.pick) STATE.pick={x:STATE.pick.s||[],s:STATE.pick.x||[]}; if(STATE.show==='pct_x') STATE.show='pct_s'; else if(STATE.show==='pct_s') STATE.show='pct_x'; schedule(); }
+
+/* C：货架 */
+function shelf(role,key,label,onPick){
+  const sh=h('div',{class:'shelf'+(key?' filled':'')}); sh.dataset.role=role;
+  if(key){
+    const p=h('span',{class:'pill',title:'点击更换'},h('span',{class:'lab'},label));
+    p.onclick=e=>{ if(e.target.closest('.tok-x')) return; onPick(p); };
+    if(role!=='m') p.append(h('button',{class:'tok-x',title:'移除',onclick:e=>{ e.stopPropagation(); role==='x'?setX(null):setS(null); }},'×'));
+    sh.append(p);
+  }else sh.append(h('span',{class:'hint'},role==='m'?'拖入指标':'拖入字段，或点击选择'));
+  if(!key) sh.onclick=()=>onPick(sh);
+  dropTarget(sh,d=>role==='m'?d.kind==='measure':d.kind==='field',d=>{ if(role==='m'){ STATE.measure=d.key; schedule(); } else if(role==='x') setX(d.key); else setS(d.key); });
+  return sh;
+}
+function renderShelves(box){
+  const g=h('div',{class:'shelves'});
+  const lab=(t,tp)=>h('span',{class:'shelf-l'},t,tp?tipEl(tp):null);
+  g.append(lab('指标'),h('div',{class:'shelf-row'},
+    shelf('m',STATE.measure,measureLabel(),pickMeasure),lab('显示为'),tok(showLabel(),pickShow),lab('同时看',TIPS.see),tok(seeLabel(),pickSee,{cls:'see-tok'})));
+  g.append(lab('分组 · 横轴 / 行',TIPS.x),h('div',{class:'shelf-row'},
+    shelf('x',STATE.x,STATE.x?F(STATE.x).l:'',a=>pickField(a,{title:'分组（横轴 / 表格行）',allowNone:true,noneText:'不分组（只看合计）',current:STATE.x,onPick:k=>setX(k)})),
+    h('button',{class:'swap',title:'分组 ⇄ 分色 互换',onclick:swapXS},'⇄'),
+    lab('分色 · 图例 / 列',TIPS.s),
+    shelf('s',STATE.s,STATE.s?F(STATE.s).l:'',a=>pickField(a,{title:'分色（图例 / 表格列）',allowNone:true,noneText:'不分色',current:STATE.s,exclude:[STATE.x],onPick:k=>setS(k)}))));
+  box.append(g);
+}
+/* C：字段库 */
+function renderLib(){
+  const lib=$('#lib'); const st=lib.scrollTop; lib.innerHTML='';
+  const q=h('input',{class:'inp',placeholder:'搜索字段',value:LIB_Q}); q.oninput=()=>{ LIB_Q=q.value; drawItems(); };
+  const list=h('div'); lib.append(q,list);
+  const used=new Set([STATE.x,STATE.s,...STATE.filters.map(f=>f.key)]);
+  const item=(kind,key,label,desc,tt)=>{
+    const it=h('div',{class:'fitem'+(kind==='measure'?' m':'')+((kind==='measure'?STATE.measure===key:used.has(key))?' used':''),draggable:'true',title:desc||label},h('span',{class:'t'},tt),h('span',{class:'l'},label));
+    it.ondragstart=e=>{ dragData={kind,key}; e.dataTransfer.setData('text/plain',label); e.dataTransfer.effectAllowed='copy'; it.classList.add('dragging'); $$('.zone').forEach(z=>z.classList.toggle('drop-ok',kind==='field')); };
+    it.ondragend=()=>{ dragData=null; it.classList.remove('dragging'); $$('.zone').forEach(z=>z.classList.remove('drop-ok')); };
+    it.onclick=()=>{ if(kind==='measure'){ STATE.measure=key; schedule(); } else fieldMenu(it,key); };
+    return it;
+  };
+  function drawItems(){
+    list.innerHTML=''; const s=LIB_Q.trim().toLowerCase(), m=f=>!s||f.l.toLowerCase().includes(s)||String(f.desc||'').toLowerCase().includes(s);
+    for(const [g,items] of MEAS_UI){
+      const ms=items.filter(([id,l])=>id!=='custom'&&measureAvailable(id)&&(!s||l.toLowerCase().includes(s))); if(!ms.length) continue;
+      const key='指标·'+g, fold=!s&&LIB_FOLD.has(key);
+      list.append(h('h4',{onclick:()=>{ LIB_FOLD.has(key)?LIB_FOLD.delete(key):LIB_FOLD.add(key); drawItems(); }},'指标 · '+g,h('span',null,fold?'▸':'▾')));
+      if(!fold) ms.forEach(([id,l])=>list.append(item('measure',id,l,measDesc(id),'∑')));
+    }
+    for(const g of GROUP_ORDER){
+      const fs=[...FIELDS.values()].filter(f=>f.g===g&&!f.mo&&m(f)); if(!fs.length) continue;
+      const fold=!s&&LIB_FOLD.has(g);
+      const hd=h('h4',{onclick:()=>{ LIB_FOLD.has(g)?LIB_FOLD.delete(g):LIB_FOLD.add(g); drawItems(); }},g,h('span',null,fold?'▸':'▾'));
+      list.append(hd); if(!fold) fs.forEach(f=>list.append(item('field',f.k,f.l,f.desc,typeTag(f))));
+    }
+  }
+  drawItems(); lib.scrollTop=st;
+}
+function fieldMenu(anchor,key){
+  const p=openPop(anchor,'menu'), b=h('div',{class:'pop-b',style:'padding-top:8px'});
+  const it=(t,fn)=>b.append(h('button',{class:'item',onclick:()=>{ closePop(); fn(); }},t));
+  const f=F(key); b.append(h('div',{class:'grp'},f.l+(f.desc?' · '+f.desc:'')));
+  it('设为分组（横轴 / 行）',()=>setX(key)); it('设为分色（图例 / 列）',()=>setS(key));
+  it('加到统计范围（分母）',()=>addFilterField(key,'both')); it('加到关注对象（分子）',()=>addFilterField(key,'num'));
+  p.append(b); placePop(p,anchor);
+}
+function dropTarget(el,accept,onDrop){
+  el.addEventListener('dragover',e=>{ if(!dragData||!accept(dragData)) return; e.preventDefault(); el.classList.add('drag-over'); });
+  el.addEventListener('dragleave',e=>{ if(!el.contains(e.relatedTarget)) el.classList.remove('drag-over'); });
+  el.addEventListener('drop',e=>{ el.classList.remove('drag-over'); if(!dragData||!accept(dragData)) return; e.preventDefault(); e.stopPropagation(); const d=dragData; dragData=null; $$('.zone').forEach(z=>z.classList.remove('drop-ok')); onDrop(d); });
+}
+
+/* ---------- 选择器（弹层） ---------- */
+/* 字段选择：右边是完整的一维列表（按分类依次排下来），左边分类只做导航——点一下跳到该段，滚动时高亮当前段 */
+let PICK_CAT=null;
+function pickField(anchor,o){
+  const p=openPop(anchor,'picker');
+  p.append(h('div',{class:'pop-h'},o.title||'选择字段'));
+  const q=h('input',{class:'inp',placeholder:'搜索全部字段（中文 / 英文）'}); p.append(h('div',{class:'srch'},q));
+  const ex=new Set((o.exclude||[]).filter(Boolean));
+  const ok=f=>!f.mo&&!ex.has(f.k)&&(!o.filterFn||o.filterFn(f));
+  const all=[...FIELDS.values()].filter(ok);
+  const cats=GROUP_ORDER.map(g=>[g,all.filter(f=>f.g===g)]).filter(c=>c[1].length);
+  const side=h('div',{class:'pk-cats'}), list=h('div',{class:'pk-grid'});
+  p.append(h('div',{class:'pk'},list,side));   // 左：字段列表；右：分类导航
+  const navBtn={}, secEl={};
+  cats.forEach(([g,fs])=>{ navBtn[g]=h('button',{class:'pk-cat',onclick:()=>{ q.value=''; if(list.dataset.mode!=='all') draw(); jump(g,true); }},h('span',null,g),h('em',null,String(fs.length))); side.append(navBtn[g]); });
+  const setOn=g=>{ Object.entries(navBtn).forEach(([k,b])=>b.classList.toggle('on',k===g)); PICK_CAT=g; };
+  let lockUntil=0;   // 点了分类后，滚动过程中保持高亮点的那一类
+  const jump=(g,smooth)=>{ const el=secEl[g]; if(!el) return; lockUntil=Date.now()+900; list.scrollTo({top:el.offsetTop-2,behavior:smooth?'smooth':'auto'}); setOn(g); };
+  let first=null;
+  const row=f=>{ const b=h('button',{class:'pk-f'+(f.k===o.current?' on':''),title:f.desc||f.l,onclick:()=>{ closePop(); o.onPick(f.k); }},
+    h('span',{class:'l'},h('span',{class:'t'},typeTag(f)),f.l),f.desc?h('span',{class:'ds'},f.desc):null); if(!first) first=b; return b; };
+  const draw=()=>{
+    list.innerHTML=''; first=null; const s=q.value.trim().toLowerCase();
+    if(o.allowNone&&!s) list.append(h('button',{class:'pk-f none'+(!o.current?' on':''),onclick:()=>{ closePop(); o.onPick(null); }},h('span',{class:'l'},o.noneText||'无')));
+    if(s){
+      list.dataset.mode='search'; side.classList.add('dim');
+      const sc=f=>{ const l=f.l.toLowerCase(); return l===s?0:l.startsWith(s)?1:l.includes(s)?2:f.k.toLowerCase().includes(s)?3:String(f.desc).toLowerCase().includes(s)?4:9; };
+      const hit=all.filter(f=>sc(f)<9).sort((a,b)=>sc(a)-sc(b));
+      hit.forEach(f=>list.append(row(f))); if(!hit.length) list.append(h('div',{class:'more'},'没有匹配的字段'));
+      return;
+    }
+    list.dataset.mode='all'; side.classList.remove('dim');
+    cats.forEach(([g,fs])=>{ secEl[g]=h('div',{class:'pk-anchor'}); list.append(secEl[g],h('div',{class:'pk-sec'},g)); fs.forEach(f=>list.append(row(f))); });   // 标题吸顶后 offsetTop 会变，跳转和高亮用不吸顶的定位点
+  };
+  list.onscroll=()=>{ if(list.dataset.mode!=='all'||Date.now()<lockUntil) return; const y=list.scrollTop+8; let cur=cats[0][0];
+    for(const [g] of cats){ if(secEl[g].offsetTop<=y) cur=g; }
+    if(list.scrollTop+list.clientHeight>=list.scrollHeight-2) cur=cats[cats.length-1][0];   // 滚到底：最后几段太短顶不到上面，直接亮最后一类
+    setOn(cur); };
+  q.oninput=draw; q.onkeydown=e=>{ if(e.key==='Enter'&&first){ e.preventDefault(); first.click(); } };
+  draw(); placePop(p,anchor); q.focus();
+  const cur=o.current&&F(o.current), start=cur&&secEl[cur.g]?cur.g:(PICK_CAT&&secEl[PICK_CAT]?PICK_CAT:cats[0][0]);
+  jump(start,false);
+}
+function pickMeasure(anchor){
+  const p=openPop(anchor,'wide'); p.append(h('div',{class:'pop-h'},'看什么指标'));
+  const body=h('div',{class:'pop-b'});
+  for(const [g,items] of MEAS_UI){
+    const ok=items.filter(([id])=>id!=='custom'&&measureAvailable(id)); if(!ok.length) continue;
+    body.append(h('div',{class:'grp'},g));
+    ok.forEach(([id,l])=>body.append(h('button',{class:'item'+(STATE.measure===id?' on':''),onclick:()=>{ closePop(); STATE.measure=id; schedule(); }},
+      h('span',{class:'tx'},h('span',{class:'l'},l),measDesc(id)?h('span',{class:'ds'},measDesc(id)):null))));
+  }
+  body.append(h('div',{class:'grp'},'自定义：任意数值字段 × 聚合方式'));
+  const cf=h('select'), ca=h('select');
+  [...FIELDS.values()].filter(f=>f.kind==='num').forEach(f=>cf.append(h('option',{value:f.k},f.sl)));
+  Object.entries(AGG_LABEL).forEach(([k,l])=>ca.append(h('option',{value:k},l)));
+  const cur=String(STATE.measure).split(':'); if(cur.length>1&&AGG_LABEL[cur[0]]){ ca.value=cur[0]; cf.value=cur.slice(1).join(':'); } else ca.value='wavg';
+  body.append(h('div',{class:'row'},cf,ca,h('button',{class:'btn sm primary',onclick:()=>{ closePop(); STATE.measure=`${ca.value}:${cf.value}`; schedule(); }},'应用')));
+  p.append(body); placePop(p,anchor);
+}
+function pickShow(anchor){
+  const p=openPop(anchor,'wide'); p.append(h('div',{class:'pop-h'},'显示为'));
+  const body=h('div',{class:'pop-b'}); const M=measure(STATE.measure);
+  showOpts().forEach(o=>body.append(h('button',{class:'item'+((M.share?STATE.show:'value')===o.v?' on':'')+(o.dis?' dis':''),title:o.dis||null,onclick:()=>{ if(o.dis){ toast(o.dis); return; } closePop(); STATE.show=o.v; schedule(); }},
+    h('span',{class:'tx'},h('span',{class:'l'},o.l),h('span',{class:'ds'},o.dis?o.dis:o.d)))));
+  p.append(body); placePop(p,anchor);
+}
+
+/* ---------- 口径条 ---------- */
+function renderScope(res){
+  const box=$('#scope'); box.innerHTML='';
+  const M=res.M, show=res.show, nu=activeOf('num').map(f=>filterText(f)), [lo,hi]=[res.lo,res.hi];
+  const den=[marketText(),periodText(lo,hi),...activeOf('both').map(f=>filterText(f))].join(' · ');
+  const Xs=STATE.x?fieldName(STATE.x):'', Ss=STATE.s?fieldName(STATE.s):'';
+  const nT=M.val(res.A.nT), dT=M.val(res.A.dT), k=M.fmt;
+  const tagN=t=>h('span',{class:'tag num',title:t},'分子：'+t), tagD=t=>h('span',{class:'tag den',title:t},'分母：'+t);
+  const add=(...k)=>box.append(...k.filter(Boolean));   // 原生 append 会把 null 写成文字「null」，先过滤
+  if(LAYOUT==='B'){ scopeFraction(box,res,den); return; }
+  if(show==='pct_total'||(show==='value'&&nu.length&&M.share)){
+    const frac=h('span',{class:'frac'},h('span',{class:'eq'},show==='pct_total'&&!nu.length?'份额 =':'份额 ='),
+      h('span',{class:'nu'},nu.length?tagN(nu.join(' · ')):h('span',null,STATE.x?`每个${Xs}的`:'合计'),h('span',null,M.label),nu.length?h('b',null,fmt(nT,k,true)):null),
+      h('span',{class:'de'},tagD(den),h('b',null,fmt(dT,k,true))));
+    box.append(frac);
+    if(nu.length&&dT>0) box.append(h('span',{class:'res'},'= '+fmt(nT/dT,'pct')));
+  }else if(show==='pct_x'){
+    add(h('span',{class:'say'},STATE.s?`每个${Xs}内：各${Ss} ÷ 该${Xs}合计，每组合计 100%`:nu.length?`每个${Xs}内：关注对象 ÷ 该${Xs}的总量`:`没有关注对象时每项都是 100%，可以在右侧加关注对象，或加一个分色`),
+      nu.length?tagN(nu.join(' · ')):null,tagD(den));
+  }else if(show==='pct_s'){
+    add(h('span',{class:'say'},`每个${Ss}内：各${Xs} ÷ 该${Ss}合计，每个${Ss}合计 100%`),nu.length?tagN(nu.join(' · ')):null,tagD(den));
+  }else{
+    // 显示「数值」时不做除法，没有分子分母，只说明算的是哪个范围
+    add(h('span',{class:'say'},`显示数值（不算份额）：${M.label}`),
+      h('span',{class:'tag den',title:den},'统计范围：'+den),
+      nu.length?h('span',{class:'tag num',title:nu.join(' · ')},'只算：'+nu.join(' · ')):null,
+      M.additive?h('span',{class:'say'},'合计 ',h('b',null,fmt(nT,k,true))):null);
+  }
+  box.append(h('div',{class:'read'},h('b',null,'怎么读：'),viewSentence(res)));
+}
+
+/* 句式版：口径一律写成「分子 ÷ 分母」，保留清晰直观的分子/分母上下分式形态 */
+function scopeFraction(box,res,den){
+  const M=res.M, show=res.show, c=res.cfg;
+  const nat=key=>fieldName(key).replace(/补全$/,'');
+  const Xs=c.x?nat(c.x):'', Ss=c.s?nat(c.s):'';
+  const nu=activeOf('num').map(f=>filterText(f,3).replace(/补全(?=[=≠])/,'')).join('、');
+  const grp=c.x?(c.s?`每个${Xs}·${Ss}中 `:`每个${Xs}中 `):'';
+  const numT=`${grp}${nu||'全部产品'} 的${M.label}`;
+  const denT=!M.share?`统计范围（${den}）`:show==='pct_x'&&c.x?`该${Xs}的${M.label}合计`:show==='pct_s'&&c.s?`该${Ss}的${M.label}合计`:`统计范围（${den}）的${M.label}合计`;
+  box.append(h('span',{class:'frac'},h('span',{class:'eq'},show==='value'?'':'份额 ='),
+    h('span',{class:'nu'},h('span',{class:'tag num',title:numT},'分子：'+numT)),
+    h('span',{class:'de'},h('span',{class:'tag den',title:denT},'分母：'+denT))));
+  if(show==='pct_x'||show==='pct_s') box.append(h('span',{class:'tag den subtle',title:'统计范围'},den));
+}
+
+/* ---------- KPI ---------- */
+function deltaHtml(v,k){
+  if(!Number.isFinite(v)) return '<span class="flat">–</span>';
+  const up=v>0.00005, dn=v<-0.00005;
+  return `<span class="${up?'up':dn?'down':'flat'}">${up?'▲':dn?'▼':'■'} ${esc(fmt(v,k))}</span>`;
+}
+function renderKpis(){
+  const [lo,hi]=resolvePeriod(STATE.period), len=hi-lo+1, mom=STATE.compare==='mom', off=mom?len:12, lbl=mom?'环比':'同比';
+  const k=kpiCalc(STATE,lo,hi,0), okPrev=lo-off>=0, p=okPrev?kpiCalc(STATE,lo-off,hi-off,off):null; lastKpi=k;
+  const gr=(a,b)=>p&&b>0?a/b-1:NaN, pp=(a,b)=>p&&Number.isFinite(b)?a-b:NaN;
+  const tiles=[{l:'销量',v:fmt(k.u,'int',true),d:gr(k.u,p&&p.u),dk:'gr',t:k.hasNum?'关注对象的销量':'统计范围的销量'}];
+  if(DS.cols.EUR){ tiles.push({l:'销售额',v:fmt(k.e,'eur',true),d:gr(k.e,p&&p.e),dk:'gr'}); tiles.push({l:'均价',v:fmt(k.asp,'eur0'),d:gr(k.asp,p&&p.asp),dk:'gr',t:'销售额 ÷ 销量'}); }
+  if(DS.cols.MODEL) tiles.push({l:'型号数',v:fmt(k.models,'int'),d:gr(k.models,p&&p.models),dk:'gr',t:'有销量的型号数'});
+  if(DS.cols.BRAND) tiles.push({l:'品牌数',v:fmt(k.brands,'int'),d:gr(k.brands,p&&p.brands),dk:'gr'});
+  if(k.hasNum){
+    tiles.push({l:'关注对象份额·量',v:fmt(k.dshU,'pct'),d:pp(k.dshU,p&&p.dshU),dk:'pp',t:'关注对象销量 ÷ 统计范围销量',focus:1});
+    if(DS.cols.EUR) tiles.push({l:'关注对象份额·额',v:fmt(k.dshE,'pct'),d:pp(k.dshE,p&&p.dshE),dk:'pp',t:'关注对象销售额 ÷ 统计范围销售额',focus:1});
+  }
+  { const pf=(STATE.filters||[]).filter(f=>f.scope==='num'&&filterActive(f));   // 3.9.0：关注对象是单个集团 / 品牌时，对最强对手倍数
+    if(pf.length===1&&pf[0].type==='values'&&!pf[0].exclude&&pf[0].values.length===1&&PRIM_KEYS.includes(pf[0].key)){
+      const key=pf[0].key, me=String(pf[0].values[0]), lead=o=>{ const P=primacyStats(STATE,key,o,false), r=P&&P.map.get('*'); if(!r) return null; const f=r.all.find(x=>x.l===me), rv=r.all.find(x=>x.l!==me); return f&&rv&&rv.v>0?{r:f.v/rv.v,rival:rv.l,byE:P.byE}:null; };
+      const L=lead(0), Lp=okPrev?lead(off):null, w=L&&L.byE?'销售额':'销量';
+      if(L) tiles.push({l:'对最强对手倍数',v:fmt(L.r,'x1')+' 倍',d:Lp?d1(L.r,Lp.r):NaN,dk:'dx1',t:`${me} 的${w} ÷ 统计范围里最强对手 ${L.rival} 的${w}（按${fieldName(key)}排名）。>1 = 领先几倍（${me} 是第一名时就是首位度），<1 = 只有对方的几成`,focus:1}); } }
+  if(k.hasBoth) tiles.push({l:(k.hasNum?'关注对象':'统计范围')+'占全市场·量',v:fmt(k.shU,'pct'),d:pp(k.shU,p&&p.shU),dk:'pp',t:`÷ ${marketText()}在该期间的全部销量（不受任何条件影响）`});
+  $('#kpis').innerHTML=tiles.map(x=>`<div class="kpi${x.focus?' focus':''}"${x.t?` title="${esc(x.t)}"`:''}><div class="k">${esc(x.l)}</div><div class="v">${esc(x.v)}</div><div class="d">${okPrev?deltaHtml(x.d,x.dk):'<span class="flat">–</span>'}<em>${lbl}</em></div></div>`).join('');
+}
+
+/* ---------- 图表 ---------- */
+const I=d=>`<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
+const CHART_TYPES=[
+  ['auto','自动',I('<path d="M8 1.8l1.6 4.6 4.6 1.6-4.6 1.6L8 14.2l-1.6-4.6L1.8 8l4.6-1.6z"/>')],
+  ['bar','竖柱',I('<path d="M3.5 13.5V8M8 13.5V3M12.5 13.5V6" stroke-width="2.6"/>')],
+  ['barh','横条',I('<path d="M2.5 3.5h6M2.5 8h11M2.5 12.5h4" stroke-width="2.6"/>')],
+  ['stack','堆叠柱',I('<rect x="2.5" y="7" width="4" height="6.5"/><rect x="9.5" y="3" width="4" height="10.5"/><path d="M2.5 10h4M9.5 8h4"/>')],
+  ['stackh','堆叠条',I('<rect x="2.5" y="2.5" width="8" height="4"/><rect x="2.5" y="9.5" width="11" height="4"/><path d="M6 2.5v4M8 9.5v4"/>')],
+  ['line','折线',I('<path d="M2 12l4-5 3 3 5-7"/>')],
+  ['area','面积',I('<path d="M2 13.5V9l4-4 3 3 5-5v10.5z" fill="currentColor" fill-opacity=".22"/>')],
+  ['pie','环形',I('<circle cx="8" cy="8" r="5.6"/><circle cx="8" cy="8" r="2.4"/><path d="M8 2.4v3.2"/>')],
+  ['treemap','树图',I('<rect x="2" y="2" width="12" height="12" rx="1"/><path d="M9 2v12M9 8h5M2 10h7"/>')],
+  ['heatmap','热力',I('<rect x="2" y="2" width="5" height="5" fill="currentColor" fill-opacity=".45"/><rect x="9" y="2" width="5" height="5"/><rect x="2" y="9" width="5" height="5"/><rect x="9" y="9" width="5" height="5" fill="currentColor" fill-opacity=".45"/>')],
+  ['mekko','马赛克',I('<rect x="2" y="2.5" width="6" height="6"/><rect x="2" y="8.5" width="6" height="5"/><rect x="9" y="2.5" width="5" height="3"/><rect x="9" y="5.5" width="5" height="8"/>')],
+  ['bubble','气泡',I('<circle cx="5" cy="10" r="3"/><circle cx="11" cy="5.5" r="2.2"/><circle cx="11.5" cy="12" r="1.4"/>')],
+  ['bmatrix','气泡矩阵',I('<circle cx="4.5" cy="4.5" r="2"/><circle cx="11" cy="4.5" r="1.2"/><circle cx="4.5" cy="11" r="1.3"/><circle cx="11" cy="11" r="2.6" stroke-dasharray="1.6 1.2"/>')],
+  ['sunburst','旭日',I('<circle cx="8" cy="8" r="6"/><circle cx="8" cy="8" r="2.6"/><path d="M8 2v3.4M13.2 11l-2.9-1.7M2.8 11l2.9-1.7"/>')],
+  ['waterfall','瀑布',I('<path d="M2.5 13.5V9h2.5v4.5M6.5 9V5.5H9V9M10.5 5.5V3H13v10.5h-2.5" />')],
+  ['slope','斜率',I('<circle cx="3" cy="11" r="1.3"/><circle cx="13" cy="4" r="1.3"/><circle cx="3" cy="5" r="1.3"/><circle cx="13" cy="10" r="1.3"/><path d="M4.2 10.2l7.6-5.4M4.2 5.6l7.6 3.8"/>')],
+  ['dumbbell','哑铃',I('<path d="M4 4.5h7M6 11.5h6"/><circle cx="3.5" cy="4.5" r="1.6"/><circle cx="12" cy="4.5" r="1.6"/><circle cx="5" cy="11.5" r="1.6"/><circle cx="12.5" cy="11.5" r="1.6"/>')],
+  ['bump','排名变化',I('<path d="M2 4l4 4 4-5 4 6M2 11l4-3 4 4 4-6"/>')],
+  ['season','季节热力',I('<rect x="2" y="3" width="12" height="10" rx="1"/><path d="M2 6.5h12M2 10h12M6 3v10M10 3v10"/>')],
+  ['multiples','小多图',I('<rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/>')],
+  ['pareto','帕累托',I('<path d="M3 13.5V5M6 13.5V8M9 13.5v-3.5M12 13.5V12"/><path d="M2.5 9l3-4 3-1.6 3-.8 2-.3"/>')],
+  ['histogram','直方图',I('<path d="M2 13.5h12M3 13.5V9h2.5v4.5M5.5 13.5V5H8v8.5M8 13.5V7h2.5v6.5M10.5 13.5V11H13v2.5"/>')],
+  ['boxplot','箱线',I('<path d="M5 2.5v3M5 10.5v3M11 4v2M11 11v2"/><rect x="3" y="5.5" width="4" height="5"/><rect x="9" y="6" width="4" height="5"/><path d="M3 8h4M9 8.5h4"/>')],
+  ['scatter','散点',I('<circle cx="4" cy="11" r="1.1"/><circle cx="7" cy="7" r="1.1"/><circle cx="10" cy="9" r="1.1"/><circle cx="12" cy="4" r="1.1"/><circle cx="5.5" cy="4.5" r="1.1"/>')],
+  ['ladder','价格梯',I('<path d="M2 4.5h12M2 8h12M2 11.5h12"/><circle cx="5" cy="4.5" r="1.3"/><circle cx="10" cy="4.5" r="1.8"/><circle cx="7" cy="8" r="1.5"/><circle cx="12" cy="11.5" r="1.3"/>')],
+  ['lifecycle','型号生命周期',I('<path d="M2 4h7M4 8h9M3 12h6" stroke-width="2.4"/>')],
+  ['table','表格',I('<rect x="2" y="3" width="12" height="10" rx="1"/><path d="M2 6.5h12M2 9.8h12M6 3v10"/>')],
+];
+function specialTitle(res,subj){
+  const c=res.cfg, M=res.M, E=res.ext||{}, Xs=c.x?fieldName(c.x):'', Ss=c.s?fieldName(c.s):'', ok=k=>E[k]&&E[k].ok;
+  switch(c.chart){
+    case 'waterfall': return ok('waterfall')?`${subj}${M.label}同比增减拆解 · 按${Xs}`:null;
+    case 'slope': case 'dumbbell': return ok(c.chart)?`${subj}${M.label}${c.show==='value'?'':'份额'} · 按${Xs} · ${E[c.chart].prevLabel} vs 本期`:null;
+    case 'pareto': return ok('pareto')?`${subj}${M.label}集中度（帕累托）· 按${Xs}`:null;
+    case 'season': return ok('season')?`${subj}${E.season.label}季节性 · 年 × 月`:null;
+    case 'scatter': return ok('scatter')?`${subj}型号：均价 × 销量`:null;
+    case 'histogram': return ok('histogram')?`${subj}型号均价分布`:null;
+    case 'boxplot': return ok('boxplot')?`${subj}型号均价分布 · 按${Xs}`:null;
+    case 'ladder': return ok('ladder')?`${subj}价格梯 · 按${Xs}`:null;
+    case 'lifecycle': return ok('lifecycle')?`${subj}型号生命周期（销量前 ${E.lifecycle.items.length} 个型号）`:null;
+    case 'bump': return c.s&&c.x&&F(c.x).kind==='time'?`${subj}${Ss}排名变化 · 按${Xs}`:null;
+  }
+  return null;
+}
+function titleOf(res){
+  const c=res.cfg, M=res.M;
+  const fb=activeOf('both').map(f=>filterText(f)).join('，'), fn=activeOf('num').map(f=>filterText(f)).join('，');
+  const subj=fn?`${fn} 在 ${fb||marketText()} 中的`:(fb?fb+' · ':'');
+  const Xs=c.x?fieldName(c.x):'', Ss=c.s?fieldName(c.s):'';
+  const showTxt={value:'',pct_total:'份额',pct_x:c.s?`构成（每个${Xs}内）`:`份额（每个${Xs}内）`,pct_s:`分布（每个${Ss}内）`}[res.show];
+  const spT=specialTitle(res,subj); if(spT) return spT;
+  let t=c.chart==='bmatrix'&&c.s?`${subj}${DS.cols.EUR?'额占比 / 量占比':'量占比'}`:`${subj}${M.label}${showTxt}`;
+  if(c.x) t+=` · 按${Xs}${c.s?' × '+Ss:''}`;
+  if(res.cmp&&res.prev) t+=` · ${res.cmp.label}${c.cmpMode==='side'&&!c.s?'（并排）':'变化'}`;
+  return t;
+}
+function noteOf(res){ let t=periodText(res.lo,res.hi); if(res.cmp&&res.prev) t+=` vs ${periodText(res.lo-res.cmp.off,res.hi-res.cmp.off)}（${res.cmp.base}）`; return t; }
+/* ---------- v29：新图需要的补算（只在选了对应图表时算） ---------- */
+const XFIELD={BRAND:'brand',GROUPF:'group',GROUP:'group',SEG:'seg',FB:'fb',EEC:'eec',LAUNCHY:'launch'};   // 型号级图：分组字段 → 型号榜里的列
+const quant=(arr,q)=>{ if(!arr.length) return NaN; const p=(arr.length-1)*q, i=Math.floor(p), f=p-i; return arr[i]+(arr[i+1]!==undefined?(arr[i+1]-arr[i])*f:0); };
+function enrichExt(res,opt){
+  const c=res.cfg, M=res.M, ext={}, xs=c.x?res.sel.x.labels:[], t=c.chart;
+  const base=patch=>Object.assign(clone(c),{overlay:'none',pick:{x:[],s:[]},compare:'none'},patch);
+  const run=cc=>{ try{ return compute(cc); }catch(e){ console.warn('补算失败',e); return null; } };
+  const enough=DS&&DS.span>=13;
+  if((t==='waterfall')&&c.x&&!c.s&&M.additive&&enough){
+    const r=run(base({s:null,topX:0,show:'value',compare:'yoy',cmpMode:'side'}));
+    if(r&&r.prev){ const all=r.sel.x.labels.map((l,a)=>({l,d:(r.cur.vx[a]||0)-(r.prev.vx[a]||0),g:r.prev.vx[a]>0?r.cur.vx[a]/r.prev.vx[a]-1:NaN})).filter(d=>d.l!==OTHER&&Math.abs(d.d)>0);
+      all.sort((p,q)=>Math.abs(q.d)-Math.abs(p.d)); const lim=+c.topX>0?+c.topX:15, keep=all.slice(0,lim), rest=all.slice(lim).reduce((s,d)=>s+d.d,0);
+      keep.sort((p,q)=>q.d-p.d); if(Math.abs(rest)>0) keep.push({l:`其余 ${all.length-lim} 项`,d:rest,g:NaN});
+      ext.waterfall={ok:true,start:r.prev.vt,end:r.cur.vt,items:keep,startLabel:r.cmp.base,endLabel:'本期'}; }
+  }
+  if((t==='slope'||t==='dumbbell')&&c.x&&!c.s&&enough){
+    const sh=c.show==='value'?'value':'pct_total', r=run(base({s:null,show:sh,compare:'yoy',cmpMode:'side',pick:{x:xs.filter(l=>l!==OTHER),s:[]},topX:0}));
+    if(r&&r.prev){ const lim=t==='slope'?12:20; const its=r.sel.x.labels.map((l,a)=>({l,cur:r.cur.vx[a],prev:r.prev.vx[a]})).filter(d=>d.l!==OTHER&&Number.isFinite(d.cur)&&Number.isFinite(d.prev)).sort((p,q)=>q.cur-p.cur).slice(0,lim);
+      ext[t]={ok:its.length>0,items:its,kind:sh==='value'?M.fmt:'pct',prevLabel:r.cmp.base}; }
+  }
+  if(t==='pareto'&&c.x&&M.additive){
+    const r=run(base({s:null,topX:0,show:'value'}));
+    if(r){ const its=r.sel.x.labels.map((l,a)=>({l,v:r.cur.vx[a]})).filter(d=>d.l!==OTHER&&d.v>0).sort((p,q)=>q.v-p.v); const tot=its.reduce((s,d)=>s+d.v,0)||1; let acc=0, n80=0;
+      its.forEach((d,i)=>{ acc+=d.v; d.cum=acc/tot; if(!n80&&d.cum>=0.8) n80=i+1; });
+      const lim=Math.min(its.length,Math.max(30,Math.min(600,Math.ceil((n80||its.length)*1.25)))), shown=its.slice(0,lim);
+      if(its.length>lim){ const rest=its.slice(lim).reduce((s2,d)=>s2+d.v,0); shown.push({l:`其余 ${its.length-lim} 项`,v:rest,cum:1,rest:true}); }
+      ext.pareto={ok:its.length>1,items:shown,tot,n80:n80||its.length,all:its.length}; }
+  }
+  if(t==='season'){
+    const sh=c.show==='pct_total'?'pct_total':'value', r=run(base({x:'T_M',s:null,topX:0,show:sh,period:{k:'all'}}));
+    if(r){ const ys=new Map(), cells=[]; r.sel.x.labels.forEach((l,a)=>{ const y=+String(l).slice(0,4), m=+String(l).slice(5,7)-1; if(!ys.has(y)) ys.set(y,{}); ys.get(y)[m]=r.cur.vx[a]; });
+      const years=[...ys.keys()].sort((a,b)=>a-b); years.forEach((y,yi)=>{ for(let m=0;m<12;m++){ const v=ys.get(y)[m]; if(Number.isFinite(v)&&v!==0){ const pv=ys.has(y-1)?ys.get(y-1)[m]:NaN; cells.push([m,yi,v,Number.isFinite(pv)&&pv>0?v/pv-1:NaN]); } } });
+      ext.season={ok:cells.length>0,years,cells,kind:sh==='value'?M.fmt:'pct',label:sh==='value'?M.label:M.label+'份额'}; }
+  }
+  if(['scatter','histogram','boxplot','ladder','lifecycle'].includes(t)&&DS.cols.MODEL){
+    const mr=modelRank(c,[]), rows=mr?mr.rows.filter(r=>r.u>0):[], E=!!DS.cols.EUR;
+    const priced=rows.filter(r=>Number.isFinite(r.asp)&&r.asp>0);
+    if(t==='scatter'&&E&&priced.length>=3) ext.scatter={ok:true,pts:priced.slice(0,1500).map(r=>({model:r.model,brand:r.brand,group:r.group,seg:r.seg,u:r.u,asp:r.asp})),maxU:Math.max(...priced.map(r=>r.u)),minU:Math.min(...priced.map(r=>r.u))};
+    if(t==='histogram'&&E&&priced.length>=3){ const a=priced.map(r=>r.asp).sort((p,q)=>p-q), lo=quant(a,0.02), hi=quant(a,0.98), steps=[10,20,25,50,100,200,250,500,1000];
+      const w=steps.find(s=>(hi-lo)/s<=24)||1000, b0=Math.floor(lo/w)*w, nb=Math.max(1,Math.ceil((hi-b0)/w)), bins=Array.from({length:nb},(_,i)=>({lo:b0+i*w,hi:b0+(i+1)*w,n:0,u:0}));
+      priced.forEach(r=>{ const i=Math.min(nb-1,Math.max(0,Math.floor((r.asp-b0)/w))); bins[i].n++; bins[i].u+=r.u; }); const med=quant(a,0.5);
+      ext.histogram={ok:true,bins,U:priced.reduce((s,r)=>s+r.u,0)||1,median:med,medIdx:Math.min(nb-1,Math.max(0,Math.floor((med-b0)/w)))}; }
+    if((t==='boxplot'||t==='ladder')&&E&&c.x&&XFIELD[c.x]){
+      const fk=XFIELD[c.x], want=xs.filter(l=>l!==OTHER), groups=(want.length?want:[...new Set(priced.map(r=>String(r[fk])))]).slice(0,25), gi=new Map(groups.map((g,i)=>[String(g),i]));
+      const by=groups.map(()=>[]); priced.forEach(r=>{ const i=gi.get(String(r[fk])); if(i!=null) by[i].push(r); });
+      if(t==='boxplot'){ const out=[]; const gs=groups.map((l,i)=>{ const a=by[i].map(r=>r.asp).sort((p,q)=>p-q); if(!a.length) return {l,n:0,box:[NaN,NaN,NaN,NaN,NaN],wavg:NaN};
+          const q1=quant(a,0.25), q3=quant(a,0.75), iqr=q3-q1, lo=q1-1.5*iqr, hi=q3+1.5*iqr, inn=a.filter(v=>v>=lo&&v<=hi);
+          by[i].forEach(r=>{ if(r.asp<lo||r.asp>hi) out.push({g:i,v:r.asp,model:r.model}); });
+          const U=by[i].reduce((s,r)=>s+r.u,0), Ev=by[i].reduce((s,r)=>s+r.u*r.asp,0);
+          return {l,n:a.length,box:[inn[0],q1,quant(a,0.5),q3,inn[inn.length-1]],wavg:U>0?Ev/U:NaN}; }).filter(g=>g.n>0);
+        ext.boxplot={ok:gs.length>0,groups:gs,out:out.slice(0,400)}; }
+      else{ const pts=[]; by.forEach((arr,g)=>arr.slice(0,300).forEach(r=>pts.push({g,model:r.model,asp:r.asp,u:r.u,seg:r.seg}))); ext.ladder={ok:pts.length>0,groups:groups.map(String),pts,maxU:Math.max(1,...pts.map(d=>d.u))}; }
+    }
+    if(t==='lifecycle'){ const lim=Math.min(40,+c.topX>0?+c.topX:20), [lo,hi]=resolvePeriod(c.period);
+      const items=rows.slice(0,lim).map(r=>{ const info=modelInfo(r.model); if(!info) return null; const mu=info.mu; let f=-1,l=-1,m=0; for(let i=0;i<mu.length;i++) if(mu[i]>0){ if(f<0) f=i; l=i; m++; }
+        return f<0?null:{model:r.model,brand:r.brand,seg:r.seg,u:r.u,first:f,last:l,months:m}; }).filter(Boolean);
+      ext.lifecycle={ok:items.length>0,items,span:DS.span,lo,hi,ym:i=>ymOfA(DS.baseA+i)}; }
+  }
+  // 迷你走势：数据表每行近 12 个月（分组不是时间、没有区分时）
+  if(opt&&opt.spark&&c.x&&!c.s&&F(c.x)&&F(c.x).kind!=='time'&&DS.span>=3){
+    const hi=res.hi, lo=Math.max(0,hi-11), r=run(base({s:'T_M',topS:0,show:'value',period:{k:'custom',from:ymOfA(DS.baseA+lo),to:ymOfA(DS.baseA+hi)},pick:{x:xs.filter(l=>l!==OTHER),s:[]},topX:0}));
+    if(r){ const ax=new Map(r.sel.x.labels.map((l,a)=>[l,a])); res.spark=xs.map(l=>{ const a=ax.get(l); return a==null?null:r.sel.s.labels.map((_,b)=>r.cur.raw[a][b]||0); }); res.sparkFrom=ymText(ymOfA(DS.baseA+lo)); res.sparkN=hi-lo+1; }
+  }
+  res.ext=ext; return res;
+}
+const sparkSvg=(a,w,hh)=>{ if(!a||a.length<2) return ''; w=w||72; hh=hh||18; const mx=Math.max(...a), mn=Math.min(...a), r=mx-mn||1; const pts=a.map((v,i)=>`${(i/(a.length-1)*w).toFixed(1)},${(hh-2-(v-mn)/r*(hh-4)).toFixed(1)}`).join(' ');
+  const up=a[a.length-1]>=a[0]; return `<svg class="spark" width="${w}" height="${hh}" viewBox="0 0 ${w} ${hh}"><polyline points="${pts}" fill="none" stroke="${up?'var(--up)':'var(--down)'}" stroke-width="1.4" stroke-linejoin="round"/></svg>`; };
+/* 图表类型说明（使用说明 → 图表类型说明） */
+const CHART_GUIDE=[
+  ['基础','自动','按分组和区分自动选合适的图','不用设','—'],
+  ['基础','竖柱 / 横条','比较各项大小；项多、名称长时用横条','分组','各品牌销量'],
+  ['基础','折线 / 面积','看走势；面积还能看构成','分组 = 月','月度销量、各集团份额走势'],
+  ['基础','表格','只看表格','任意','—'],
+  ['结构','堆叠柱 / 堆叠条','总量 + 内部构成','分组 + 组内区分','品牌 × 分类'],
+  ['结构','环形','占比，项少（6 个以内）时用','分组，可加总的指标','前 5 大集团份额'],
+  ['结构','树图','面积 = 大小，可看两层','分组（+ 区分）','集团 → 品牌'],
+  ['结构','旭日','内圈 = 分组，外圈 = 区分，一圈圈展开','分组 + 区分，可加总的指标','集团 → 品牌 → 份额'],
+  ['结构','马赛克','柱宽 = 每组大小，柱内 = 构成','分组 + 区分，不能对比','品牌 × 分类'],
+  ['结构','热力','两个维度交叉的强弱','分组 + 区分','分类 × 价格段'],
+  ['结构','气泡矩阵','每格实心圆 = 额占比，虚线圈 = 量占比','分组 + 区分；排序选「按均价」','分类大类 × ASP 段'],
+  ['变化','同时看（不是图类型）','一张图再看最多 4 个指标：份额变化、增长率、份额、均价、销量等，每个一栏','句子里的「同时看 ▾」','集团份额 + 份额变化 + 均价'],
+  ['变化','瀑布','去年同期 → 各项增减 → 本期，看增长从哪来','分组，可加总的指标，≥13 个月','各品牌对销量增长的贡献'],
+  ['变化','斜率','每项一条线：去年同期 → 本期，看谁升谁降','分组，≥13 个月','品牌份额 2024 → 2025'],
+  ['变化','哑铃','每项两个点连一条线：去年同期 vs 本期','分组，≥13 个月','集团份额今年 vs 去年'],
+  ['变化','排名变化','每月排名起伏','分组 = 月 + 组内区分','前 10 品牌按月排名'],
+  ['变化','季节热力','行 = 年、列 = 1–12 月，看旺季淡季','不用设分组（按月汇总）','每年每月销量'],
+  ['变化','气泡','横轴份额、纵轴同比增长、大小 = 规模','分组，≥13 个月','集团竞争格局'],
+  ['对比','小多图','按区分拆成一格一张，坐标统一','分组 + 组内区分','4 个国家各一张月度走势'],
+  ['分布','帕累托','从大到小排，累计到 80% 要多少项','分组，可加总的指标','型号 / 品牌集中度'],
+  ['分布','直方图','型号均价分布（型号数）','不用设分组','市场上型号集中在哪个价位'],
+  ['分布','箱线','每组里型号均价的分布：中位、四分位、离群','分组 = 品牌 / 集团 / 分类 / F/B / 能效','各品牌价格带宽度'],
+  ['型号','散点','每个点一个型号：横轴均价、纵轴销量','不用设分组','哪些型号又贵又好卖'],
+  ['型号','价格梯','每行一个品牌，点 = 型号的均价，点大小 = 销量','分组 = 品牌 / 集团 / 分类','品牌定价对标'],
+  ['型号','型号生命周期','每个型号从第一个有销量的月到最近一个','不用设分组（取销量前 N 个型号）','新品节奏、老型号退出'],
+  ['表格','迷你走势','数据表每行一条近 12 个月走势（数据不足 12 个月时按实际月数）；型号榜也有','分组不是月、没有区分时自动显示','—'],
+];
+function openChartGuide(){
+  $('#modal .modal-box').classList.add('xl');
+  let last='';
+  $('#modalBody').innerHTML=`<h2>图表类型说明</h2><p class="note" style="margin:0 0 10px;line-height:1.7">在图表栏「图表 ▾」里选。<b>常用</b>的 8 种放在最前面（下表标 ★），其余按类别直接展示在下方「更多图表」区域。<b>灰色</b> = 按当前的分组 / 组内区分 / 对比 / 指标画不了，鼠标放上去或点一下会说缺什么（比如「需要分组 = 月 + 组内区分」），改好设置后就能选。「≥13 个月」= 要能算同比。型号级的图（散点、直方图、箱线、价格梯、生命周期）需要数据里有型号和销售额。</p>
+    <div class="rules-wrap" style="max-height:66vh"><table class="rules chart-guide"><thead><tr><th>类别</th><th>图</th><th>适合回答的问题</th><th>怎么设置</th><th>例子</th></tr></thead><tbody>
+    ${CHART_GUIDE.map(([g,n,q,how,ex])=>{ const gg=g===last?'':g; last=g; const star=/^(自动|竖柱|折线|表格|堆叠柱|瀑布|哑铃)/.test(n)?'★ ':''; return `<tr><td class="note">${esc(gg)}</td><td><b>${star}${esc(n)}</b></td><td>${esc(q)}</td><td>${esc(how)}</td><td class="note">${esc(ex)}</td></tr>`; }).join('')}</tbody></table></div>`;
+  $('#modal').hidden=false;
+}
+/* ---------- 3.5.0「同时看」：一个入口管「柱子画什么」（本期 / 并排 / 只看变化）和「旁边再看」的指标（最多 4 个） ----------
+   旁边再看的指标存在 STATE.extras（按选择顺序）；overlay 保留为第一个，兼容 3.4.x 的设置码和项目。 */
+const EXTRA_MAX=4;
+const EXTRAS={share:{short:'份额',kind:'pct'},sharechg:{short:'份额变化',kind:'pp',chg:1},yoy:{short:'增长率',kind:'gr',chg:1},asp:{short:'均价',kind:'eur0',measure:'asp'},units:{short:'销量',measure:'units'},eur:{short:'销售额',measure:'eur'},models:{short:'型号数',measure:'models'},
+  primg:{short:'首位度（按集团）',kind:'x1',prim:'g'},primb:{short:'首位度（按品牌）',kind:'x1',prim:'b'}};   /* 3.9.0：每组第一名 ÷ 第二名 */
+const OVERLAY=Object.assign({none:{short:'无'}},EXTRAS);   // 旧名字：设置码 overlay 仍然接受这些值
+const OVERLAY_ALIAS={'无':'none','不叠加':'none','份额':'share','占比':'share','同比':'yoy','同比增长':'yoy','同比增长率':'yoy','增长率':'yoy','环比增长率':'yoy','份额变化':'sharechg','份额同比':'sharechg','均价':'asp','销量':'units','销售额':'eur','型号数':'models','首位度':'primg','首位度（按集团）':'primg','首位度（按品牌）':'primb'};
+const CHG_OVERLAY=new Set(['yoy','sharechg']);
+const extrasOf=c=>!c?[]:Array.isArray(c.extras)?c.extras.filter(k=>EXTRAS[k]):(c.overlay&&EXTRAS[c.overlay]?[c.overlay]:[]);
+function setExtras(list){ STATE.extras=[...new Set(list.filter(k=>EXTRAS[k]))].slice(0,EXTRA_MAX); STATE.overlay=STATE.extras[0]||'none'; }
+const baseWord=c=>(c&&c.chgBase==='mom')?'环比':'同比';
+const primKey=k=>EXTRAS[k]&&EXTRAS[k].prim==='b'?'BRAND':(F('GROUPF')?'GROUPF':F('GROUP')?'GROUP':null);
+const primWord=(c)=>(c&&c.measure==='eur'&&DS&&DS.cols&&DS.cols.EUR)?'销额':'销量';
+function extraLabel(k,M,c){
+  if(EXTRAS[k]&&EXTRAS[k].prim) return `首位度（按${EXTRAS[k].prim==='b'?'品牌':'集团'}·${primWord(c)}）`;
+  if(k==='share') return M&&!M.share?'销量份额':'份额';
+  if(k==='sharechg') return `份额变化（${baseWord(c)}）`;
+  if(k==='yoy') return baseWord(c)+'增长率';
+  const m=measure(EXTRAS[k].measure); return m?m.label:EXTRAS[k].short;
+}
+const extraKind=k=>EXTRAS[k].kind||((measure(EXTRAS[k].measure)||{}).fmt)||'num';
+function overlayWhy(res,k){   // 这个指标现在不能加的原因（能加返回空）
+  const c=res.cfg, M=res.M, e=EXTRAS[k];
+  if(k==='none') return '';
+  if(!e) return '没有这个指标';
+  if(!c.x) return '先选一个分组';
+  if(c.s) return k==='share'?(res.show!=='value'?'有「组内区分」时，份额要在「显示为：数值」下加（标在色块上）':(M.share?'':`「${M.label}」不能算份额`)):'有「组内区分」时只能加份额（标在色块上）';
+  if(k==='sharechg'&&!M.share) return `「${M.label}」不能算份额`;
+  if(k==='share'&&res.show==='pct_total') return '柱子已经是份额了';
+  if(e.chg&&c.compare&&c.compare!=='none'&&c.cmpMode!=='side') return '柱子已经是变化了';
+  if(e.chg&&baseWord(c)==='同比'&&!(DS&&DS.span>=13)) return '数据不到 13 个月，算不了同比';
+  if(e.prim){ const pk=primKey(k); if(!pk||!F(pk)) return `数据里没有${e.prim==='b'?'品牌':'集团'}列`; return ''; }   // 3.10.0：分组是集团 / 品牌时也能勾，图右上角标一行
+  if(e.measure){ if(!measureAvailable(e.measure)) return e.measure==='asp'?'数据里没有销售额，算不出均价':`数据里没有「${extraLabel(k,M,c)}」`; if(c.measure===e.measure&&res.show==='value') return `柱子已经是${extraLabel(k,M,c)}了`; }
+  return '';
+}
+function recOverlay(res){ const M=res.M; if(res.show!=='value'&&M.share) return 'sharechg'; if(!M.additive) return 'share'; return 'yoy'; }
+/* 句子里的标签：柱子画什么 + 旁边再看什么 */
+function seeLabel(){
+  const ex=extrasOf(STATE), M=measure(STATE.measure), main=STATE.compare==='none'?'':`${baseWord(STATE)}${STATE.cmpMode==='side'?'并排':'变化'}`;
+  const parts=[main,...ex.map(k=>extraLabel(k,M,STATE))].filter(Boolean);
+  return parts.length?parts.join('、'):'只看本期';
+}
+function seePreview(res){
+  if(!res||!res.cfg.x) return '先选一个分组';
+  const ex=(res.extras||[]).map(e=>e.label), n=ex.length, t=resolveChart(res), main=res.cmp&&res.prev?(res.cfg.cmpMode==='side'?`本期和${res.cmp.base}并排`:`${res.cmp.label}变化`):'本期';
+  if(res.cfg.s){
+    const segPct=res.show==='value'&&extrasOf(res.cfg).includes('share')&&res.M.share;
+    return segPct?`堆叠图形 = ${main}，色块上标注份额。`:`分组 × 组内区分 = ${main}（去掉组内区分后可并列其他指标）。`;
+  }
+  if(!n) return `柱子 = ${main}。`;
+  if(n>1&&typeof innerWidth==='number'&&innerWidth<600) return `上面柱子 = ${main}，下面依次是 ${ex.join('、')}（窄屏上下排）。`;
+  if(n===1) return t==='barh'?`横条 = ${main}，右侧一栏 = ${ex[0]}。`:`柱子 = ${main}，右轴 = ${ex[0]}。`;
+  return F(res.cfg.x).kind==='time'?`上面柱子 = ${main}，下面依次是 ${ex.join('、')}，共用月份轴。`:`横条 = ${main}，右侧 ${n} 栏：${ex.join('、')}，逐行对齐。`;
+}
+function pickSee(anchor){
+  const p=openPop(anchor,'wide see-pop'), body=h('div',{class:'pop-b see'});
+  p.append(h('div',{class:'pop-h'},'同时看',tipEl('一个地方管两件事：柱子画什么（本期 / 和去年并排 / 只看变化），以及旁边再看哪些指标（最多 4 个，每个一栏，各有刻度）。')),body);
+  const draw=()=>{
+    const res=lastRes; body.innerHTML=''; if(!res) return;
+    const M=measure(STATE.measure), cur=STATE.compare==='none'?'now':STATE.cmpMode==='side'?'side':'delta', bw=baseWord(STATE);
+    const seg=h('div',{class:'mini-seg'});
+    [['now','本期'],['side',`本期与${bw==='同比'?'去年':'上一期'}并排`],['delta','只看变化']].forEach(([v,l])=>seg.append(h('button',{class:cur===v?'on':'',onclick:()=>{
+      if(v!=='now'&&STATE.s&&v==='side'){ toast('有「组内区分」时不能并排：去掉组内区分，或用「只看变化」'); return; }
+      if(v==='now') STATE.compare='none'; else { STATE.compare=STATE.chgBase==='mom'?'mom':'yoy'; STATE.cmpMode=v; if(v==='delta') setExtras(extrasOf(STATE).filter(k=>!EXTRAS[k].chg)); }
+      run(); }},l)));
+    const base=h('div',{class:'mini-seg'});
+    [['yoy','同比'],['mom','环比']].forEach(([v,l])=>base.append(h('button',{class:(STATE.chgBase==='mom'?'mom':'yoy')===v?'on':'',title:v==='yoy'?'和去年同期比':'和上一期比（横轴是月 / 季时逐期比）',onclick:()=>{ STATE.chgBase=v; if(STATE.compare!=='none') STATE.compare=v; run(); }},l)));
+    body.append(h('div',{class:'row'},h('label',null,'柱子画什么'),seg),h('div',{class:'row'},h('label',null,'比'),base));
+    let banner=null;
+    if(!STATE.x){
+      banner=h('div',{class:'see-banner'},h('span',null,'当前为「不分组（只看合计）」，请先选择一个分组字段后再同时看其他指标。'));
+    }else if(STATE.s){
+      const txt=res.show!=='value'
+        ?`已选组内区分「${fieldName(STATE.s)}」，多维度图暂不支持再并列其他指标；去掉组内区分即可任选最多 ${EXTRA_MAX} 个指标`+(M.share?'，或改为「显示为：数值」后在色块上标份额。':'。')
+        :`已选组内区分「${fieldName(STATE.s)}」，当前仅可勾选「份额」（标在堆叠色块上）；去掉组内区分即可任选最多 ${EXTRA_MAX} 个指标。`;
+      const acts=[h('button',{type:'button',class:'btn sm primary',onclick:()=>{ if(STATE.pick) STATE.pick.s=[]; STATE.s=null; if(STATE.show==='pct_s') STATE.show='pct_total'; run(); }},'去掉组内区分')];
+      if(res.show!=='value'&&M.share) acts.push(h('button',{type:'button',class:'btn sm',onclick:()=>{ STATE.show='value'; run(); }},'改为显示数值'));
+      banner=h('div',{class:'see-banner'},h('span',null,txt),h('div',{class:'see-banner-acts'},...acts));
+    }else if(!(DS&&DS.span>=13)&&bw==='同比'){
+      banner=h('div',{class:'see-banner'},h('span',null,'当前数据不足 13 个月，无法计算同比变化；可切换为环比查看变化类指标。'),
+        h('div',{class:'see-banner-acts'},h('button',{type:'button',class:'btn sm',onclick:()=>{ STATE.chgBase='mom'; if(STATE.compare!=='none') STATE.compare='mom'; run(); }},'切换为环比')));
+    }
+    const ex=extrasOf(STATE), rec=recOverlay(res), list=h('div',{class:'see-list'});
+    ['sharechg','yoy','share','asp','units','eur','models','primg','primb'].forEach(k=>{ if(EXTRAS[k].prim&&!primKey(k)) return; const why=overlayWhy(res,k), on=ex.includes(k), full=!on&&ex.length>=EXTRA_MAX;
+      if(EXTRAS[k].measure&&!measureAvailable(EXTRAS[k].measure)) return;
+      const cb=h('input',{type:'checkbox'}); cb.checked=on; cb.disabled=!on&&(!!why||full);
+      cb.onchange=()=>{ setExtras(cb.checked?[...ex,k]:ex.filter(x=>x!==k)); run(); };
+      const whyShort=why?(STATE.s?(k==='share'&&res.show!=='value'?'需改为「显示为：数值」':'有组内区分时不可用'):why):'';
+      list.append(h('label',{class:'see-it'+(cb.disabled?' off':''),title:why||(full?`最多 ${EXTRA_MAX} 个`:'')},
+        cb,
+        h('span',{class:'see-it-tx'},
+          h('span',{class:'see-it-top'},
+            h('span',{class:'see-it-lab'},extraLabel(k,M,STATE)),
+            on?h('em',{class:'see-no'},String(ex.indexOf(k)+1)):null,
+            rec===k&&!why?h('em',{class:'see-rec'},'推荐'):null),
+          whyShort?h('em',{class:'see-it-why'},whyShort):null))); });
+    body.append(h('div',{class:'see-h'},`旁边再看（最多 ${EXTRA_MAX} 个，按勾选顺序排列）`),banner,list,
+      h('p',{class:'see-preview'},'图上会是：'+seePreview(res)),
+      ex.length?h('button',{class:'btn sm',onclick:()=>{ setExtras([]); run(); }},'清空旁边的指标'):null);
+  };
+  const run=()=>{
+    render();
+    draw();
+    const cur=($('#config')&&$('#config').querySelector('.see-tok'))||anchor;
+    if(cur&&cur.nodeType) POP_ANCHOR=cur;
+    placePop(p,cur);
+  };
+  draw(); placePop(p,anchor);
+}
+/* 补算旁边再看的指标、气泡图需要的份额和同比：用同一套条件再算一次（只换显示方式 / 对比 / 指标），按分组名称对齐 */
+function enrich(res,opt){
+  if(!res||!res.cfg) return res;
+  const c=res.cfg; res.ov=null; res.extras=[]; res.bub=null; res.spark=null; res.primBadge=null;
+  if(!c.x) return enrichExt(res,opt);
+  const xs=res.sel.x.labels, memo=new Map();
+  const sec=patch=>{ const key=JSON.stringify(patch); if(memo.has(key)) return memo.get(key); let out=null;
+    try{ const cc=Object.assign(clone(c),{s:null,overlay:'none',extras:[],pick:{x:xs.filter(l=>l!==OTHER),s:[]},topX:0},patch); const r=compute(cc); const m=new Map(r.sel.x.labels.map((l,a)=>[l,a])); out={r,at:l=>m.has(l)?m.get(l):-1}; }catch(e){ console.warn('补算指标失败',e); }
+    memo.set(key,out); return out; };
+  const col=(S,f)=>S?xs.map(l=>{ const a=S.at(l); if(a<0) return null; const v=f(S.r,a); return Number.isFinite(v)?v:null; }):null;
+  const base=c.chgBase==='mom'?'mom':'yoy';
+  const shareS=()=>sec({show:'pct_total',compare:'none'}), yoyS=(b)=>sec({show:'value',compare:b||'yoy',cmpMode:'side'});
+  if(!c.s) for(const o of extrasOf(c)){
+    if(overlayWhy(res,o)) continue;
+    let vals=null, total=null, more=null;
+    if(o==='share'){ const S=res.M.share?shareS():sec({measure:'units',show:'pct_total',compare:'none'}); vals=col(S,(r,a)=>r.cur.vx[a]); total=1; }   // 均价等不能算份额的指标：看销量份额
+    else if(o==='yoy'){ const S=yoyS(base); vals=col(S,(r,a)=>r.prev&&r.prev.vx[a]>0?r.cur.vx[a]/r.prev.vx[a]-1:NaN); if(S&&S.r.prev&&S.r.prev.vt>0) total=S.r.cur.vt/S.r.prev.vt-1; }
+    else if(o==='sharechg'){ const S=sec({show:res.show==='value'?'pct_total':res.show,compare:base,cmpMode:'side'}); vals=col(S,(r,a)=>r.prev?r.cur.vx[a]-r.prev.vx[a]:NaN); }   // 和主图同一个份额口径（如「每个分类内」）
+    else if(EXTRAS[o].prim){ const I=primInfo(c,primKey(o),res.lo);   // 3.10.0：右上角标整体首位度（谁 > 谁）；分组不是集团 / 品牌时右侧一栏逐组，带名字
+      res.primBadge=I.badge(PRIM_KEYS.includes(c.x)?'首位度':`整体首位度（按${I.word}）`);
+      if(PRIM_KEYS.includes(c.x)) continue;
+      const g=l=>I.cur.get(String(l)), q=l=>I.prev?I.prev.get(String(l)):null;
+      vals=xs.map(l=>{ const r=g(l); return r&&Number.isFinite(r.ratio)?r.ratio:null; }); total=I.all&&Number.isFinite(I.all.ratio)?I.all.ratio:null;
+      const isT=F(c.x).kind==='time'; let last='';
+      more={lab:xs.map(l=>{ const r=g(l); if(!(r&&Number.isFinite(r.ratio))) return null; const pr=I.pair(r,true); if(isT&&pr===last) return fmt(r.ratio,'x1'); last=pr; return `${fmt(r.ratio,'x1')}  ${pr}`; }),   // 按月：名字只在开头和换人时标
+        tip:xs.map(l=>I.tip(g(l),q(l))), small:xs.map(l=>I.small(g(l))),
+        prim:{word:I.word,rows:xs.map(l=>({cur:g(l)||null,prev:q(l)||null})),total:{cur:I.all,prev:I.allPrev},focus:I.focus}}; }
+    else { const S=sec({measure:EXTRAS[o].measure,show:'value',compare:'none'}); vals=col(S,(r,a)=>r.cur.vx[a]); if(S) total=S.r.cur.vt; }
+    if(vals) res.extras.push(Object.assign({key:o,label:extraLabel(o,res.M,c),kind:extraKind(o),chg:!!EXTRAS[o].chg,vals,total},more||{}));
+  }
+  res.ov=res.extras[0]||null;
+  if(c.chart==='bmatrix'&&c.s){
+    const ss=res.sel.s.labels;
+    const two=patch=>{ try{ const cc=Object.assign(clone(c),{overlay:'none',topX:0,topS:0,show:'pct_total',compare:'none',pick:{x:xs.filter(l=>l!==OTHER),s:ss.filter(l=>l!==OTHER)}},patch); const r=compute(cc);
+      const ax=new Map(r.sel.x.labels.map((l,a)=>[l,a])), bs=new Map(r.sel.s.labels.map((l,b)=>[l,b])); const g=(m,a,b)=>{ const i=ax.get(xs[a]), j=bs.get(ss[b]); return i==null||j==null?null:m[i][j]; };
+      return {v:xs.map((_,a)=>ss.map((_,b)=>g(r.cur.v,a,b))),raw:xs.map((_,a)=>ss.map((_,b)=>g(r.cur.raw,a,b))),vx:xs.map(l=>{ const i=ax.get(l); return i==null?null:r.cur.vx[i]; })}; }catch(e){ console.warn('气泡矩阵计算失败',e); return null; } };
+    const U=two({measure:'units'}), E=DS.cols.EUR?two({measure:'eur'}):null;
+    res.bm={ok:!!U,u:U?U.v:[],uRaw:U?U.raw:[],ux:U?U.vx:[],e:E?E.v:null,eRaw:E?E.raw:null,ex:E?E.vx:null};
+  }
+  if(c.chart==='bubble'&&(DS&&DS.span>=13)){
+    const Y=yoyS(), share=res.M.share?shareS():null, V=sec({show:'value',compare:'none'});
+    const gr=col(Y,(r,a)=>r.prev&&r.prev.vx[a]>0?r.cur.vx[a]/r.prev.vx[a]-1:NaN), size=col(V,(r,a)=>r.cur.vx[a]);
+    const x=share?col(share,(r,a)=>r.cur.vx[a]):size;
+    const ok=!!(gr&&size&&x&&gr.some(v=>v!=null));
+    res.bub={ok,x:x||[],gr:gr||[],size:size||[],xKind:share?'pct':res.M.fmt,xLabel:share?'份额':res.M.label,yLabel:'同比增长率',tot:Y&&Y.r.prev&&Y.r.prev.vt>0?Y.r.cur.vt/Y.r.prev.vt-1:NaN};
+  }
+  return enrichExt(res,opt);
+}
+/* 图表类型：收进一个下拉面板（图标 + 名称 + 一句说明） */
+const CHART_DESC={sunburst:'内圈分组、外圈区分',waterfall:'同比增量按项拆解',slope:'去年 → 本期，谁升谁降',dumbbell:'去年 vs 本期两点一线',bump:'每月排名起伏（月 × 区分）',season:'年 × 月，看旺季淡季',multiples:'按区分拆成小图并排',pareto:'集中度：前几项占 80%',histogram:'型号均价分布',boxplot:'每组型号均价的分布',scatter:'型号：均价 × 销量',ladder:'品牌在价格轴上的型号分布',lifecycle:'型号从上市到最近有销量',auto:'按分组和区分自动选',bar:'比较各项大小',barh:'项多、名称长时用',stack:'总量 + 内部构成',stackh:'总量 + 构成（横向）',line:'看走势（按月）',area:'走势 + 构成',pie:'占比，项少时用',treemap:'面积 = 大小，可看层级',heatmap:'两个维度交叉的强弱',mekko:'柱宽 = 大小，柱内 = 构成',bubble:'份额 × 增速 × 规模',bmatrix:'品类 × 价格段的额 / 量占比',table:'只看表格'};
+let lastSpecType=null;
+/* 图表类型下拉：常用的放前面；其余按类别直接展示；当前设置画不了的变灰并写原因 */
+const CT_COMMON=['auto','bar','barh','line','stack','table','waterfall','dumbbell'];
+const CT_MORE=[['结构',['stackh','area','pie','treemap','sunburst','mekko','heatmap','bmatrix']],['变化',['slope','bump','season','bubble']],['对比与分布',['multiples','pareto','histogram','boxplot']],['型号',['scatter','ladder','lifecycle']]];
+function chartWhyNot(k){   // 当前设置能不能画这种图：能 → ''；不能 → 原因
+  const c=STATE, M=measure(c.measure), hasX=!!c.x, hasS=!!c.s, cmp=c.compare&&c.compare!=='none', add=!!(M&&M.additive), y13=DS&&DS.span>=13;
+  const xTime=hasX&&F(c.x)&&F(c.x).kind==='time', model=!!(DS&&DS.cols.MODEL), eur=!!(DS&&DS.cols.EUR);
+  const need=(ok,why)=>ok?'':why;
+  if(!hasS&&extrasOf(c).length>=2&&!['auto','bar','barh','line','table'].includes(k)) return '旁边再看 2 个以上指标时用指标并列图（自动 / 竖柱 / 横条 / 折线 / 表格）';
+  switch(k){
+    case 'auto': case 'table': return '';
+    case 'bar': case 'barh': case 'line': case 'area': return need(hasX,'先选一个分组');
+    case 'stack': case 'stackh': return need(hasX&&hasS,'需要分组 + 组内区分')||need(!cmp,'有对比时不能堆叠');
+    case 'pie': return need(hasX&&!hasS,'需要分组，且不要组内区分')||need(add,'指标要能加总（销量 / 销售额）')||need(!cmp,'不能和对比一起用');
+    case 'treemap': case 'sunburst': return need(hasX,'先选一个分组')||need(add,'指标要能加总（销量 / 销售额）')||need(!cmp,'不能和对比一起用');
+    case 'heatmap': case 'bmatrix': return need(hasX&&hasS,'需要分组 + 组内区分');
+    case 'mekko': return need(hasX&&hasS,'需要分组 + 组内区分')||need(add,'指标要能加总（销量 / 销售额）')||need(!cmp,'不能和对比一起用');
+    case 'bubble': return need(hasX,'先选一个分组')||need(y13,'数据要满 13 个月');
+    case 'waterfall': return need(hasX&&!hasS,'需要分组，且不要组内区分')||need(add,'指标要能加总（销量 / 销售额）')||need(y13,'数据要满 13 个月');
+    case 'slope': case 'dumbbell': return need(hasX&&!hasS,'需要分组，且不要组内区分')||need(y13,'数据要满 13 个月');
+    case 'bump': return need(xTime&&hasS,'需要分组 = 月 + 组内区分（如品牌）');
+    case 'season': return need(y13,'数据要满 13 个月');
+    case 'multiples': return need(hasX&&hasS,'需要分组 + 组内区分（按区分拆小图）');
+    case 'pareto': return need(hasX,'先选一个分组（常用：型号 / 品牌）')||need(add,'指标要能加总（销量 / 销售额）');
+    case 'histogram': case 'scatter': return need(model&&eur,'数据里要有型号和销售额');
+    case 'boxplot': case 'ladder': return need(model&&eur,'数据里要有型号和销售额')||need(hasX&&XFIELD[c.x],'分组要是 品牌 / 集团 / 分类 / F/B / 能效 / 上市年份');
+    case 'lifecycle': return need(model,'数据里要有型号');
+  }
+  return '';
+}
+/* 3.5.0「这组设置还适合」：按当前的分组 / 区分 / 指标 / 数据，挑出能画、且回答不同问题的小众图（最多 3 个）；「自动」本身不换，只在菜单里推荐 */
+function chartSuggest(){
+  const c=STATE; if(!DS||!c.x) return [];
+  const M=measure(c.measure), f=F(c.x), xTime=f&&f.kind==='time', hasS=!!c.s, add=!!(M&&M.additive), y13=DS.span>=13, NX=lastRes?lastRes.sel.x.labels.length:0, model=!!DS.cols.MODEL, eur=!!DS.cols.EUR;
+  const L=[];
+  if(xTime&&hasS) L.push(['bump','每月排名怎么起伏'],['multiples','每个一张小图，坐标统一']);
+  if(xTime&&!hasS&&y13) L.push(['season','看旺季淡季、每年同月比']);
+  if(!xTime&&!hasS&&y13) L.push(['dumbbell','去年同期和本期两个点，线越长变化越大'],['slope','谁升谁降一眼看出']);
+  if(!xTime&&!hasS&&y13&&add&&c.show==='value') L.push(['waterfall','整体增减由哪几项贡献']);
+  if(!xTime&&!hasS&&model&&eur&&XFIELD[c.x]) L.push(['boxplot','每组型号的价格带'],['ladder','每组型号在价格轴上的位置']);
+  if(!xTime&&add&&(c.x==='MODEL'||NX>20)) L.push(['pareto','前几项占多少：集中度']);
+  if(hasS&&add) L.push(['mekko','柱宽 = 规模，柱内 = 构成'],['heatmap','两个维度交叉的强弱']);
+  if(!xTime&&!hasS&&y13&&NX<=30) L.push(['bubble','份额 × 增长 × 规模']);
+  const seen=new Set(); return L.filter(([k])=>{ if(seen.has(k)||k===c.chart||k===lastSpecType||chartWhyNot(k)) return false; seen.add(k); return true; }).slice(0,3);
+}
+function chartTypeMenu(anchor){
+  const p=openPop(anchor,'wide'); p.append(h('div',{class:'pop-h'},'图表类型'));
+  const item=k=>{ const t=CHART_TYPES.find(x=>x[0]===k); if(!t) return null; const [,l,ic]=t, why=chartWhyNot(k);
+    return h('button',{class:'ct-it'+(STATE.chart===k?' on':'')+(why?' off':''),title:why?`现在用不了：${why}`:CHART_DESC[k]||'',onclick:()=>{ if(why){ toast(`「${l}」现在用不了：${why}`); return; } closePop(); STATE.chart=k; schedule(); }},
+      h('span',{class:'ct-ic',html:ic}),h('span',{class:'ct-tx'},h('b',null,l),h('em',null,why?`需要：${why.replace(/^需要/,'')}`:CHART_DESC[k]||''))); };
+  const g=h('div',{class:'ct-grid'}); CT_COMMON.forEach(k=>{ const b=item(k); if(b) g.append(b); });
+  const more=h('div',{class:'ct-grid ct-more'}); CT_MORE.forEach(([gn,ks])=>{ more.append(h('div',{class:'ct-gh'},gn)); ks.forEach(k=>{ const b=item(k); if(b) more.append(b); }); });
+  const nOk=CT_MORE.flatMap(([,ks])=>ks).filter(k=>!chartWhyNot(k)).length, nAll=CT_MORE.flatMap(([,ks])=>ks).length;
+  const heading=h('div',{class:'ct-gh'},`更多图表（${nAll} 种，当前能用 ${nOk} 种）`);
+  const sug=chartSuggest(), sugBox=sug.length?h('div',{class:'ct-suggest'},h('div',{class:'ct-gh',style:'border-top:0;padding-top:2px'},'这组设置还适合'),h('div',{class:'ct-grid'},...sug.map(([k,why])=>{ const b=item(k); if(b){ const em=b.querySelector('em'); if(em) em.textContent=why; } return b; }).filter(Boolean))):null;
+  p.append(h('div',{class:'pop-b'},sugBox,h('div',{class:'ct-gh',style:sug.length?'':'border-top:0;padding-top:2px'},'常用'),g,heading,more,h('div',{class:'ct-foot'},'灰色 = 当前设置画不了（鼠标放上去看原因）。每种图怎么用：使用说明 → 图表类型说明')));
+  placePop(p,anchor);
+}
+function renderChartTypes(){
+  const box=$('#chartTypes'); box.innerHTML='';
+  const ct=CHART_TYPES.find(x=>x[0]===STATE.chart)||CHART_TYPES[0], shown=lastSpecType&&STATE.chart==='auto'?(CHART_TYPES.find(x=>x[0]===lastSpecType)||[])[1]:'';
+  box.append(h('button',{class:'ct-btn',title:'换图表类型',html:ct[2]+`<span>图表：${ct[1]}${shown?`（${shown}）`:''}</span><span class="car">▾</span>`,onclick:e=>chartTypeMenu(e.currentTarget)}));
+  const cur=STATE.labels||'auto', tip={auto:'自动：放得下才标数字；导出图片、报告时自动带上数字',on:'显示：每个柱子 / 色块 / 点都标数字（色块太小的不标）',off:'隐藏：图上不标数字'};
+  const LBL={auto:'自动',on:'显示',off:'隐藏'};
+  box.append(h('button',{class:'ov-btn'+(cur!=='auto'?' on':''),title:'图上的数字标签',onclick:e=>menu(e.currentTarget,'图上的数字',Object.entries(LBL).map(([k,l])=>({label:(cur===k?'✓ ':'')+l,hint:{auto:'放得下才标，导出时都标',on:'每项都标',off:'不标'}[k],fn:()=>{ STATE.labels=k; schedule(); }})))},`数字：${LBL[cur]} ▾`));
+  box.append(h('span',{class:'sp'}),
+    h('button',{class:'tb-btn',title:'Top N、排序、高亮、分段、金额单位',onclick:e=>openChartOpts(e.currentTarget)},'⚙ 设置'),
+    h('button',{class:'tb-btn',title:'按个人图片导出偏好导出；可在 ⚙ 设置中修改',onclick:()=>exportChartPng()},'导出图片'));
+}
+/* ===== END 02-config-chart.js ===== */

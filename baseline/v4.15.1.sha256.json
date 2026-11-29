@@ -1,0 +1,37 @@
+{
+ "files": {
+  "SKILL.md": {
+   "sha256": "b78f9709f73ca543fa17b1e922f9cdc39937e9d56cda13ea67ef0526187c2aee",
+   "size": 12065
+  },
+  "references/HTML联动协议.md": {
+   "sha256": "627352d84670d8ddcbf32dd6cd37ece198136925db634ecf2142297ea303ec57",
+   "size": 11540
+  },
+  "references/新手引导.md": {
+   "sha256": "678cca8a9b5aa9d11e52281a69aea16112513fcbae4087cd7ca74c86a7bc81f8",
+   "size": 7006
+  },
+  "references/设置码协议.md": {
+   "sha256": "b718b8052a45672e2384ff219cea3fb66a0acd9c3bc65a8b7338c72c6cb2a21c",
+   "size": 26012
+  },
+  "scripts/anyd_app.html": {
+   "sha256": "f6b211b43e3a3dbc50e50dd8474afb33e395d0bb999c7f0649f3f0317a900cfa",
+   "size": 3111847
+  },
+  "scripts/get_app.py": {
+   "sha256": "24951059e2deef5eb07a822a9d47e0e63be806c1d11f47963eba98e3b9b0bc4a",
+   "size": 963
+  },
+  "scripts/html_bridge.mjs": {
+   "sha256": "9dcd356962e3bd618a80374f1d8bc3c562ffc4fb44db37e951f3cd9dcefa1072",
+   "size": 5669
+  },
+  "scripts/html_bridge.py": {
+   "sha256": "6bf667a561d9f163474ef1118679d1425050e449fa999de06e141ed0f94f7e5e",
+   "size": 7507
+  }
+ },
+ "version": "4.15.1"
+}

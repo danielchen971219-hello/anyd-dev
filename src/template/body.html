@@ -1,0 +1,107 @@
+</style>
+</head>
+<body>
+<div id="intro" class="intro" role="dialog" aria-modal="true" aria-label="AnyD 开场动画" hidden>
+  <button id="introSkip" class="intro-skip" type="button">跳过动画 <span aria-hidden="true">↗</span></button>
+  <div class="intro-center">
+    <svg class="intro-logo" viewBox="0 0 100 75.7" aria-hidden="true">
+      <path class="intro-a" d="M0 75.7 46.3 0h15l16.9 29-17.5 10.9-7.3-13.9L22.7 75.7z"/>
+      <path class="intro-column c1" d="M40.9 57.8 56.6 48.2v27.5H40.9z"/>
+      <path class="intro-column c2" d="M62.3 44.7 78.8 34.5v41.2H62.3z"/>
+      <path class="intro-column c3" d="M83.7 31.4 100 21.5v54.2H83.7z"/>
+    </svg>
+    <div class="intro-wordmark">AnyD<span class="intro-period">.</span></div>
+    <div class="intro-meaning">Any Dimension</div>
+    <div class="intro-line" aria-hidden="true"></div>
+  </div>
+</div>
+<div id="welcome" class="welcome" hidden></div>
+<header class="top">
+  <div class="brand"><svg class="logo" viewBox="0 0 100 75.7" aria-hidden="true"><path class="logo-ink" d="M0 75.7 46.3 0h15l16.9 29-17.5 10.9-7.3-13.9L22.7 75.7zM40.9 57.8 56.6 48.2v27.5H40.9zM62.3 44.7 78.8 34.5v41.2H62.3z"/><path class="logo-bar" d="M83.7 31.4 100 21.5v54.2H83.7z"/></svg><h1 title="GfK 多维分析工作台">AnyD<small>for GfK</small><span id="appVer" class="brand-ver"></span></h1><span id="dataBadge" class="badge" hidden>示例数据</span></div>
+  <nav class="seg-ctl" role="tablist">
+    <button class="tab on" data-tab="explore" role="tab">分析</button>
+    <button class="tab" data-tab="board" role="tab">看板 <span id="boardCount"></span></button>
+    <button class="tab" data-tab="report" role="tab">报告 <span id="reportCount"></span></button>
+    <button class="tab" data-tab="lineup" role="tab">对阵 <span id="lineupCount"></span></button>
+  </nav>
+  <div class="actions">
+    <div id="layoutSw" class="seg-ctl" title="界面布局（B / C 两版对比用）"><button data-l="B">B 句式</button><button data-l="C">C 拖拽</button></div>
+    <button id="btnRules" class="btn ghost" title="分类口径：「分类」字段由哪套规则算出">口径 <b id="rulesName"></b> ▾</button>
+    <button id="btnImport" class="btn primary" title="累积导入：选 GfK 原表或 hitlist，新增的月份加进来，已有的同国家同月份用新文件替换">导入新数据</button>
+    <input id="fileInput" type="file" multiple accept=".csv,.txt,.xlsx,.xls" hidden>
+    <button id="btnInfo" class="btn" title="数据概况、导入检查、标准模板、导出带数据的工作台">数据</button>
+    <span class="hdr-sep" aria-hidden="true"></span>
+    <button id="btnLink" class="btn link-pill" title="智小能联动指南和任务进度">智小能 · 未就绪</button>
+    <button id="btnFolder" class="btn folder-pill" title="打开、新建工作文件夹，以及备份与恢复">📁 选择工作文件夹 ▾</button>
+    <button id="btnFull" class="btn icon" data-tip="全屏工作台 (F)" aria-label="全屏工作台" aria-pressed="false"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10"/></svg></button>
+    <button id="btnHelp" class="btn icon" title="使用说明" aria-label="使用说明">?</button>
+    <button id="btnTheme" class="btn icon" title="深浅色" aria-label="切换深浅色">◐</button>
+  </div>
+</header>
+<div id="taskGuide" class="task-guide" role="status" hidden></div>
+
+<main id="explore" class="explore" data-layout="B">
+  <aside id="lib" class="card lib" aria-label="字段库"></aside>
+  <section class="main">
+    <div id="editBar" class="edit-bar" role="region" aria-label="查看或修改" hidden></div>
+    <div id="onboard" class="onboard" hidden></div>
+    <div id="config" class="card"></div>
+    <div id="scope" class="scope"></div>
+    <div id="kpis" class="kpis"></div>
+    <div class="card" id="chartCard">
+      <div class="card-h">
+        <div><h2 id="chartTitle"></h2><p id="chartNote" class="note"></p></div>
+        <div class="card-actions">
+          <span id="saveBox" class="save-box"></span>
+        </div>
+      </div>
+      <div id="chartTypes" class="ctypes" role="toolbar" aria-label="图表类型"></div>
+      <div id="notice" class="notice" hidden></div>
+      <div id="chart" class="chart"></div>
+      <div id="hero" class="hero" hidden></div>
+    </div>
+    <div class="card">
+      <div class="btabs">
+        <button data-bt="table" class="on">数据表</button>
+        <button data-bt="models">型号榜 <span id="modelCount" class="note" style="display:inline"></span></button>
+        <span class="sp"></span>
+        <div class="card-actions"><button id="btnCopy" class="btn sm">复制</button><button id="btnCsv" class="btn sm">导出 CSV</button></div>
+      </div>
+      <div id="tablePane"><div class="table-wrap"><table id="tbl"></table></div></div>
+      <div id="modelPane" hidden></div>
+    </div>
+  </section>
+  <aside id="pane" class="pane" aria-label="筛选"></aside>
+</main>
+
+<main id="reportView" class="board rv workspace-layout" hidden>
+  <section id="rvBody" class="rv-body workspace-content"></section>
+  <aside id="reportNavigation" class="rv-list workspace-navigation" aria-label="报告管理"><div class="rv-lh navigation-header"><b>报告</b><button id="btnNewReport" class="btn sm primary">＋ 新建报告</button></div><div id="rvItems" class="navigation-items"></div><nav id="rvToc" class="rv-toc" aria-label="报告目录" hidden></nav></aside>
+</main>
+
+<main id="board" class="board workspace-layout" hidden>
+ <section class="workspace-content board-content">
+  <div class="board-h">
+    <div class="board-tl"><h2 id="boardTitle">看板</h2></div>
+    <div class="board-acts" id="boardActs"><button id="btnBoardExport" class="btn sm" title="把这一页的全部卡片导出：图 → 图片 + Excel，数据表 / 型号榜 → Excel；没连接智小能时打成一个 zip">导出本页图表</button><button id="btnBoardReport" class="btn sm" title="用这个主题里的全部常用分析生成一份报告">生成本主题报告</button></div><button id="btnBoardImmersive" class="btn sm workspace-nav-toggle" aria-controls="boardNavigation" aria-expanded="true" aria-pressed="false">⛶ 沉浸浏览</button>
+  </div>
+  <div id="boardInfo" class="board-info"></div>
+  <div id="boardGrid" class="board-grid"></div>
+ </section>
+ <aside id="boardNavigation" class="workspace-navigation board-navigation" aria-label="看板主题管理"><div class="navigation-header"><b>主题</b><button id="btnNewTopic" class="btn sm primary">＋ 新建主题</button></div><div id="boardTabs" class="board-tabs navigation-items" role="tablist" aria-label="主题" aria-orientation="vertical"></div></aside>
+</main>
+
+<main id="lineupView" class="lu" hidden></main>
+
+<div id="pop" class="pop" hidden></div>
+<div id="tip" class="tip" hidden></div>
+<div id="drop" class="drop" hidden>松开以导入</div>
+<div id="modal" class="modal" hidden><div class="modal-box" role="dialog" aria-modal="true"><button class="modal-x" aria-label="关闭">×</button><div id="modalBody"></div></div></div>
+<div id="toast" class="toast" hidden></div>
+<div id="loading" class="loading" role="dialog" aria-modal="true" aria-labelledby="loadingTitle" tabindex="-1" hidden>
+ <section class="operation-card"><div class="operation-heading"><span class="operation-spinner" aria-hidden="true"></span><h2 id="loadingTitle">正在处理</h2></div>
+ <p id="loadingText" role="status" aria-live="polite" aria-atomic="true">处理中…</p>
+ <div id="loadingProgress" class="operation-progress indeterminate" role="progressbar" aria-label="操作进度" aria-valuemin="0" aria-valuemax="100"><span id="loadingFill"></span></div>
+ <div class="operation-meta"><span id="loadingCount">处理中</span><span id="loadingElapsed">已用 0 秒</span></div><ol id="loadingStages" class="operation-stages"></ol><p id="loadingHint" class="operation-hint">正在处理，请稍候。</p></section></div>
+
+<script id="gfk-shell">window.__GFK_SHELL=document.documentElement.outerHTML;   /* 记下页面骨架，导出「带数据的工作台」时用 */</script>
