@@ -273,7 +273,7 @@ async function webConnectInner(dir,opt={}){
   operationStage(3,'保存连接状态并生成索引…');await tick();
   await bWrite('anyd_info.json',window.AnyD.info());await bWrite('anyd_current.json',Object.assign({at:new Date().toISOString()},bridgeResult()));await webPulse(w);
   if(old&&!sharedLease)await webRelease(old);
-  WEB_SAVED_HANDLE=dir;try{await idb.set(WEB_HANDLE_KEY,dir);}catch{toast('已打开；当前浏览器无法记住文件夹，下次需重新选择。');}
+  WEB_SAVED_HANDLE=dir;try{if(window.__ANYD_DESKTOP__?.saveDirHandle)await window.__ANYD_DESKTOP__.saveDirHandle(WEB_HANDLE_KEY,dir);else await idb.set(WEB_HANDLE_KEY,dir);}catch{toast('已打开；当前浏览器无法记住文件夹，下次需重新选择。');}window.__ANYD_DESKTOP__?.notifyWorkspace?.(dir);
   DEMO=false;SAMPLE_OK=false;WELCOME_STEP=null;success=true;
   toast(old&&!sharedLease?`已切换到「${dir.name}」。如需智小能继续操作，请同步切换它的工作文件夹。`:`已打开「${dir.name}」，内容自动保存到文件夹。`);
  }catch(e){
@@ -292,7 +292,7 @@ async function webConnectInner(dir,opt={}){
 }
 /* 3.6.0：任务刚做完、还在收尾保存时（没有排队的任务），稍等几秒再判断是否空闲，不直接报「有任务」 */
 async function webSettle(w,ms=3000){const end=Date.now()+ms;while(Date.now()<end&&w&&(w.busy||w.queue?.running)&&!w.queue?.list().some(t=>t.status==='queued'))await new Promise(r=>setTimeout(r,100));}
-async function webDisconnect(show=true,discard=false){if(WEB_CONNECTING)throw new Error('正在切换工作文件夹，请稍候');const w=WEB;if(!w)return;await webSettle(w);webRequireIdle(w);if(!discard)await webFlush(true);await webRelease(w);webCacheSettings(webSettings());WEB=null;BRIDGE.dir=null;BRIDGE.io=null;clearTimeout(BRIDGE.curT);DEMO=false;if(!EMB)await resetFolderState();WELCOME_STEP=null;updateLinkBtn();if(show)toast('已关闭当前工作文件夹，已保存的内容仍保留在文件夹里。');}
+async function webDisconnect(show=true,discard=false){if(WEB_CONNECTING)throw new Error('正在切换工作文件夹，请稍候');const w=WEB;if(!w)return;await webSettle(w);webRequireIdle(w);if(!discard)await webFlush(true);await webRelease(w);webCacheSettings(webSettings());WEB=null;BRIDGE.dir=null;BRIDGE.io=null;window.__ANYD_DESKTOP__?.notifyWorkspace?.(null);clearTimeout(BRIDGE.curT);DEMO=false;if(!EMB)await resetFolderState();WELCOME_STEP=null;updateLinkBtn();if(show)toast('已关闭当前工作文件夹，已保存的内容仍保留在文件夹里。');}
 
 function webStartPolling(w){const source='let t;onmessage=()=>{clearInterval(t);t=setInterval(()=>postMessage(1),1000)}';try{const url=URL.createObjectURL(new Blob([source],{type:'text/javascript'}));w.worker=new Worker(url);URL.revokeObjectURL(url);w.worker.onmessage=()=>webTick(w);w.worker.postMessage(1);}catch{w.timer=setInterval(()=>webTick(w),1000);}}
 /* 每秒一次：写心跳（每 5 秒）+ 扫描队列。读写偶尔出错不停机，连续 5 次才在按钮上提示；写入权变化才停止写入 */
@@ -375,7 +375,7 @@ function folderMenu(anchor){
  if(!w&&WEB_SAVED_HANDLE)items.push({label:'继续访问上次的文件夹',hint:shortName(WEB_SAVED_HANDLE.name),fn:connectXiaoneng});
  if(w)items.push({note:'分类口径：'+(projectRulesReady()?RULESET.name+' · 第 '+((RULE_POLICY&&RULE_POLICY.version)||1)+' 版':'尚未确认')});
  items.push(['打开其他工作文件夹…',()=>openFolderSwitch(false,'existing')],['新建工作文件夹…',()=>openFolderSwitch(false,'new')]);
- if(w){items.push('-', ['备份与恢复…',webBackups], exportModeMenuItem());if(w.save==='dirty')items.push(['立即保存',()=>webFlush().catch(webFault)]);if(w.blocked||w.queue?.blocked)items.push(['重新保存',()=>webRetry().catch(e=>toast(e.message))]);if(w.linkError)items.push(['重新允许访问文件夹',()=>webReauthorize().catch(e=>toast(e.message))]);items.push('-', ['故障处理…',webTroubleshoot],['关闭当前工作文件夹',()=>webDisconnect().catch(e=>toast(e.message))]);}else{items.push('-', exportModeMenuItem());}
+ if(w){items.push('-', ['备份与恢复…',webBackups], exportModeMenuItem());if(window.__ANYD_DESKTOP__?.revealInExplorer)items.push(['在资源管理器中打开文件夹',()=>window.__ANYD_DESKTOP__.revealInExplorer(w.dir)]);if(w.save==='dirty')items.push(['立即保存',()=>webFlush().catch(webFault)]);if(w.blocked||w.queue?.blocked)items.push(['重新保存',()=>webRetry().catch(e=>toast(e.message))]);if(w.linkError)items.push(['重新允许访问文件夹',()=>webReauthorize().catch(e=>toast(e.message))]);items.push('-', ['故障处理…',webTroubleshoot],['关闭当前工作文件夹',()=>webDisconnect().catch(e=>toast(e.message))]);}else{items.push('-', exportModeMenuItem());}
  menu(anchor,{title:w?w.dir.name:'工作文件夹',sub:w?folderSaveText(w):'示例模式 · 改动不保存'},items);
 }
 function webPanel(kind,title,lead){const body=$('#modalBody');$('#modal .modal-box').classList.remove('xl');body.dataset.web=kind;body.replaceChildren(h('h2',null,title),h('p',{class:'workspace-lead'},lead));$('#modal').hidden=false;return body;}
@@ -483,7 +483,7 @@ async function pickProjectFolder(){if(!window.showDirectoryPicker)throw new Erro
 
 async function webInit(){
  updateLinkBtn();window.addEventListener('beforeunload',e=>{if(WEB&&(WEB.queue?.running||WEB.epoch>WEB.saved)){e.preventDefault();e.returnValue='项目正在保存或执行任务';}});window.addEventListener('pagehide',()=>{if(WEB){WEB.stopped=true;WEB.lease?.release();WEB.worker?.terminate();clearInterval(WEB.timer);}});document.addEventListener('visibilitychange',()=>{if(WEB&&!document.hidden){webTick(WEB);if(WEB.doneTitle){WEB.doneTitle='';document.title='AnyD 多维分析工作台';}}});
- try{WEB_SAVED_HANDLE=await idb.get(WEB_HANDLE_KEY);if(WEB_SAVED_HANDLE){const p=await WEB_SAVED_HANDLE.queryPermission({mode:'readwrite'});if(p==='granted')await webConnect(WEB_SAVED_HANDLE,{auto:true});else updateLinkBtn();}}catch(e){updateLinkBtn();toast('未自动连接：'+(e?.message||e||'存储不可用')+'，请点“恢复连接”检查。');}
+ try{WEB_SAVED_HANDLE=window.__ANYD_DESKTOP__?.loadDirHandle?await window.__ANYD_DESKTOP__.loadDirHandle(WEB_HANDLE_KEY):await idb.get(WEB_HANDLE_KEY);if(WEB_SAVED_HANDLE){const p=await WEB_SAVED_HANDLE.queryPermission({mode:'readwrite'});if(p==='granted')await webConnect(WEB_SAVED_HANDLE,{auto:true});else updateLinkBtn();}}catch(e){updateLinkBtn();toast('未自动连接：'+(e?.message||e||'存储不可用')+'，请点“恢复连接”检查。');}
 }
 
 /* ============================== 启动 ============================== */

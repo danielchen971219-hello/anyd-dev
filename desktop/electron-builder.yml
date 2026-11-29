@@ -1,0 +1,38 @@
+appId: com.anyd.gfk.desktop
+productName: AnyD
+asar: true
+directories:
+  output: dist
+  buildResources: build
+files:
+  - src/**/*
+  - app/anyd_app.html
+  - build/icon.png
+  - package.json
+extraResources:
+  - from: resources/使用说明.txt
+    to: 使用说明.txt
+win:
+  icon: build/icon.ico
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: zip
+      arch:
+        - x64
+nsis:
+  artifactName: AnyD-Setup-${version}-x64.${ext}
+  oneClick: false
+  perMachine: false
+  allowElevation: true
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: AnyD 多维分析工作台
+  installerLanguages:
+    - zh_CN
+  language: "2052"
+  deleteAppDataOnUninstall: false
+zip:
+  artifactName: AnyD-Portable-${version}-win-x64.${ext}

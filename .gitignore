@@ -5,3 +5,8 @@ __pycache__/
 .DS_Store
 AnyD工作台_*.html
 _anyd_tmp/
+desktop/node_modules/
+desktop/dist/
+desktop/app/anyd_app.html
+desktop/build/icon.ico
+desktop/build/icon.png

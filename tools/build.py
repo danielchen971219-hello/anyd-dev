@@ -8,7 +8,8 @@
   serve   [--port 4151]            本地开发服：源码分文件加载，便于 DevTools 断点
   pack                             打包 dist/anyd-gfk-skill_html_v<VERSION>.zip
   deploy  [--target DIR]           备份旧版并同步到 .agents/skills/anyd-gfk-html
-  bump    X.Y.Z                    同步改版本号（VERSION / versioning.js / get_app.py / SKILL.md）
+  bump    X.Y.Z                    同步改版本号（VERSION / versioning.js / get_app.py / SKILL.md / desktop）
+  desktop-sync                     构建单文件 HTML 到 desktop/app/anyd_app.html 并校验版本一致性
 """
 import argparse
 import hashlib
@@ -32,7 +33,7 @@ DEFAULT_TARGET = ROOT.parent / ".agents" / "skills" / "anyd-gfk-html"
 # 内联顺序即运行顺序，勿随意调整
 VENDOR = ["echarts.min.js", "xlsx.full.min.js"]
 CORE = ["binning.js", "engine.js", "classify.js", "geo-map.js", "chart.js", "sample.js",
-        "versioning.js", "browser-runtime.js", "lineup.js", "ppt.js"]
+        "versioning.js", "desktop-bridge.js", "browser-runtime.js", "lineup.js", "ppt.js"]
 APP = ["01-core.js", "02-config-chart.js", "03-table-filter.js", "04-board-rules.js",
        "05-data-export.js", "06-bridge-actions.js", "07-report-topic.js",
        "08-lineup.js", "10-overview.js", "09-workspace-boot.js"]
@@ -107,6 +108,15 @@ def check_versions():
         errs.append("skill/SKILL.md 中版本号出现次数不足 4 处")
     if stale:
         errs.append("SKILL.md frontmatter 含其他版本号: %s" % stale)
+    dp = ROOT / "desktop/package.json"
+    if dp.exists():
+        try:
+            dv = json.loads(rd(dp)).get("version")
+        except Exception as e:
+            errs.append("desktop/package.json 解析失败: %s" % e)
+        else:
+            if dv != v:
+                errs.append("desktop/package.json 版本(%s)与 VERSION(%s) 不一致" % (dv, v))
     return errs
 
 
@@ -150,11 +160,25 @@ def cmd_verify(a):
                 print("基线比对：%d/%d 文件字节完全一致" % (ok, len(ALL_FILES)))
     import shutil as _sh
     if _sh.which("node"):
-        import subprocess
-        for f in sorted((SRC / "core").glob("*.js")) + sorted((SRC / "app").glob("*.js")):
+        import subprocess, tempfile
+        js_files = (
+            sorted((SRC / "core").glob("*.js"))
+            + [f for f in sorted((SRC / "app").glob("*.js")) if not f.name.startswith("_")]
+            + (sorted((ROOT / "desktop/src").glob("*.js")) if (ROOT / "desktop/src").is_dir() else [])
+        )
+        for f in js_files:
             r = subprocess.run(["node", "--check", str(f)], capture_output=True, text=True)
             if r.returncode:
                 errs.append("node --check 失败 %s: %s" % (f.name, r.stderr.strip()[:200]))
+        with tempfile.NamedTemporaryFile("w", suffix=".js", encoding="utf-8", delete=False) as tf:
+            tf.write(app_bundle())
+            tmp_bundle = tf.name
+        try:
+            r = subprocess.run(["node", "--check", tmp_bundle], capture_output=True, text=True)
+            if r.returncode:
+                errs.append("node --check 失败 app.bundle.js: %s" % r.stderr.strip()[:200])
+        finally:
+            pathlib.Path(tmp_bundle).unlink(missing_ok=True)
     else:
         print("（未检测到 node，跳过 JS 语法检查）")
     if errs:
@@ -269,9 +293,25 @@ def cmd_bump(a):
     sub(SRC / "core/versioning.js", [("const APP='%s';" % ov, "const APP='%s';" % nv)])
     sub(SKILL / "scripts/get_app.py", [("NAME='AnyD工作台_v%s.html'" % ov, "NAME='AnyD工作台_v%s.html'" % nv)])
     sub(SKILL / "SKILL.md", [(ov, nv)])
+    dp = ROOT / "desktop/package.json"
+    if dp.exists():
+        sub(dp, [('"version": "%s"' % ov, '"version": "%s"' % nv)])
     errs = check_versions()
     print("bump %s -> %s %s" % (ov, nv, "OK" if not errs else errs))
     return 1 if errs else 0
+
+
+def cmd_desktop_sync(a=None):
+    out = ROOT / "desktop/app/anyd_app.html"
+    cmd_build(argparse.Namespace(out_html=str(out)), quiet=False)
+    errs = check_versions()
+    if errs:
+        print("desktop-sync FAILED:")
+        for e in errs:
+            print("  -", e)
+        return 1
+    print("desktop-sync OK -> %s (version %s)" % (out.relative_to(ROOT), version()))
+    return 0
 
 
 # ---------------------------------------------------------------- serve
@@ -349,6 +389,7 @@ def main():
     s = sp.add_parser("pack"); s.set_defaults(f=cmd_pack)
     s = sp.add_parser("deploy"); s.add_argument("--target"); s.set_defaults(f=cmd_deploy)
     s = sp.add_parser("bump"); s.add_argument("version"); s.set_defaults(f=cmd_bump)
+    s = sp.add_parser("desktop-sync"); s.set_defaults(f=cmd_desktop_sync)
     a = ap.parse_args()
     sys.exit(a.f(a) or 0)
 

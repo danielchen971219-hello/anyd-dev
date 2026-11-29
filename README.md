@@ -41,8 +41,18 @@ python3 tools/build.py watch [--deploy]           # 监听 src/ skill/ VERSION �
 python3 tools/build.py serve [--port 4151]        # 开发服：源码分文件加载，DevTools 断点对应真实文件
 python3 tools/build.py pack                       # dist/anyd-gfk-skill_html_v<VERSION>.zip（与官方包同结构）
 python3 tools/build.py deploy [--target DIR]      # 备份旧版 → 替换 ../.agents/skills/anyd-gfk-html
-python3 tools/build.py bump 4.16.0                # 同步 VERSION / versioning.js / get_app.py / SKILL.md
+python3 tools/build.py bump 4.16.0                # 同步 VERSION / versioning.js / get_app.py / SKILL.md / desktop
+python3 tools/build.py desktop-sync               # 生成 desktop/app/anyd_app.html 并校验版本一致
 ```
+
+## Windows 桌面版封装（`desktop/`）
+
+`desktop/` 目录是基于 Electron 的 Windows 桌面壳工程，通过自定义安全协议 `anyd://app/index.html` 加载单文件工作台，并经由 `src/core/desktop-bridge.js` + `desktop/src/fs-bridge.js` 提供原生文件系统桥接（启动自动恢复上次工作文件夹、免反复浏览器授权弹窗、原子写防杀毒锁冲突、原生 PDF 导出），与 `AnyD数据/`、`AnyD联动/`、`AnyD导出/` 及智小能 Skill 100% 互通。
+
+- **云端自动构建（推荐）**：将本仓库推送至 GitHub，在 Actions 中手动触发 `Build Windows Desktop App` 或推送 `vX.Y.Z` 标签，自动在 `windows-latest` 上跑完校验、单测、Electron 冒烟测试并产出：
+  - 安装版：`AnyD-Setup-<VERSION>-x64.exe`（免管理员权限，简体中文引导）
+  - 绿色便携版：`AnyD-Portable-<VERSION>-win-x64.zip`（解压即用；同目录建 `portable.flag` 可将配置存在 `./data/`）
+- **Windows 本地构建**：在装有 Node.js 20+ 与 Python 3 的 Windows 电脑上双击或运行 `desktop\scripts\build-win.bat`。
 
 `serve` 路由：`/` 分文件版（CSS 与 core 脚本独立加载，app 层合并为 `/__dev/app.bundle.js`，带 sourceURL）；
 `/__dev/singlefile.html` 与正式构建产物一致（测试「导出带数据的工作台」依赖单文件形态，因其读取 `window.__GFK_SHELL`）。
