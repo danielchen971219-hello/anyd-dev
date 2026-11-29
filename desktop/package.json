@@ -2,6 +2,7 @@
   "name": "anyd-desktop",
   "version": "4.17.0",
   "productName": "AnyD",
+  "author": "AnyD for GfK",
   "description": "AnyD for GfK 多维分析工作台 Windows 桌面版",
   "main": "src/main.js",
   "private": true,
@@ -12,7 +13,7 @@
     "start": "electron .",
     "test": "node --test test/fs-bridge.test.mjs",
     "smoke": "node test/smoke.mjs",
-    "dist:win": "npm run prepare && electron-builder --win --x64 --config electron-builder.yml"
+    "dist:win": "npm run prepare && electron-builder --win --x64 --config electron-builder.yml --publish never"
   },
   "devDependencies": {
     "@resvg/resvg-js": "^2.6.2",

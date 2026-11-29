@@ -14,6 +14,7 @@ extraResources:
     to: 使用说明.txt
 win:
   icon: build/icon.ico
+  artifactName: AnyD-Portable-${version}-win-${arch}.${ext}
   target:
     - target: nsis
       arch:
@@ -34,5 +35,3 @@ nsis:
     - zh_CN
   language: "2052"
   deleteAppDataOnUninstall: false
-zip:
-  artifactName: AnyD-Portable-${version}-win-x64.${ext}
