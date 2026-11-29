@@ -31,11 +31,11 @@ DEFAULT_TARGET = ROOT.parent / ".agents" / "skills" / "anyd-gfk-html"
 
 # 内联顺序即运行顺序，勿随意调整
 VENDOR = ["echarts.min.js", "xlsx.full.min.js"]
-CORE = ["binning.js", "engine.js", "classify.js", "chart.js", "sample.js",
+CORE = ["binning.js", "engine.js", "classify.js", "geo-map.js", "chart.js", "sample.js",
         "versioning.js", "browser-runtime.js", "lineup.js", "ppt.js"]
 APP = ["01-core.js", "02-config-chart.js", "03-table-filter.js", "04-board-rules.js",
        "05-data-export.js", "06-bridge-actions.js", "07-report-topic.js",
-       "08-lineup.js", "09-workspace-boot.js"]
+       "08-lineup.js", "10-overview.js", "09-workspace-boot.js"]
 SKILL_FILES = ["SKILL.md", "references/HTML联动协议.md", "references/新手引导.md",
                "references/设置码协议.md", "scripts/get_app.py", "scripts/html_bridge.py",
                "scripts/html_bridge.mjs"]
@@ -116,7 +116,7 @@ def cmd_verify(a):
     errs = check_versions()
     # 结构检查
     html = rd(DIST / HTML_REL)
-    for tok in ["window.__GFK_SHELL", "AnyDBinning", "AnyDLineup", "AnyDPPT", "/* src/app.bundle.js */",
+    for tok in ["window.__GFK_SHELL", "AnyDBinning", "AnyDGeo", "AnyDLineup", "AnyDPPT", "/* src/app.bundle.js */",
                 "init().catch(", "const APP='%s'" % v]:
         if tok not in html:
             errs.append("anyd_app.html 缺少关键标记: " + tok)

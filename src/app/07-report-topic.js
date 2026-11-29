@@ -256,7 +256,7 @@ async function exportOutInner(kind,name,blob,folder,opt){
 const XLSX_TYPE='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
 /* ---------- 逐个视图出图：报告、批量导出共用。临时切到浅色、分析页，结束后恢复原来的视图 ---------- */
-const curTab=()=>!$('#board').hidden?'board':!$('#reportView').hidden?'report':!$('#lineupView').hidden?'lineup':'explore';
+const curTab=()=>!$('#overviewView').hidden?'overview':!$('#board').hidden?'board':!$('#reportView').hidden?'report':!$('#lineupView').hidden?'lineup':'explore';
 async function withViews(fn,opt){
   opt=opt||{};
   const root=document.documentElement, keep={st:clone(STATE),mkt:CUR_MKT,item:ACTIVE_ITEM,tab:curTab(),theme:root.dataset.theme,lock:PANE_LOCK,last:ls.get('last',null)};
@@ -861,7 +861,7 @@ function renderReportTab(){
       <p class="note rv-scope">口径：${esc(s.scope)}</p></section>`);
   });
   body.innerHTML=`<div class="rv-head" id="rv-top"><div><h2>${esc(r.name)}</h2><p class="note">${esc(RTYPE[r.type]||'')} · 期间 ${esc(lv.period||'')} · 市场 ${esc(lv.market||'')} · 分类口径 ${esc(r.provenance?.ruleset||(RULESET?RULESET.name:''))} · ${lv.historical?'生成时的历史快照':'与生成时数据一致 · 图表可交互'}</p></div>
-    <div class="card-actions"><button class="btn sm" id="rvInsertLineup" title="把已保存的「对阵」二维阵容图或参数 PK 表插入本报告，一起导出 PPT / HTML / Word">＋ 插入对阵页 ▾</button><button class="btn sm" id="rvRefresh" title="保留原报告，使用最新数据生成一份没有旧解读的新版">按最新数据生成新版</button><button class="btn sm" id="rvExport" title="导出 PPT / HTML / Word，或用浏览器存为 PDF">导出 ▾</button><button class="btn sm" id="rvMore">⋯</button><button class="btn sm workspace-nav-toggle" id="btnReportImmersive">⛶ 沉浸浏览</button></div></div>
+    <div class="card-actions"><button class="btn sm" id="rvInsertLineup" title="把已保存的「对阵」二维阵容图或参数 PK 表插入本报告，一起导出 PPT / HTML / Word">＋ 插入对阵页 ▾</button><button class="btn sm" id="rvRefresh" title="保留原报告，使用最新数据生成一份没有旧解读的新版">按最新数据生成新版</button><button class="btn sm" id="rvExport" title="导出 PPT / HTML / Word，或用浏览器存为 PDF">导出 ▾</button><button class="btn sm" id="rvMore">⋯</button><button class="btn sm workspace-nav-toggle" id="btnReportImmersive">${uiIc('expand',14)}沉浸浏览</button></div></div>
     ${lv.fallback?`<div class="notice">原来用到的${r.type==='folder'?`主题「${esc(r.folder||'')}」`:'常用分析'}已删除或改了名（${esc(lv.fallback)}），报告按生成时保存的设置显示。<button class="btn sm" id="rvFix">改为专题报告，不再跟随原主题</button></div>`:''}
     ${lv.sections.some(s=>trendShort(s.table))?`<div class="notice">这份报告由 3.6.0 或更早的版本生成，表格里「近 12 个月」一列只存了最近 8 个月（旧版缺陷，其他数字不受影响）。点“按最新数据生成新版”可得到完整的月份。</div>`:''}
     ${stale?`<div class="notice">这份报告生成于 ${esc(String(r.updatedAt||'').slice(0,10))}，之后数据或分类口径有变化：这里保留生成时的图、表、数字和解读，不会自动替换。历史图为静态快照；点“按最新数据生成新版”可重新分析。</div>`:''}

@@ -1584,7 +1584,138 @@ function buildLineupPptxBlob(matrix, opt){
   return {blob: new Blob([res.bytes], {type: PPTX_MIME}), slides: res.slides, images: res.images};
 }
 
-const api = {PPTX_MIME, planLineupSlides, buildReportPptxBytes, buildReportPptxBlob, buildLineupPptxBytes, buildLineupPptxBlob};
+/* ============================== 大盘分析故事板 → 原生 16:9 PPTX ============================== */
+function buildOverviewPptxBytes(ov, opt){
+  ov = ov || {};
+  const appVer = ov.appVer || (opt && opt.version) || (root.AnyDVersion && root.AnyDVersion.app) || '4.17.0';
+  const mediaList = [];
+  const rawSlides = [];
+  const titleBase = ov.title || '国家 / 区域大盘分析';
+  const subBase = ov.subtitle || [ov.market, ov.period].filter(Boolean).join('  ·  ');
+  const footerLeft = `AnyD 离线大盘分析 · ${ov.market || '全部区域'}${ov.period ? ' · ' + ov.period : ''}`;
+
+  // Slide 1：左国家地图 + 右核心解读、备注、6 KPI 与结构亮点
+  rawSlides.push((pageNo, totalPages) => {
+    const sb = makeSlideBuilder(mediaList);
+    addChrome(sb, {title: titleBase, subtitle: subBase, footerLeft, footerRight: `AnyD v${appVer} · ${pageNo} / ${totalPages}`});
+
+    // 左：地图画布框
+    sb.addRect('OvMapFrame', {
+      x: inEmu(0.35), y: inEmu(1.26), w: inEmu(6.18), h: inEmu(5.68),
+      fill: PALETTE.white, stroke: PALETTE.border, strokeW: 0.75, round: true, adj: 3000,
+    });
+    if(ov.mapPng){
+      sb.addImage('OvMapImg', ov.mapPng, {
+        x: inEmu(0.45), y: inEmu(1.36), w: inEmu(5.98), h: inEmu(5.48),
+      });
+    }else{
+      sb.addRect('OvMapEmpty', {
+        x: inEmu(0.55), y: inEmu(3.60), w: inEmu(5.78), h: inEmu(0.80),
+        valign: 'ctr', paragraphs: [{text: '（地图图像未生成）', size: 12, color: PALETTE.muted, align: 'ctr'}],
+      });
+    }
+
+    // 右上：核心解读摘要 + 汇报备注
+    const rx = 6.72, rw = 6.26;
+    const narrParas = [{text: '核心解读摘要', size: 11, bold: true, color: PALETTE.titleBlue, spaceAfter: 4}];
+    (ov.bullets || []).slice(0, 3).forEach(b => {
+      narrParas.push({text: truncateVisual(b, 92), size: 9.6, color: PALETTE.ink, bullet: '•', lineHeight: 1.18, spaceAfter: 3});
+    });
+    if(ov.note && String(ov.note).trim()){
+      narrParas.push({text: '汇报备注：' + truncateVisual(String(ov.note).trim().replace(/\s+/g, ' '), 84), size: 9.0, bold: true, color: '0F766E', spaceBefore: 3, lineHeight: 1.15});
+    }
+    sb.addRect('OvStoryBox', {
+      x: inEmu(rx), y: inEmu(1.26), w: inEmu(rw), h: inEmu(2.42),
+      fill: PALETTE.softBlue, stroke: PALETTE.border, strokeW: 0.6, round: true, adj: 3500,
+      padX: 0.14, padY: 0.10, valign: 't',
+      paragraphs: narrParas,
+    });
+
+    // 右中：6 个核心 KPI 卡片 (2×3)
+    const kpis = (ov.kpis || []).slice(0, 6);
+    const gapX = 0.12, gapY = 0.12;
+    const kw = (rw - gapX * 2) / 3, kh = 1.16;
+    kpis.forEach((k, i) => {
+      const colI = i % 3, rowI = Math.floor(i / 3);
+      const kx = rx + colI * (kw + gapX), ky = 3.80 + rowI * (kh + gapY);
+      const subClr = k.dir === 'up' ? PALETTE.up : k.dir === 'down' ? PALETTE.down : PALETTE.muted;
+      const paras = [
+        {text: truncateVisual(k.label || '', 22), size: 8.8, color: PALETTE.muted, spaceAfter: 2},
+        {text: truncateVisual(k.val || '—', 20), size: 15.5, bold: true, color: PALETTE.ink, spaceAfter: 2},
+        {text: truncateVisual(k.sub || '—', 26), size: 8.8, bold: true, color: subClr},
+      ];
+      if(k.extra) paras.push({text: truncateVisual(k.extra, 28), size: 8.0, color: PALETTE.muted, spaceBefore: 1});
+      sb.addRect(`OvKpi_${i}`, {
+        x: inEmu(kx), y: inEmu(ky), w: inEmu(kw), h: inEmu(kh),
+        fill: k.focus ? PALETTE.softBlue : PALETTE.white,
+        stroke: k.focus ? PALETTE.titleBlue : PALETTE.border,
+        strokeW: k.focus ? 1.0 : 0.6, round: true, adj: 4500,
+        padX: 0.10, padY: 0.08, valign: 'ctr',
+        paragraphs: paras,
+      });
+    });
+
+    // 右下：品类与价位结构亮点条
+    const chips = (ov.chips || []).map(c => `${c.k}：${c.v}`).join('   |   ');
+    if(chips){
+      sb.addRect('OvChips', {
+        x: inEmu(rx), y: inEmu(6.26), w: inEmu(rw), h: inEmu(0.68),
+        fill: PALETTE.white, stroke: PALETTE.border, strokeW: 0.6, round: true, adj: 4000,
+        padX: 0.12, padY: 0.06, valign: 'ctr',
+        paragraphs: [
+          {text: '品类与价位结构亮点', size: 8.5, bold: true, color: PALETTE.muted, spaceAfter: 2},
+          {text: truncateVisual(chips, 96), size: 9.2, bold: true, color: PALETTE.ink},
+        ],
+      });
+    }
+    return sb.render();
+  });
+
+  // Slide 2+：诊断图 + 已插入分析图（每页 2×2，若本页 ≤2 张则单排大图）
+  const charts = (ov.charts || []).filter(c => c && c.dataUrl);
+  const chunks = [];
+  for(let i = 0; i < charts.length; i += 4) chunks.push(charts.slice(i, i + 4));
+  chunks.forEach((chunk, ci) => {
+    rawSlides.push((pageNo, totalPages) => {
+      const sb = makeSlideBuilder(mediaList);
+      const pgTitle = `${titleBase} · 诊断与专项分析${chunks.length > 1 ? ` (${ci + 1}/${chunks.length})` : ''}`;
+      addChrome(sb, {title: pgTitle, subtitle: subBase, footerLeft, footerRight: `AnyD v${appVer} · ${pageNo} / ${totalPages}`});
+      const twoRows = chunk.length > 2;
+      const cols = chunk.length === 1 ? 1 : 2;
+      const gapX = 0.22, gapY = 0.18;
+      const cw = cols === 1 ? 12.63 : (12.63 - gapX) / 2;
+      const ch = twoRows ? (5.68 - gapY) / 2 : 5.68;
+      chunk.forEach((item, idx) => {
+        const colI = idx % cols, rowI = Math.floor(idx / cols);
+        const cx = 0.35 + colI * (cw + gapX), cy = 1.26 + rowI * (ch + gapY);
+        sb.addRect(`OvCard_${idx}`, {
+          x: inEmu(cx), y: inEmu(cy), w: inEmu(cw), h: inEmu(ch),
+          fill: PALETTE.white, stroke: PALETTE.border, strokeW: 0.65, round: true, adj: 3000,
+        });
+        sb.addRect(`OvCardTitle_${idx}`, {
+          x: inEmu(cx + 0.10), y: inEmu(cy + 0.06), w: inEmu(cw - 0.20), h: inEmu(0.32),
+          padX: 0.04, padY: 0.02, valign: 'ctr',
+          paragraphs: [{text: truncateVisual(item.title || '分析图表', cols === 1 ? 80 : 44), size: 10.5, bold: true, color: PALETTE.titleBlue}],
+        });
+        sb.addImage(`OvChartImg_${idx}`, item.dataUrl, {
+          x: inEmu(cx + 0.10), y: inEmu(cy + 0.40), w: inEmu(cw - 0.20), h: inEmu(ch - 0.48),
+        });
+      });
+      return sb.render();
+    });
+  });
+
+  const totalPages = rawSlides.length;
+  const slides = rawSlides.map((fn, i) => fn(i + 1, totalPages));
+  return packagePptxSlides(slides, mediaList, titleBase, appVer);
+}
+
+function buildOverviewPptxBlob(ov, opt){
+  const res = buildOverviewPptxBytes(ov, opt);
+  return {blob: new Blob([res.bytes], {type: PPTX_MIME}), slides: res.slides, images: res.images};
+}
+
+const api = {PPTX_MIME, planLineupSlides, buildReportPptxBytes, buildReportPptxBlob, buildLineupPptxBytes, buildLineupPptxBlob, buildOverviewPptxBytes, buildOverviewPptxBlob};
 if(typeof module !== 'undefined' && module.exports) module.exports = api;
 else root.AnyDPPT = api;
 })(globalThis);

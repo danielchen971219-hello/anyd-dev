@@ -148,6 +148,68 @@ function extFacts(res,out){   // 新图的数据要点
       if(wide) out.unshift(`中位均价最高：${hiM.l} €${Math.round(hiM.m)}；最低：${loM.l} €${Math.round(loM.m)}；价格带最宽：${wide.l}`); }
     if(c.chart==='lifecycle'&&E.lifecycle&&E.lifecycle.ok){ const L=E.lifecycle, nw=L.items.filter(d=>d.first>=L.lo), gone=L.items.filter(d=>d.last<L.span-2); out.unshift(`销量前 ${L.items.length} 的型号里，当前期间内上市的有 ${nw.length} 个${nw.length?'（'+nw.slice(0,4).map(d=>d.model).join('、')+'）':''}${gone.length?`；已停售或近两个月没销量的 ${gone.length} 个`:''}`); }
     if(c.chart==='scatter'&&E.scatter&&E.scatter.ok){ const P=E.scatter.pts, mu=P.slice().sort((p,q)=>q.u-p.u).slice(0,10), avg=mu.reduce((a2,d)=>a2+d.asp,0)/(mu.length||1); out.unshift(`共 ${P.length} 个有销量的型号；销量前 10 的型号平均均价 €${Math.round(avg)}`); }
+    if(c.chart==='sankey'&&c.x&&c.s&&M.additive){ const xs=res.sel.x.labels, ss=res.sel.s.labels, tot=res.cur.rawt||1, pairs=[];
+      xs.forEach((xl,a)=>ss.forEach((sl,b)=>{ const v=res.cur.raw[a][b]; if(v>0&&xl!==OTHER&&sl!==OTHER) pairs.push({xl,sl,v}); }));
+      pairs.sort((p,q)=>q.v-p.v); if(pairs.length) out.unshift(`最大流向：${pairs.slice(0,3).map(d=>`${d.xl} → ${d.sl} ${fmt(d.v,M.fmt,true)}（占 ${fmt(d.v/tot,'pct')}）`).join('；')}`); }
+    if(c.chart==='radar'&&E.radar&&E.radar.ok){ const R=E.radar, tops=R.dims.map((dm,di)=>{ const best=R.items.filter(it=>it.raw[di]!=null).sort((p,q)=>q.raw[di]-p.raw[di])[0];
+        return best?`${dm.label}最高：${best.l}（${fmt(best.raw[di],dm.fmt,true)}）`:null; }).filter(Boolean);
+      if(tops.length) out.unshift(tops.slice(0,4).join('；')); }
+    if(c.chart==='pyramid'&&E.pyramid&&E.pyramid.ok){ const Py=E.pyramid, totL=Py.items.reduce((s,d)=>s+d.left,0), totR=Py.items.reduce((s,d)=>s+d.right,0);
+      const big=Py.items.slice().sort((p,q)=>Math.abs(q.right-q.left)-Math.abs(p.right-p.left))[0];
+      if(big) out.unshift(`${Py.leftLabel} vs ${Py.rightLabel} 差异最大项：${big.l}（${fmt(big.left,Py.kind,true)} vs ${fmt(big.right,Py.kind,true)}）；展示项合计 ${fmt(totL,Py.kind,true)} vs ${fmt(totR,Py.kind,true)}`); }
+    if(c.chart==='bullet'&&E.bullet&&E.bullet.ok){ const Bu=E.bullet, above=Bu.items.filter(d=>d.val>=d.target).length, best=Bu.items.slice().sort((p,q)=>(q.val-q.target)-(p.val-p.target))[0];
+      if(best) out.unshift(`共 ${Bu.items.length} 项中，${above} 项高于${Bu.targetLabel}；超额最多：${best.l}（${fmt(best.val,Bu.kind,true)} vs ${fmt(best.target,Bu.kind,true)}）`); }
+    if(c.chart==='waffle'&&E.waffle&&E.waffle.ok){ const Wf=E.waffle;
+      out.unshift(`百格占比：${Wf.items.slice(0,4).map(d=>`${d.l} ${d.n}格（${fmt(d.pct,'pct')}）`).join('；')}`); }
+    if(c.chart==='ecdf'&&E.ecdf&&E.ecdf.ok){ const Ec=E.ecdf;
+      if(!Ec.grouped) out.unshift(`成交均价分位（按销量累计）：P25 €${Math.round(Ec.p25)}、中位 P50 €${Math.round(Ec.p50)}、P80 €${Math.round(Ec.p80)}（共 ${Ec.n} 款型号）`);
+      else out.unshift(`各组销量中位均价（P50）：${Ec.series.map(s=>`${s.name} €${Math.round(s.p50)}`).join('；')}`); }
+    if((c.chart==='ridgeline'||c.chart==='violin')&&E[c.chart]&&E[c.chart].ok){ const gs=E[c.chart].groups;
+      const hiM=gs.slice().sort((p,q)=>q.med-p.med)[0], loM=gs.slice().sort((p,q)=>p.med-q.med)[0], wide=gs.slice().sort((p,q)=>(q.q3-q.q1)-(p.q3-p.q1))[0];
+      if(hiM&&loM) out.unshift(`中位均价最高：${hiM.l} €${Math.round(hiM.med)}；最低：${loM.l} €${Math.round(loM.med)}${wide?`；四分位跨度最宽：${wide.l}（€${Math.round(wide.q1)}–€${Math.round(wide.q3)}）`:''}`); }
+    if(c.chart==='polar'&&E.polar&&E.polar.ok){ const Po=E.polar, avg=Array.from({length:12},(_,m)=>{ const vs=Po.series.map(s=>s.vals[m]).filter(Number.isFinite); return vs.length?vs.reduce((a2,b2)=>a2+b2,0)/vs.length:NaN; });
+      const ok=avg.map((v,m)=>[m,v]).filter(d=>Number.isFinite(d[1])).sort((p,q)=>q[1]-p[1]);
+      if(ok.length>2) out.unshift(`周期峰值月：${ok.slice(0,3).map(d=>d[0]+1+'月').join('、')}；低谷月：${ok.slice(-2).map(d=>d[0]+1+'月').join('、')}（${Po.years.join('/')}年平均）`); }
+    if(c.chart==='parallel'&&E.parallel&&E.parallel.ok){ const Pa=E.parallel;
+      const rng=Pa.axes.slice(0,4).map((ax,i)=>{ const vs=Pa.items.map(it=>it.vals[i]).filter(v=>v!=null); return vs.length?`${ax.label} ${fmt(Math.min(...vs),ax.fmt,true)}–${fmt(Math.max(...vs),ax.fmt,true)}`:null; }).filter(Boolean);
+      out.unshift(`共纳入销量前 ${Pa.items.length} 款型号（${Pa.axes.length} 个规格轴）：${rng.join('；')}`); }
+    if(c.chart==='stream'&&c.s&&F(c.x)&&F(c.x).kind==='time'){ const ss=res.sel.s.labels.filter(l=>l!==OTHER), xs=res.sel.x.labels;
+      if(xs.length>=2&&ss.length){ const b0=0, bLast=xs.length-1, ch=ss.map(sl=>{ const b=res.sel.s.labels.indexOf(sl); return {sl,s0:res.cur.raw[b0][b]||0,s1:res.cur.raw[bLast][b]||0}; }).sort((p,q)=>(q.s1-q.s0)-(p.s1-p.s0));
+        if(ch.length) out.unshift(`${xs[b0]} → ${xs[bLast]} 增幅最大：${ch[0].sl}（${fmt(ch[0].s0,M.fmt,true)} → ${fmt(ch[0].s1,M.fmt,true)}）`); } }
+    if((c.chart==='map'||c.chart==='bubblemap')&&c.x==='COUNTRY'&&!c.s&&typeof AnyDGeo!=='undefined'){
+      const mapped=res.sel.x.labels.map((l,a)=>({l,v:res.cur.vx[a],co:l!==OTHER?AnyDGeo.resolveCountry(l):null})).filter(d=>d.co&&Number.isFinite(d.v)).sort((p,q)=>q.v-p.v);
+      if(mapped.length){ const k=res.show==='value'?M.fmt:'pct';
+        out.unshift(`${c.chart==='bubblemap'?'气泡地图':'国家地图'}覆盖 ${mapped.length} 个国家：最高 ${mapped[0].l}（${fmt(mapped[0].v,k,true)}）`+(mapped.length>1?`，最低 ${mapped[mapped.length-1].l}（${fmt(mapped[mapped.length-1].v,k,true)}）`:'')); }
+    }
+    if(c.chart==='windrose'&&c.x&&M.additive){
+      const xs=res.sel.x.labels, byDir=new Map();
+      xs.forEach((l,a)=>{ if(l===OTHER) return; const key=c.x==='T_M'?(parseInt(String(l).slice(5,7),10)+'月'):l; byDir.set(key,(byDir.get(key)||0)+(res.cur.rawx[a]||0)); });
+      const arr=[...byDir.entries()].filter(d=>d[1]>0).sort((p,q)=>q[1]-p[1]);
+      if(arr.length) out.unshift(`风玫瑰图峰值方位：${arr[0][0]}（${fmt(arr[0][1],M.fmt,true)}）`+(arr.length>1?`，最低：${arr[arr.length-1][0]}（${fmt(arr[arr.length-1][1],M.fmt,true)}）`:''));
+    }
+    if(c.chart==='control'&&E.control&&E.control.ok){ const Ct=E.control;
+      const abn=Ct.pts.filter(d=>d.state!=='ok');
+      out.unshift(`期间均值 ${fmt(Ct.mu,Ct.kind,true)}，±2σ 警戒区间 ${fmt(Ct.lcl,Ct.kind,true)}–${fmt(Ct.ucl,Ct.kind,true)}；`+(abn.length?`共 ${abn.length} 期超出警戒带：${abn.slice(0,4).map(d=>`${d.l}（${fmt(d.v,Ct.kind,true)}，${d.z>=0?'+':''}${d.z.toFixed(1)}σ）`).join('、')}`:'全部期间均处于正常波动范围内')); }
+    if(c.chart==='upset'&&E.upset&&E.upset.ok){ const Up=E.upset, top=Up.combos[0], topSet=Up.sets[0];
+      out.unshift(`最大配置组合：${top.label}（${fmt(top.v,Up.fmt,true)}，占 ${fmt(top.share,'pct')}）；单配置渗透率最高：${topSet.label}（${fmt(topSet.share,'pct')}）`); }
+    if(c.chart==='parcats'&&E.parcats&&E.parcats.ok){ const Pc=E.parcats, topL=Pc.links.slice().sort((a,b)=>b.value-a.value)[0];
+      if(topL){ const s0=String(topL.source).split('::')[1], t0=String(topL.target).split('::')[1];
+        out.unshift(`多级流向（${Pc.stages.map(s=>s.label).join(' → ')}）中最大单段流量：${s0} → ${t0}（${fmt(topL.value,Pc.fmt,true)}，占 ${fmt(topL.value/(Pc.tot||1),'pct')}）`); } }
+    if(c.chart==='icicle'&&c.x&&M.additive){ const xs=res.sel.x.labels, tot=res.cur.rawt||1;
+      const top=xs.map((l,a)=>({l,v:res.cur.rawx[a]})).filter(d=>d.l!==OTHER&&d.v>0).sort((p,q)=>q.v-p.v)[0];
+      if(top) out.unshift(`冰柱层级首位分支：${top.l}（${fmt(top.v,M.fmt,true)}，占总计 ${fmt(top.v/tot,'pct')}）`); }
+    if(c.chart==='density'&&E.density&&E.density.ok){ const Dn=E.density;
+      if(!Dn.grouped) out.unshift(`型号均价分布中位数 €${Math.round(Dn.groups[0].med)}，销量加权均价 €${Math.round(Dn.groups[0].wavg)}（共 ${Dn.groups[0].n} 款）`);
+      else out.unshift(`各组密度分布中位均价：${Dn.groups.map(g=>`${g.l} €${Math.round(g.med)}`).join('；')}`); }
+    if(c.chart==='errorbar'&&E.errorbar&&E.errorbar.ok){ const gs=E.errorbar.groups;
+      const hi=gs.slice().sort((a,b)=>b.mean-a.mean)[0], wide=gs.slice().sort((a,b)=>b.sd-a.sd)[0];
+      if(hi&&wide) out.unshift(`加权均价最高：${hi.l} €${Math.round(hi.mean)}（±€${Math.round(hi.sd)}）；价格离散度最大：${wide.l}（标准差 €${Math.round(wide.sd)}）`); }
+    if(c.chart==='hexbin'&&E.hexbin&&E.hexbin.ok){ const Hb=E.hexbin, hot=Hb.bins.slice().sort((a,b)=>b.count-a.count)[0];
+      if(hot) out.unshift(`共分箱 ${Hb.totalModels} 款型号；型号最密集价位热区：€${Math.round(hot.aspMin)}–€${Math.round(hot.aspMax)}（聚集 ${hot.count} 款，合计 ${fmt(hot.units,'int',true)} 台）`); }
+    if(c.chart==='splom'&&E.splom&&E.splom.ok){ const Sp=E.splom, pairs=[];
+      for(let i=0;i<Sp.axes.length;i++) for(let j=i+1;j<Sp.axes.length;j++) pairs.push({a:Sp.axes[i].short,b:Sp.axes[j].short,r:Sp.corrs[i][j]});
+      pairs.sort((p,q)=>Math.abs(q.r)-Math.abs(p.r));
+      if(pairs.length) out.unshift(`规格相关性最强（前 ${Sp.pts.length} 款型号）：${pairs.slice(0,2).map(p=>`${p.a} × ${p.b}（r=${p.r>=0?'+':''}${p.r.toFixed(2)}）`).join('；')}`); }
   }
 }
 /* 3.10.0：首位度展示用的信息——谁 > 谁、两家份额、去年同期、关注对象高亮、样本小 */

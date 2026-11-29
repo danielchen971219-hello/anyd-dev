@@ -153,12 +153,16 @@ function chartIdx(p,spec,res){
   if(spec.type==='mekko') return p.seriesName==='_x'?null:[p.value[0],p.value[1]];
   if(spec.type==='bubble') return p.data?[p.data._a,-1]:null;
   if(spec.type==='bmatrix') return [p.value[0],p.value[1]];
+  if(spec.type==='sankey') return p.dataType==='edge'&&p.data&&p.data._a>=0?[p.data._a,p.data._b]:null;
+  if(spec.type==='lollipop') return Array.isArray(p.data)&&p.data[2]>=0?[p.data[2],-1]:null;
+  if(spec.type==='map'||spec.type==='bubblemap') return p.data&&p.data._a>=0?[p.data._a,-1]:null;
+  if(spec.type==='dotplot'||spec.type==='icicle') return p.data&&p.data._a>=0?[p.data._a,p.data._b>=0?p.data._b:-1]:null;
   if(NOCLICK.has(spec.type)) return null;
   return [p.dataIndex,(c.s&&!(c.cmpMode==='side'&&res.cmp))?p.seriesIndex:-1];
 }
-const CHART_NEED={waterfall:'瀑布图需要分组（没有组内区分）、可加总的指标（销量 / 销售额），数据至少 13 个月',slope:'斜率图需要分组（没有组内区分），数据至少 13 个月',dumbbell:'哑铃图需要分组（没有组内区分），数据至少 13 个月',bump:'排名变化图需要「分组 = 月」+ 组内区分（如品牌）',multiples:'小多图需要组内区分（按它拆成小图）',sunburst:'旭日图需要可加总的指标，不能和对比一起用',pareto:'帕累托图需要分组、可加总的指标',boxplot:'箱线图需要数据里有型号和销售额，分组为品牌 / 集团 / 分类 / F/B / 能效 / 上市年份',ladder:'价格梯需要数据里有型号和销售额，分组为品牌 / 集团 / 分类 / F/B / 能效 / 上市年份',scatter:'散点图需要数据里有型号和销售额',histogram:'直方图需要数据里有型号和销售额',lifecycle:'生命周期图需要数据里有型号',season:'季节热力图没有算出数据'};
-const NOCLICK=new Set(['sunburst','waterfall','slope','dumbbell','bump','season','multiples','pareto','histogram','boxplot','scatter','ladder','lifecycle']);
-function onChartClick(p,spec,res){ if(p&&p.data&&p.data._model){ MB.q=String(p.data._model); MB.sel=MB.q; MB.limit=100; setBT('models'); $('#modelPane').scrollIntoView({block:'start',behavior:'smooth'}); return; } if(NOCLICK.has(spec.type)) return; const ix=chartIdx(p,spec,res); if(!ix){ toast('「其他」是合并项，换成柱图可以逐项点开'); return; } openDetail(ix[0],ix[1]); }
+const CHART_NEED={waterfall:'瀑布图需要分组（没有组内区分）、可加总的指标（销量 / 销售额），数据至少 13 个月',slope:'斜率图需要分组（没有组内区分），数据至少 13 个月',dumbbell:'哑铃图需要分组（没有组内区分），数据至少 13 个月',bump:'排名变化图需要「分组 = 月」+ 组内区分（如品牌）',multiples:'小多图需要组内区分（按它拆成小图）',sunburst:'旭日图需要可加总的指标，不能和对比一起用',pareto:'帕累托图需要分组、可加总的指标',boxplot:'箱线图需要数据里有型号和销售额，分组为品牌 / 集团 / 分类 / 分类大类 / F/B / 能效 / 上市年份',ladder:'价格梯需要数据里有型号和销售额，分组为品牌 / 集团 / 分类 / 分类大类 / F/B / 能效 / 上市年份',scatter:'散点图需要数据里有型号和销售额',histogram:'直方图需要数据里有型号和销售额',lifecycle:'生命周期图需要数据里有型号',season:'季节热力图没有算出数据',sankey:'桑基图需要分组 + 组内区分，指标可加总，不能和对比一起用',radar:'雷达图需要分组（没有组内区分），且数据含销售额或型号列',lollipop:'棒棒糖图需要分组（没有组内区分）',pyramid:'镜像对比图需要分组 + 至少 2 组区分，或数据满 13 个月（同比镜像）',bullet:'子弹图需要分组（没有组内区分）',waffle:'华夫饼图需要分组（没有组内区分）、可加总的指标，不能和对比一起用',stream:'河流图需要「分组 = 月」+ 组内区分，指标可加总，不能和对比一起用',polar:'极坐标季节图至少需要 6 个月数据',windrose:'风玫瑰图需要分组、可加总的指标，且不能和对比一起用',ecdf:'累积分布图需要数据里有型号和销售额',ridgeline:'山脊图需要数据里有型号和销售额，分组为品牌 / 集团 / 分类 / 分类大类 / F/B / 能效 / 上市年份',violin:'小提琴图需要数据里有型号和销售额，分组为品牌 / 集团 / 分类 / 分类大类 / F/B / 能效 / 上市年份',parallel:'平行坐标图需要数据里有型号且至少有 3 个有效数值规格列',map:'国家地图需要「分组 = 国家」且不要组内区分，且国家名称需匹配内置地图',bubblemap:'气泡地图需要「分组 = 国家」且不要组内区分，且国家名称需匹配内置地图',dotplot:'点图需要至少选一个分组',errorbar:'误差棒需要数据里有型号和销售额，分组为品牌 / 集团 / 分类 / 分类大类 / F/B / 能效 / 上市年份',icicle:'冰柱图需要分组、可加总的指标，不能和对比一起用',parcats:'平行类别图需要分组、可加总的指标，不能和对比一起用',upset:'配置交集图至少需要 2 个配置功能列（无霜 / 变频 / 显示屏 / 0°C / 智能等）',control:'控制图需要分组 = 月 / 季等时间字段，不要组内区分，且至少有 4 期数据',density:'密度图需要数据里有型号和销售额',hexbin:'六边形分箱图需要数据里有型号和销售额（至少 10 款有价型号）',splom:'散点图矩阵需要数据里有型号且至少有 3 个有效数值规格列'};
+const NOCLICK=new Set(['sunburst','waterfall','slope','dumbbell','bump','season','multiples','pareto','histogram','boxplot','scatter','ladder','lifecycle','radar','pyramid','bullet','waffle','stream','polar','windrose','ecdf','ridgeline','violin','parallel','upset','parcats','density','splom','hexbin','errorbar']);
+function onChartClick(p,spec,res){ if(p&&p.data&&p.data._model){ MB.q=String(p.data._model); MB.sel=MB.q; MB.limit=100; setBT('models'); $('#modelPane').scrollIntoView({block:'start',behavior:'smooth'}); return; } if(NOCLICK.has(spec.type)) return; if((spec.type==='map'||spec.type==='bubblemap'||spec.type==='icicle'||spec.type==='dotplot')&&(!p||!p.data||!(p.data._a>=0))) return; const ix=chartIdx(p,spec,res); if(!ix){ toast('「其他」是合并项，换成柱图可以逐项点开'); return; } openDetail(ix[0],ix[1]); }
 function disposeCharts(root){ if(window.echarts) $$('[_echarts_instance_]',root).forEach(el=>{ const i=echarts.getInstanceByDom(el); if(i) i.dispose(); }); }
 function openDetail(a,b){
   const res=lastRes; if(!res) return; if(chart) chart.dispatchAction({type:'hideTip'});
@@ -606,7 +610,7 @@ function renderPane(){
   pane.append(den,num);
   pane.scrollTop=st;
 }
-function setMarket(v){ CUR_MKT=v||'ALL'; ls.set('market',CUR_MKT); RANKS.clear(); schedule(); if(!$('#board').hidden) renderBoard(); if(!$('#lineupView').hidden) renderLineupTab(); }
+function setMarket(v){ CUR_MKT=v||'ALL'; ls.set('market',CUR_MKT); RANKS.clear(); schedule(); if(!$('#board').hidden) renderBoard(); if(!$('#lineupView').hidden) renderLineupTab(); if(!$('#overviewView').hidden) renderOverviewTab(); }
 function addFilterField(key,scope){
   const f=F(key); if(!f) return;
   const ex=STATE.filters.find(x=>x.key===key&&x.scope===scope);

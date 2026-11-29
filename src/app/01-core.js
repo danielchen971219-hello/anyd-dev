@@ -14,6 +14,35 @@ function h(tag,attrs,...kids){
 const uid=()=>Math.random().toString(36).slice(2,9);
 const numOrNull=v=>v===''||v==null||!Number.isFinite(+v)?null:+v;
 const tipEl=t=>h('span',{class:'i','data-tip':t,tabindex:'0'},'?');
+/* v4.17 极简线性 SVG 图标系统（16×16 stroke=currentColor，零外链替代彩色 Emoji） */
+const UI_IC={
+  folder:'<path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h3l1.5 1.5h4.5A1.5 1.5 0 0 1 14 6v6a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 12z"/>',
+  pin:'<path d="M9.5 2.5L13.5 6.5L11 9l-1.5-.5L6.5 11.5l-2-2L7.5 6.5L7 5z"/><path d="M5.5 10.5L2.5 13.5"/>',
+  sliders:'<path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"/><circle cx="5.5" cy="4.5" r="1.4" fill="var(--surface)"/><circle cx="10.5" cy="8" r="1.4" fill="var(--surface)"/><circle cx="6.5" cy="11.5" r="1.4" fill="var(--surface)"/>',
+  expand:'<path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10"/>',
+  sidebar:'<rect x="2" y="2.5" width="12" height="11" rx="1.5"/><path d="M9.5 2.5v11"/>',
+  image:'<rect x="2" y="2.5" width="12" height="11" rx="1.5"/><circle cx="5.8" cy="6.2" r="1.1"/><path d="M14 10.5l-3.2-3.2-4.8 4.8"/>',
+  slides:'<rect x="2" y="2.5" width="12" height="8.5" rx="1.5"/><path d="M8 11v2.5M5.2 13.5h5.6"/>',
+  copy:'<rect x="5.5" y="5.5" width="8" height="8" rx="1.3"/><path d="M10.5 5.5V3.8A1.3 1.3 0 0 0 9.2 2.5H3.8A1.3 1.3 0 0 0 2.5 3.8v5.4a1.3 1.3 0 0 0 1.3 1.3h1.7"/>',
+  spark:'<path d="M8 1.8l1.4 4.2 4.2 1.4-4.2 1.4L8 13l-1.4-4.2-4.2-1.4 4.2-1.4z"/>',
+  bolt:'<path d="M9 1.8L3.5 9h4.2L7 14.2 12.5 7H8.3z"/>',
+  undo:'<path d="M4.5 6.5H10a3.5 3.5 0 1 1 0 7H7.5"/><path d="M6.8 4L4.2 6.5 6.8 9"/>',
+  redo:'<path d="M11.5 6.5H6a3.5 3.5 0 1 0 0 7h2.5"/><path d="M9.2 4l2.6 2.5-2.6 2.5"/>',
+  reset:'<path d="M3.2 8a4.8 4.8 0 1 0 1.4-3.4L3 6.2"/><path d="M3 2.8v3.4h3.4"/>',
+  present:'<rect x="2" y="3" width="12" height="8.5" rx="1.5"/><path d="M6.8 5.6l3 1.7-3 1.7z" fill="currentColor" stroke="none"/><path d="M8 11.5v2M5.5 13.5h5"/>',
+  globe:'<circle cx="8" cy="8" r="5.8"/><path d="M2.2 8h11.6M8 2.2c1.8 1.7 1.8 9.9 0 11.6M8 2.2c-1.8 1.7-1.8 9.9 0 11.6"/>',
+  trophy:'<path d="M5 2.5h6v3.5a3 3 0 0 1-6 0zM5 3.8H2.8a1.2 1.2 0 0 0 0 2.4H5M11 3.8h2.2a1.2 1.2 0 0 1 0 2.4H11M8 9v3.5M5.5 13.5h5"/>',
+  trend:'<path d="M2.2 11.8l3.5-3.8 2.8 2.2 5.3-6"/><path d="M10.5 4.2h3.3v3.3"/>',
+  grid:'<rect x="2.2" y="2.2" width="4.8" height="4.8" rx="1"/><rect x="9" y="2.2" width="4.8" height="4.8" rx="1"/><rect x="2.2" y="9" width="4.8" height="4.8" rx="1"/><rect x="9" y="9" width="4.8" height="4.8" rx="1"/>',
+  wave:'<path d="M2 11.5c2 0 2.8-6.5 4.8-6.5s2.8 6.5 4.8 6.5c1 0 1.7-1.5 2.4-3"/>',
+  target:'<circle cx="8" cy="8" r="5.8"/><circle cx="8" cy="8" r="3"/><circle cx="8" cy="8" r=".9" fill="currentColor" stroke="none"/>',
+  flow:'<path d="M2.5 4h3c2 0 2 4 4.5 4h3.5M2.5 12h3c2 0 2-4 4.5-4h3.5"/>',
+  link:'<path d="M6.8 9.2l2.4-2.4M5.4 10.6a2.6 2.6 0 0 1 0-3.7l1.5-1.5a2.6 2.6 0 0 1 3.7 3.7l-.7.7M10.6 5.4a2.6 2.6 0 0 1 0 3.7l-1.5 1.5a2.6 2.6 0 0 1-3.7-3.7l.7-.7"/>',
+  help:'<circle cx="8" cy="8" r="5.8"/><path d="M6.3 6.2a1.8 1.8 0 0 1 3.4.7c0 1.1-1.7 1.4-1.7 2.4"/><circle cx="8" cy="11.6" r=".6" fill="currentColor" stroke="none"/>',
+  theme:'<circle cx="8" cy="8" r="5.6"/><path d="M8 2.4v11.2a5.6 5.6 0 0 0 0-11.2z" fill="currentColor" stroke="none"/>',
+};
+const uiIc=(k,sz=14)=>UI_IC[k]?`<svg class="ui-ic" width="${sz}" height="${sz}" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${UI_IC[k]}</svg>`:'';
+const uiIcEl=(k,sz=14)=>h('span',{class:'ui-ic-w','aria-hidden':'true',html:uiIc(k,sz)});
 /* 「带数据的工作台」：数据随文件附带（gfk-embedded-*），本地存储按导出编号单独一套 */
 const EMB=(()=>{ const m=document.getElementById('gfk-embedded-meta'); if(!m) return null; try{ return JSON.parse(m.textContent); }catch(e){ return null; } })();
 let WEB=null;
@@ -26,7 +55,7 @@ const LOC=(()=>{ try{ const u=new URL(location.href), path=decodeURIComponent(u.
   return {key:u.protocol+'//'+u.host+dir, dir:(u.host?u.host:'')+dir, file:path.split('/').pop()||'', folder:parts[parts.length-1]||''}; }catch(e){ return {key:'',dir:'',file:'',folder:''}; } })();
 const NS=EMB?'':'p'+AnyDVersion.sha256(LOC.key||'default').slice(0,12);
 const LSP=EMB?`gfk34x-${EMB.id}-`:`gfk35-${NS}-`, DSKEY=EMB?`dataset-${EMB.id}`:`dataset-${NS}`;
-const UI_KEYS=new Set(['theme','onboardOff','imageExport','imageExportAsk','boardNavCollapsed','reportNavCollapsed','modelAllCols','lineupCardPrefs','exportAskSave']), UIP='gfk-ui-';
+const UI_KEYS=new Set(['theme','onboardOff','imageExport','imageExportAsk','boardNavCollapsed','reportNavCollapsed','explorePaneCollapsed','exploreFactsCollapsed','modelAllCols','lineupCardPrefs','exportAskSave']), UIP='gfk-ui-';
 const MEM=new Map();   // 示例模式（没选工作文件夹）时的设置：只在内存里，关掉页面就丢
 const ls={ get(k,d){ try{ if(UI_KEYS.has(k)){ const v=localStorage.getItem(UIP+k); return v==null?d:JSON.parse(v); }
     if(WEB)return k in WEB.settings?WEB.settings[k]:d;

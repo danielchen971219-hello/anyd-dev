@@ -1615,11 +1615,11 @@ function openLineupExportPop(anchor,lu){
 
     // 2. 主导出动作区
     const actGrid=h('div',{class:'lu-exp-acts'},
-      h('button',{type:'button',class:'btn sm primary',onclick:()=>{ closePop(); exportLineupPptx(lu,matrix,false); }},'📊 PPT 对阵图'),
-      h('button',{type:'button',class:'btn sm',onclick:()=>{ closePop(); exportLineupPptx(lu,matrix,true); }},'⚖ PPT 对阵 + PK'),
-      h('button',{type:'button',class:'btn sm',onclick:()=>{ closePop(); exportLineupPng(lu,matrix,false); }},'🖼 高清 PNG'),
-      h('button',{type:'button',class:'btn sm',onclick:()=>{ closePop(); exportLineupPng(lu,matrix,true); }},'📋 复制图片'),
-      h('button',{type:'button',class:'btn sm',onclick:()=>{ closePop(); exportLineupExcel(lu,matrix); }},'📑 Excel'));
+      h('button',{type:'button',class:'btn sm primary',onclick:()=>{ closePop(); exportLineupPptx(lu,matrix,false); }},uiIcEl('slides',14),'PPT 对阵图'),
+      h('button',{type:'button',class:'btn sm',onclick:()=>{ closePop(); exportLineupPptx(lu,matrix,true); }},uiIcEl('slides',14),'PPT 对阵 + PK'),
+      h('button',{type:'button',class:'btn sm',onclick:()=>{ closePop(); exportLineupPng(lu,matrix,false); }},uiIcEl('image',14),'高清 PNG'),
+      h('button',{type:'button',class:'btn sm',onclick:()=>{ closePop(); exportLineupPng(lu,matrix,true); }},uiIcEl('copy',14),'复制图片'),
+      h('button',{type:'button',class:'btn sm',onclick:()=>{ closePop(); exportLineupExcel(lu,matrix); }},uiIcEl('grid',14),'Excel'));
     if(REPORTS.length){
       const curRp=REPORTS.find(r=>r.id===REPORT_SEL)||REPORTS[0];
       actGrid.append(h('button',{type:'button',class:'btn sm',onclick:()=>{ closePop(); luInsertIntoReport(lu,'both',curRp.id); }},
@@ -2341,7 +2341,7 @@ function renderLineupTab(){
   const toolbar=h('div',{class:'lu-toolbar'},
     h('div',{class:'lu-row'},
       presetSel, presetBtn, titleInp, h('span',{class:'sp'}), viewSw,
-      h('button',{class:'btn sm',title:'全屏演示（Esc 退出）',disabled:!matrix.cards.length,onclick:()=>setLineupPresent(true)},'⛶ 演示'),
+      h('button',{class:'btn sm',title:'全屏演示（Esc 退出）',disabled:!matrix.cards.length,onclick:()=>setLineupPresent(true)},uiIcEl('present',14),'演示'),
       expBtn),
     h('div',{class:'lu-row lu-row-sub'},
       LINEUP_VIEW==='matrix'?axisSeg:null,

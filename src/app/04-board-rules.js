@@ -223,16 +223,17 @@ function importLib(){
 function setTab(t){
   if(WEB&&!projectRulesReady()&&!WEB.restoring&&t!=='explore'){openProjectRules();return;}
   if(t!=='lineup'&&LINEUP_PRESENT) setLineupPresent(false);
+  if(t!=='overview'&&typeof setOverviewPresent==='function'&&typeof OV!=='undefined'&&OV.present) setOverviewPresent(false);
   $$('.tab').forEach(b=>b.classList.toggle('on',b.dataset.tab===t));
-  $('#explore').hidden=t!=='explore'; $('#board').hidden=t!=='board'; $('#reportView').hidden=t!=='report'; $('#lineupView').hidden=t!=='lineup';
-  if(t==='board') renderBoard(); else if(t==='report') renderReportTab(); else if(t==='lineup') renderLineupTab(); else setTimeout(()=>chart&&chart.resize(),0);
+  $('#explore').hidden=t!=='explore'; $('#board').hidden=t!=='board'; $('#reportView').hidden=t!=='report'; $('#lineupView').hidden=t!=='lineup'; $('#overviewView').hidden=t!=='overview';
+  if(t==='board') renderBoard(); else if(t==='report') renderReportTab(); else if(t==='lineup') renderLineupTab(); else if(t==='overview') renderOverviewTab(); else setTimeout(()=>chart&&chart.resize(),0);
 }
 /* 看板与报告各自记住侧栏状态，只属于浏览器界面偏好。 */
 const NAV_VIEW={board:{root:'#board',side:'#boardNavigation',button:'#btnBoardImmersive',key:'boardNavCollapsed'},report:{root:'#reportView',side:'#reportNavigation',button:'#btnReportImmersive',key:'reportNavCollapsed'}};
 function syncWorkspaceNav(view){
  const v=NAV_VIEW[view],root=$(v.root),side=$(v.side),button=$(v.button),collapsed=ls.get(v.key,false)===true;
  root.dataset.navCollapsed=String(collapsed);side.hidden=collapsed;
- if(button){button.textContent=collapsed?'▥ 展开侧栏':'⛶ 沉浸浏览';button.setAttribute('aria-expanded',String(!collapsed));button.setAttribute('aria-pressed',String(collapsed));button.setAttribute('aria-controls',side.id);button.title=collapsed?'展开右侧管理栏':'向右收起管理栏，让内容铺满';button.onclick=()=>toggleWorkspaceNav(view);}
+ if(button){button.replaceChildren(uiIcEl(collapsed?'sidebar':'expand',14),document.createTextNode(collapsed?'展开侧栏':'沉浸浏览'));button.setAttribute('aria-expanded',String(!collapsed));button.setAttribute('aria-pressed',String(collapsed));button.setAttribute('aria-controls',side.id);button.title=collapsed?'展开右侧管理栏':'向右收起管理栏，让内容铺满';button.onclick=()=>toggleWorkspaceNav(view);}
 }
 async function toggleWorkspaceNav(view){
  const v=NAV_VIEW[view],root=$(v.root),side=$(v.side),button=$(v.button);if(!button||button.disabled)return;button.disabled=true;
@@ -246,7 +247,7 @@ async function toggleWorkspaceNav(view){
   await new Promise(requestAnimationFrame);BOARD_CHARTS.forEach(c=>c.resize());REPORT_CHARTS.forEach(c=>c.resize());window.dispatchEvent(new Event('resize'));
  }finally{root.classList.remove('workspace-nav-moving');button.disabled=false;}
 }
-function reportImmersiveButton(){return h('button',{id:'btnReportImmersive',class:'btn sm workspace-nav-toggle'},'⛶ 沉浸浏览');}
+function reportImmersiveButton(){return h('button',{id:'btnReportImmersive',class:'btn sm workspace-nav-toggle'},uiIcEl('expand',14),'沉浸浏览');}
 function updateBoardCount(){ const n=LIB.items.filter(x=>x.onBoard).length; $('#boardCount').textContent=n?`(${n})`:''; }
 /* 图右上角的保存按钮：随状态变化。没存过 → ☆ 保存；是某条常用分析且没改 → ★ 已保存（菜单）；改过 → 保存修改 ▾ */
 function renderSaveBtn(){
@@ -279,9 +280,53 @@ let CHART_RO_FRAME=0;
 const CHART_RO=window.ResizeObserver?new ResizeObserver(entries=>{ const els=entries.map(e=>e.target); cancelAnimationFrame(CHART_RO_FRAME); CHART_RO_FRAME=requestAnimationFrame(()=>els.forEach(el=>{ const ec=window.echarts&&echarts.getInstanceByDom(el); if(ec&&!ec.isDisposed()) ec.resize(); })); }):null;
 function watchChart(ec){ if(CHART_RO&&ec) CHART_RO.observe(ec.getDom()); return ec; }
 function disposeChartList(list){ list.splice(0).forEach(c=>{ try{ if(CHART_RO) CHART_RO.unobserve(c.getDom()); c.dispose(); }catch(e){} }); }
-/* 天然需要宽度的卡片占整行：气泡矩阵、小多图、列多的热力图、型号榜；也可以在卡片 ⋯ 里手动设 */
+/* 天然需要宽度的卡片占整行：气泡矩阵、小多图、散点矩阵、集合交叉、多维流向、地图、平行坐标、列多的热力图、型号榜；也可以在卡片 ⋯ 里手动设 */
 const CARD_SIZE={auto:'自动',normal:'标准',wide:'整行'};
-function cardWide(it,spec){ if(it.size==='wide') return true; if(it.size==='normal') return false; if(it.view==='models') return true; return !!spec&&(spec.multiMetric>=2||spec.type==='bmatrix'||spec.type==='multiples'||(spec.type==='heatmap'&&spec.NX>10)); }
+const WIDE_CHARTS=new Set(['bmatrix','multiples','splom','upset','parcats','sankey','map','bubblemap','parallel','icicle','ridgeline']);
+function cardWide(it,spec){ if(it.size==='wide') return true; if(it.size==='normal') return false; if(it.view==='models') return true; return !!spec&&(spec.multiMetric>=2||WIDE_CHARTS.has(spec.type)||(spec.type==='heatmap'&&spec.NX>10)); }
+function boardQuickBar(fid){
+  if(!DS) return null;
+  const bar=h('div',{class:'board-quick'});
+  const C=mktCol();
+  if(C&&C.labels.length>1){
+    const curM=marketOf(fid), mkts=C.labels.slice().sort(natCmp);
+    const msel=h('select',{'aria-label':'主题统一市场',title:'快速切换当前主题的统一市场'});
+    msel.append(h('option',{value:''},`市场：跟随分析页 (${CUR_MKT==='ALL'?'全部':CUR_MKT})`));
+    mkts.forEach(l=>msel.append(h('option',{value:l},'市场：'+l)));
+    if(curM&&!mkts.includes(curM)) msel.append(h('option',{value:curM},`市场：${curM}（缺失）`));
+    msel.value=curM||'';
+    msel.onchange=()=>{
+      const f=fid?folderOf(fid):null;
+      if(f) f.market=msel.value; else LIB.looseMarket=msel.value;
+      saveLib(); renderPane(); renderBoard();
+    };
+    bar.append(msel);
+  }
+  const bp=periodOf(fid);
+  const presets=[['ytd','今年 (YTD)'],['mat','近 12 月 (MAT)'],['l3m','近 3 月'],['lastyear','去年全年'],['all','全部期间']];
+  const psel=h('select',{'aria-label':'主题统一期间',title:'快速切换当前主题的统一期间'});
+  psel.append(h('option',{value:'__own'},'期间：各卡片自带'));
+  let curP='__own';
+  presets.forEach(([k,lb])=>{
+    const [lo,hi]=resolvePeriod({k}), fym=ymOfA(DS.baseA+lo), tym=ymOfA(DS.baseA+hi);
+    psel.append(h('option',{value:k},'期间：'+lb));
+    if(bp.on&&bp.from===fym&&bp.to===tym&&curP==='__own') curP=k;
+  });
+  if(bp.on&&bp.from&&bp.to&&curP==='__own'){
+    psel.append(h('option',{value:'__custom'},`期间：${ymText(bp.from)} – ${ymText(bp.to)}`));
+    curP='__custom';
+  }
+  psel.value=curP;
+  psel.onchange=()=>{
+    const v=psel.value;
+    if(v==='__custom') return;
+    if(v==='__own'){ bp.on=false; }
+    else{ const [lo,hi]=resolvePeriod({k:v}); Object.assign(bp,{on:true,from:ymOfA(DS.baseA+lo),to:ymOfA(DS.baseA+hi)}); }
+    saveLib(); renderPane(); renderBoard();
+  };
+  bar.append(psel, h('button',{class:'btn sm ghost',title:'主题详细设置（自定义起止月份、说明、复制、删除）',onclick:()=>openTopicSettings(fid,true)},uiIcEl('sliders',13),'设置'));
+  return bar;
+}
 function renderBoard(){
   disposeChartList(BOARD_CHARTS);
   syncWorkspaceNav('board');
@@ -297,7 +342,9 @@ function renderBoard(){
   $('#boardTitle').textContent=folderName(fid);
   tabs.forEach(t=>{ const tab=h('button',{class:'workspace-nav-item board-topic'+(t===fid?' on':''),role:'tab','aria-selected':String(t===fid),tabindex:t===fid?'0':'-1',onclick:()=>{BOARD_FOLDER=t;renderBoard();},onkeydown:e=>{const at=tabs.indexOf(t),next=e.key==='ArrowDown'?(at+1)%tabs.length:e.key==='ArrowUp'?(at+tabs.length-1)%tabs.length:e.key==='Home'?0:e.key==='End'?tabs.length-1:null;if(next!=null){e.preventDefault();BOARD_FOLDER=tabs[next];renderBoard();$('#boardTabs [aria-selected="true"]').focus();}}},h('span',{class:'nav-item-title'},folderName(t)),h('em',null,itemsIn(t).filter(x=>x.onBoard).length+' 张图表'));
     tabsBox.append(h('div',{class:'board-topic-row'},tab,h('button',{class:'board-topic-more',title:'主题设置（统一市场 / 期间 / 说明）、改名、复制、删除','aria-label':`主题「${folderName(t)}」更多操作`,onclick:e=>topicMenu(e.currentTarget,t,true)},'⋯'))); });
-  { const ds=fid?(folderOf(fid)||{}).desc:LIB.looseDesc, tl=topicLine(fid); if(ds||tl) $('#boardInfo').append(h('span',null,[ds,tl].filter(Boolean).join(' · '))); }
+  { const ds=fid?(folderOf(fid)||{}).desc:LIB.looseDesc, tl=topicLine(fid), info=$('#boardInfo');
+    if(ds||tl) info.append(h('span',{class:'board-info-txt'},[ds,tl].filter(Boolean).join(' · ')));
+    const qb=boardQuickBar(fid); if(qb) info.append(qb); }
   const bp=periodOf(fid), T=tokens(), cards=itemsIn(fid).filter(x=>x.onBoard), tm=topicMkt(fid), pending=[];
   if(!cards.length) grid.append(h('div',{class:'empty'},`这一页还没有卡片：在右侧「常用分析」的「${folderName(fid)}」里打开某条的「▦ 看板」开关，或在分析页点图右上角「☆ 保存」，选这个主题并勾选「同时放到看板」。`));
   cards.forEach((it,i)=>{
