@@ -616,10 +616,56 @@ function buildSlides(rp, appVer){
     return sb.render();
   });
 
+  // ---------- 1.5 执行摘要四象限页（4.18 三层自动总结） ----------
+  const as = rp.autoSummary;
+  if(as && Array.isArray(as.execCards) && as.execCards.length){
+    rawSlides.push((pageNo, totalPages) => {
+      const sb = makeSlideBuilder(mediaList);
+      addChrome(sb, {
+        title: '执行摘要 · 核心全景结论',
+        subtitle: `${rp.period || '—'}  ·  ${rp.market || '全部'}  ·  ${ruleset}`,
+        footerLeft: `数据来源：${srcLabel} · 自动归纳摘要`,
+        footerRight: `AnyD v${appVer} · ${pageNo} / ${totalPages}`,
+      });
+      const cards = as.execCards.slice(0, 4);
+      const accents = [PALETTE.titleBlue, PALETTE.gradMid, PALETTE.up, PALETTE.warn];
+      cards.forEach((c, ci) => {
+        const col = ci % 2, row = Math.floor(ci / 2);
+        const cx = col === 0 ? 0.35 : 6.77;
+        const cy = row === 0 ? 1.32 : 4.14;
+        const cw = 6.21, ch = 2.66;
+        sb.addRect('ExecCardBg' + ci, {
+          x: inEmu(cx), y: inEmu(cy), w: inEmu(cw), h: inEmu(ch),
+          fill: PALETTE.white, stroke: PALETTE.border, strokeW: 0.75, round: true, adj: 2500,
+        });
+        sb.addRect('ExecCardTop' + ci, {
+          x: inEmu(cx), y: inEmu(cy), w: inEmu(cw), h: inEmu(0.06),
+          fill: accents[ci % accents.length],
+        });
+        const paras = [
+          {text: `${c.title || ''}${c.tag ? '   ·   ' + c.tag : ''}`, size: 13.5, bold: true, color: PALETTE.titleBlue, spaceAfter: 6},
+        ];
+        (c.lines || []).slice(0, 4).forEach(line => {
+          paras.push({text: truncateText(line, 110), size: 10.5, color: PALETTE.ink2, bullet: '•', lineHeight: 1.24, spaceAfter: 4});
+        });
+        sb.addRect('ExecCardTx' + ci, {
+          x: inEmu(cx + 0.14), y: inEmu(cy + 0.12), w: inEmu(cw - 0.28), h: inEmu(ch - 0.2),
+          padX: 0.08, padY: 0.06, valign: 't',
+          paragraphs: paras,
+        });
+      });
+      return sb.render();
+    });
+  }
+
   // ---------- 2. 逐章节生成幻灯片 ----------
   const outline = buildSectionOutline(rp.sections || []);
+  let lastChapter = '';
   (rp.sections || []).forEach((s, idx) => {
     const meta = outline[idx] || {no: String(idx + 1), chapter: ''};
+    const isNewChapter = !!(meta.chapter && meta.chapter !== lastChapter);
+    if(meta.chapter) lastChapter = meta.chapter;
+    const chapNote = isNewChapter && as && as.chapterNotes ? as.chapterNotes[meta.chapter] : '';
     const baseTitle = `${meta.no} ${s.title || '分析章节'}`;
     const subParts = [meta.chapter, s.period, s.market, s.viewTitle && s.viewTitle !== s.title ? s.viewTitle : ''].filter(Boolean);
     const subtitle = subParts.join('  ·  ');
@@ -712,11 +758,12 @@ function buildSlides(rp, appVer){
           x: inEmu(0.47), y: inEmu(contentTop + 0.12), w: inEmu(8.01), h: inEmu(contentH - 0.24),
         });
         // 右侧解读 + 要点浅蓝卡片
+        const panelText = [chapNote ? `本章要点：${truncateText(chapNote, 130)}` : '', s.text || ''].filter(Boolean).join('\n');
         sb.addRect('InsightPanel', {
           x: inEmu(8.82), y: inEmu(contentTop), w: inEmu(4.16), h: inEmu(contentH),
           fill: PALETTE.softBlue, stroke: PALETTE.border, strokeW: 0.75, round: true, adj: 3000,
           padX: 0.18, padY: 0.16, valign: 't',
-          paragraphs: buildInsightParagraphs(s.text, s.facts),
+          paragraphs: buildInsightParagraphs(panelText, s.facts),
         });
       }else{
         // 无图表（如 KPI 卡片章节）
@@ -725,16 +772,66 @@ function buildSlides(rp, appVer){
           addKpiRow(sb, s.kpis, y, 1.35);
           y += 1.58;
         }
+        const fullText = [chapNote ? `本章要点：${truncateText(chapNote, 150)}` : '', s.text || ''].filter(Boolean).join('\n');
         sb.addRect('FullInsightPanel', {
           x: inEmu(0.35), y: inEmu(y), w: inEmu(12.63), h: inEmu(Math.max(1.5, 6.88 - y)),
           fill: PALETTE.softBlue, stroke: PALETTE.border, strokeW: 0.75, round: true, adj: 3000,
           padX: 0.22, padY: 0.18, valign: 't',
-          paragraphs: buildInsightParagraphs(s.text, s.facts, 10),
+          paragraphs: buildInsightParagraphs(fullText, s.facts, 10),
         });
       }
       return sb.render();
     });
   });
+
+  // ---------- 3. 总结页：机会点、风险预警与行动建议（4.18） ----------
+  const cl = as && as.closing;
+  if(cl && ((cl.opportunities && cl.opportunities.length) || (cl.risks && cl.risks.length) || (cl.actions && cl.actions.length))){
+    rawSlides.push((pageNo, totalPages) => {
+      const sb = makeSlideBuilder(mediaList);
+      addChrome(sb, {
+        title: '总结：机会点、风险预警与行动建议',
+        subtitle: `${rp.period || '—'}  ·  ${rp.market || '全部'}  ·  全报告关键结论收口`,
+        footerLeft: `数据来源：${srcLabel} · 自动归纳结论（行动建议为数据规律推导）`,
+        footerRight: `AnyD v${appVer} · ${pageNo} / ${totalPages}`,
+      });
+      const cols = [
+        {title: '增长机会', items: cl.opportunities || [], accent: PALETTE.up, fill: 'F2FAF5'},
+        {title: '风险预警', items: cl.risks || [], accent: PALETTE.warn, fill: PALETTE.warnBg},
+        {title: '行动建议', items: cl.actions || [], accent: PALETTE.titleBlue, fill: PALETTE.softBlue},
+      ];
+      cols.forEach((col, ci) => {
+        const cx = 0.35 + ci * 4.30;
+        const cy = 1.34, cw = 4.03, ch = 5.18;
+        sb.addRect('CloseColBg' + ci, {
+          x: inEmu(cx), y: inEmu(cy), w: inEmu(cw), h: inEmu(ch),
+          fill: col.fill, stroke: PALETTE.border, strokeW: 0.75, round: true, adj: 2500,
+        });
+        sb.addRect('CloseColTop' + ci, {
+          x: inEmu(cx), y: inEmu(cy), w: inEmu(cw), h: inEmu(0.07),
+          fill: col.accent,
+        });
+        const paras = [{text: col.title, size: 14, bold: true, color: col.accent, spaceAfter: 8}];
+        const list = col.items.length ? col.items.slice(0, 5) : ['暂无显著项'];
+        list.forEach(item => {
+          paras.push({text: truncateText(item, 115), size: 10.5, color: PALETTE.ink, bullet: '▪', lineHeight: 1.26, spaceAfter: 6});
+        });
+        sb.addRect('CloseColTx' + ci, {
+          x: inEmu(cx + 0.12), y: inEmu(cy + 0.14), w: inEmu(cw - 0.24), h: inEmu(ch - 0.24),
+          padX: 0.08, padY: 0.06, valign: 't',
+          paragraphs: paras,
+        });
+      });
+      if(cl.note){
+        sb.addRect('CloseNote', {
+          x: inEmu(0.35), y: inEmu(6.60), w: inEmu(12.63), h: inEmu(0.30),
+          padX: 0.04, padY: 0.02, valign: 'ctr',
+          paragraphs: [{text: truncateText(cl.note, 160), size: 9.5, color: PALETTE.muted}],
+        });
+      }
+      return sb.render();
+    });
+  }
 
   const totalPages = rawSlides.length;
   const slides = rawSlides.map((fn, i) => fn(i + 1, totalPages));
@@ -1587,7 +1684,7 @@ function buildLineupPptxBlob(matrix, opt){
 /* ============================== 大盘分析故事板 → 原生 16:9 PPTX ============================== */
 function buildOverviewPptxBytes(ov, opt){
   ov = ov || {};
-  const appVer = ov.appVer || (opt && opt.version) || (root.AnyDVersion && root.AnyDVersion.app) || '4.17.0';
+  const appVer = ov.appVer || (opt && opt.version) || (root.AnyDVersion && root.AnyDVersion.app) || '4.18.0';
   const mediaList = [];
   const rawSlides = [];
   const titleBase = ov.title || '国家 / 区域大盘分析';

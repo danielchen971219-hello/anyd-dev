@@ -1,16 +1,16 @@
 ---
 name: anyd-gfk-html
-description: AnyD for GfK 多维分析工作台技能（版本 4.17.0）。通过浏览器离线 HTML 工作台与本地文件队列联动，完成 4 国 GfK 原表累积导入、口径版本管理与公式核对、国家/区域大盘分析、多维分析、产品阵容对阵与参数 PK、主题看板、报告解读及 HTML/Word/PPT 原生导出。GfK 报告一律用本技能生成，不转交其他报告技能；零安装、免模型 API。
+description: AnyD for GfK 多维分析工作台技能（版本 4.18.0）。通过浏览器离线 HTML 工作台与本地文件队列联动，完成 4 国 GfK 原表累积导入、口径版本管理与公式核对、国家/区域大盘分析、多维分析、产品阵容对阵与参数 PK、主题看板、报告解读及 HTML/Word/PPT 原生导出。GfK 报告一律用本技能生成，不转交其他报告技能；零安装、免模型 API。
 ---
 
-# AnyD for GfK · 技能规范（4.17.0）
+# AnyD for GfK · 技能规范（4.18.0）
 
-> 本文件为 **4.17.0 当前态唯一运行规范**。工作台负责确定性计算与出图，AI 负责理解业务意图与基于结果深度解读。协议细节按需查阅 [HTML 联动协议](references/HTML联动协议.md)、[设置码协议](references/设置码协议.md) 和 [新手引导](references/新手引导.md)。
+> 本文件为 **4.18.0 当前态唯一运行规范**。工作台负责确定性计算与出图，AI 负责理解业务意图与基于结果深度解读。协议细节按需查阅 [HTML 联动协议](references/HTML联动协议.md)、[设置码协议](references/设置码协议.md) 和 [新手引导](references/新手引导.md)。
 
 ## 1. 连接与启动（页面联动）
 
 1. **确认读写权限**：确认能读写用户选定的本地工作文件夹；无权限按平台错误引导，不猜磁盘路径、不把沙箱路径当本机路径。
-2. **提供工作台文件**：执行 `python scripts/get_app.py` 输出 `file` 路径，再用「从沙箱下载文件」下载到工作文件夹，命名为 `AnyD工作台_v4.17.0.html`（禁止读 `scripts/anyd_app.html` 进对话；已有同版直接复用）。
+2. **提供工作台文件**：执行 `python scripts/get_app.py` 输出 `file` 路径，再用「从沙箱下载文件」下载到工作文件夹，命名为 `AnyD工作台_v4.18.0.html`（禁止读 `scripts/anyd_app.html` 进对话；已有同版直接复用）。
 3. **绑定工作文件夹**：请用户在 Edge/Chrome 打开并选择同一工作文件夹允许编辑；未选为示例模式，不保存也不联动。
 4. **核对心跳**：读 `AnyD联动/anyd_heartbeat.json`，要求 **`runtime:html` 且 `protocolMajor:4`**；次版本按数字比较（低版本提醒替换同版 HTML）；`rulePolicy:pending` 稍等重读；超 30 秒未更新提示检查连接。
 5. **读取索引**：读根目录 `AnyD索引.md`（会话首读，`dataSig` 变化时重读），首次就绪原样展示「可以这样问」三条示例。
@@ -33,12 +33,12 @@ description: AnyD for GfK 多维分析工作台技能（版本 4.17.0）。通�
 ```json
 {"id":"uk-bi-202611241030","action":"analyzeMarket","market":"英国","scope":[{"field":"F/B","values":["BI"]}],"focus":{"field":"集团","value":"Haier"},"folder":"英国嵌入式多维分析","title":"英国嵌入式多维分析报告"}
 ```
-   - 常用参数（均可省）：`market`、`period`（默认用索引「默认期间」）、`scope`（分母条件）、`modules`（从「概况、竞争、结构、价格、能效、重点、型号」挑选）、`add`、`drop`、`preset`（用户模板）、`folder`、`title`、`report:false`。
+   - 常用参数（均可省）：`market`、`period`（默认用索引「默认期间」）、`scope`（分母条件）、`tier`（`"exec"` 高管简报 / `"full"` 完整报告 / `"deep"` 深度全量）、`modules`（从「概况、竞争、结构、价格、规格、能效与配置、外观、新品、铺货、重点、型号」挑选）、`add`、`drop`、`preset`（用户模板）、`folder`、`title`、`report:false`。
 2. **第二步（基于 `brief` 补解读并导出）**：待第一步成功，读其 `brief` 中的 `sourceToken`、真实 `title`、`facts`/`kpis`，立刻写第二条指令（不限字数与条数，按数据深度充分写透每节解读与核心结论；可附 `lineups:["阵容名"]` 与 `includePk:true` 将对阵页与参数 PK 页并入同一份报告）：
 ```json
 {"id":"uk-bi-202611241030-r","action":"buildReport","type":"folder","folder":"英国嵌入式多维分析","title":"英国嵌入式多维分析报告","sourceToken":"<上一步的 sourceToken>","summary":"- 结论一\n- 结论二","texts":{"集团份额与同比":"……"},"formats":["html","doc","pptx"],"show":false}
 ```
-   - **报告自动导出格式**：支持 `html`（图表可悬停）、`doc`（Word）、`pptx`（原生 16:9 可编辑 PPT，含封面、图表页、型号表及内嵌对阵/参数 PK 页）。PDF 由用户在报告页点「导出 ▾ → 存为 PDF」保存。
+   - **报告自动导出格式**：支持 `html`（图表可悬停）、`doc`（Word）、`pptx`（原生 16:9 可编辑 PPT，含封面、2×2 核心结论页、章节要点、图表页、型号表、收尾机会风险行动页及内嵌对阵/参数 PK 页）；均内置 3 层确定性自动总结。PDF 由用户在报告页点「导出 ▾ → 存为 PDF」保存。
    - **完成后回复（不限篇幅与字数）**：完整给出状态、产出文件路径、核心结论、关键发现与数据拆解、风险/关注点、下一步方向及模板/微调提示（`savePreset` 或页面「查看/修改」）；有未覆盖型号如实说明。
 
 ### 3.2 原表累积导入与 Hitlist DB 导出
@@ -64,7 +64,7 @@ description: AnyD for GfK 多维分析工作台技能（版本 4.17.0）。通�
 | 导出已有报告 | `{"id":"...","action":"exportReport","name":"...","formats":["pptx"]}`（支持 `html`/`doc`/`pptx`） |
 | 生成并导出对阵图 | `{"id":"...","action":"buildLineup","name":"...","market":"英国","scope":[{"field":"分类","values":["Combi60"]}],"groups":["Haier","Beko"],"axisMode":"group","perCell":1,"cardPreset":"standard","emptyRowsMode":"trim","includePk":true,"formats":["pptx"]}` |
 | 查询 / 导出已有对阵 | `listLineups` / `exportLineup`（`name`、`formats:["pptx","png","xlsx"]`、`cardPreset`/`cardPrefs`、`includePk:true`） |
-| 切换国家大盘故事板 | `{"id":"...","action":"showOverview","market":"法国","period":{"preset":"mat"},"metric":"units","focus":"Haier"}` |
+| 切换国家大盘故事板 | `{"id":"...","action":"showOverview","market":"法国","period":{"preset":"mat"},"shareMode":"eur","metric":"eur","focus":"Haier"}`（`shareMode` 支持 `"units"` 量份额 / `"eur"` 额份额） |
 | 插入分析图到大盘 | `{"id":"...","action":"pinToOverview","market":"法国","name":"法国各品牌份额","spec":{设置码}}` |
 | 模板管理 | `savePreset` / `listPresets` / `deletePreset` |
 | 任务控制 | `resumeTask`（带 `taskId`）/ `cancelTask` / `retrySave` |

@@ -439,33 +439,67 @@ async function exportFolderAllInner(folderQ,kinds,opt){
    专题报告：一个文件夹、自选的常用分析，或智小能给出的一组设置码。
    每节 = 图 + 数据要点（工作台按数据整理）+ 可选的解读文字（智小能写）+ 前 10 行数据 + 口径。 */
 function fullSections(o){
-  const P=o.period||{preset:'lastyear'}, multi=mktCol()&&mktCol().labels.length>1&&CUR_MKT==='ALL', L=[];
-  const add=(chapter,title,why,spec,alt)=>L.push({chapter,title,why,spec:Object.assign({period:P},spec),alt});
-  /* 3.4.1：一张图同时给水平和变化（份额 + 份额变化、销量 + 同比增长率、均价 + 销量份额），少两节、信息不少 */
-  add('市场概况','月度销量季节热力','行 = 年、列 = 1–12 月，看旺季淡季和每年同月的变化。',{x:'月',chart:'season',period:{preset:'all'}});
-  add('市场概况','月度销量走势',multi?'每月销量，按市场分线，看季节性和整体增减。':'柱 = 每月销量，线 = 同比增长率。',multi?{x:'月',s:'国家',chart:'line',period:{preset:'all'}}:{x:'月',overlay:'yoy',period:{preset:'all'}});
-  if(multi) add('市场概况','各市场规模与同比','柱 = 各市场销量，点 = 同比增长率。',{x:'国家',overlay:'yoy'});
-  add('竞争格局','集团份额与同比','横条 = 各集团占统计范围销量的份额；右侧两栏 = 和去年同期比的份额变化（百分点）、均价。',{x:'集团',show:'pct_total',extras:['sharechg','asp'],topX:12});
-  add('竞争格局','品牌份额前 10','横条 = 销量份额最高的 10 个品牌；右侧两栏 = 份额变化、均价。',{x:'品牌',show:'pct_total',extras:['sharechg','asp'],topX:10});
-  add('竞争格局','集团份额 今年 vs 去年','每个集团两个点连一条线：左边去年同期、右边本期，线越长变化越大。',{x:'集团',show:'pct_total',chart:'dumbbell',topX:10});
-  add('竞争格局','各集团均价','柱 = 每个集团的均价（销售额 ÷ 销量），点 = 销量份额，看定价和规模。',{x:'集团',measure:'asp',overlay:'share',topX:12});
-  add('产品结构','分类结构与同比','柱 = 各分类占统计范围销量的份额，点 = 份额变化。',{x:'分类',show:'pct_total',overlay:'sharechg'});
-  add('产品结构','分类销量增减拆解','从去年同期销量出发，各分类的增减依次加上去，得到本期销量：看增长 / 下滑主要来自哪几类。',{x:'分类',chart:'waterfall'});
-  add('产品结构','各品牌价格带','每个品牌里型号均价的分布：中位、四分位和离群型号。',{x:'品牌',chart:'boxplot',topX:10});
-  add('产品结构','价格段结构与同比','柱 = 各单价段的销量份额，线 = 份额变化。',{x:'单价段',show:'pct_total',overlay:'sharechg'},{x:'ASP 段'});
-  add('产品结构','各分类里的集团构成','每个分类里，各集团各占多少。',{x:'分类',s:'集团',show:'pct_x',chart:'stackh',topS:6});
-  const fc=o.focus&&o.focus.value?o.focus:null;
-  if(fc){ const fl=[{field:fc.field||'集团',values:[].concat(fc.value),scope:'num'}], v=[].concat(fc.value).join('、');
-    add('重点关注',`${v} 在各分类的份额`,`柱 = ${v} 在每个分类里的份额，点 = 和去年同期比的份额变化。`,{x:'分类',show:'pct_x',overlay:'sharechg',filters:fl});
-    add('重点关注',`${v} 和主要对手的份额变化`,`各集团去年同期 → 本期的份额，${v} 加粗显示。`,{x:fc.field||'集团',show:'pct_total',chart:'slope',topX:8,hl:[].concat(fc.value)[0]});
-    add('重点关注',`${v} 月度份额走势`,`${v} 每个月占全部销量的份额。`,{x:'月',show:'pct_x',chart:'line',period:{preset:'all'},filters:fl});
-    if(multi) add('重点关注',`${v} 在各市场的份额`,`柱 = ${v} 在每个市场里的份额，点 = 份额变化。`,{x:'国家',show:'pct_x',overlay:'sharechg',filters:fl});
-    add('重点关注',`${v} 在各价格段的份额`,`柱 = ${v} 在每个单价段里的份额，线 = 份额变化。`,{x:'单价段',show:'pct_x',overlay:'sharechg',filters:fl},{x:'ASP 段'}); }
-  L.push({chapter:'热销型号',title:'销量前 10 的型号',why:'统计范围内销量最高的 10 个型号。',spec:{period:P,x:null},models:true});
-  add('热销型号','型号销量集中度','型号按销量从大到小排，累计到 80% 销量需要多少个型号。',{x:'型号',chart:'pareto',topX:0});
-  return L;
+  const multi=mktCol()&&mktCol().labels.length>1&&CUR_MKT==='ALL';
+  return buildModuleSections({tier:o.tier||'full',modules:o.modules||null,focus:o.focus&&o.focus.value?o.focus:null,period:o.period||{preset:'lastyear'},multi});
 }
-function folderSections(fid){ const bp=periodOf(fid), m=topicMkt(fid); return itemsIn(fid).map(it=>({title:it.name,item:it,mkt:m,period:bp.on&&bp.from&&bp.to?{k:'custom',from:bp.from,to:bp.to}:null})); }
+/* 4.18：三层自动总结（离线、确定性；只引用各节 facts / kpis / 型号表，不编数字）：执行摘要 4 卡片 + 每章要点 + 机会 / 风险 / 行动建议 */
+function buildAutoReportSummary(rp,focusOpt){
+  const secs=rp.sections||[], clip=(s,n)=>{ s=String(s||'').replace(/\s+/g,' ').trim(); return s.length>n?s.slice(0,n-1)+'…':s; };
+  const first=s=>((s&&s.facts)||[]).find(f=>!/^注意/.test(f))||'';
+  const inCh=names=>secs.filter(s=>names.includes(s.chapter)&&!s.lineupMatrix&&!s.pkTable);
+  const lead=(names,max,w)=>{ const out=[]; for(const s of inCh(names)){ const f=first(s); if(f&&!out.some(x=>x.endsWith(clip(f,w||90)))) out.push(`${s.title}：${clip(f,w||90)}`); if(out.length>=max) break; } return out; };
+  const kp=(rp.kpis||[]).slice(0,3).map(k=>`${k.name} ${k.value}`+(k.change?`（${String(k.change).replace(/[▲▼■]\s*/,'').trim()}）`:''));
+  const fm=rp.focusName||(focusOpt&&focusOpt.value?[].concat(focusOpt.value).join('、'):'')||((secs.find(s=>s.chapter==='重点品牌深度攻防')||{}).title||'').split(' ')[0];
+  const cards=[], add=(tag,title,lines)=>{ lines=lines.filter(Boolean).slice(0,5); if(lines.length) cards.push({tag,title,lines}); };
+  add('大盘定调','市场大盘',[...kp,...lead(['市场大盘与走势'],3)]);
+  add('竞争态势','品牌竞争格局',lead(['品牌竞争格局'],4));
+  add('产品结构','产品与价格趋势',lead(['品类与形态结构','价格带与定价效率','尺寸与容积规格','能效与核心卖点配置','外观与材质趋势','新品迭代与生命周期'],5));
+  const ms=secs.find(s=>s.models&&s.models.length), m1=ms&&ms.models[0];
+  if(fm&&inCh(['重点品牌深度攻防']).length) add(`${fm} 表现`,'关注品牌',lead(['重点品牌深度攻防'],4));
+  else add('效率与爆款','铺货效率与爆款',[...lead(['渠道铺货与单产效率'],2),...(m1?[`销量第 1 的型号 ${m1.型号}（${m1.品牌}）销量 ${m1.销量}`]:[]),...lead(['热销爆款与集中度'],1)]);
+  const notes={}, byCh=new Map();
+  secs.forEach(s=>{ if(!s.chapter||s.lineupMatrix||s.pkTable) return; if(!byCh.has(s.chapter)) byCh.set(s.chapter,[]); byCh.get(s.chapter).push(s); });
+  byCh.forEach((arr,ch)=>{ const fs=arr.flatMap(s=>s.facts||[]).filter(f=>!/^注意/.test(f)), a=first(arr[0]),
+      up=fs.find(f=>/^(涨得最多|升得最多|增长贡献最多|份额变化（同比）最高|同比增长率最高|最大配置组合)/.test(f)),
+      dn=fs.find(f=>/^(跌得最多|降得最多|拖累最多)/.test(f)||/共 \d+ 期超出警戒带/.test(f));
+    const parts=[a,up,dn].filter((x,i,r)=>x&&r.indexOf(x)===i).map(x=>clip(x,85)); if(parts.length) notes[ch]=clip(parts.join('；'),230); });
+  const allF=[]; secs.forEach(s=>(s.facts||[]).forEach(f=>allF.push({s,f})));
+  const opp=[], risk=[], put=(arr,x)=>{ if(x&&!arr.includes(x)) arr.push(x); };
+  allF.forEach(({s,f})=>{
+    const mLow=f.match(/；最低：([^；]+[-−]\d[^；]*)$/);
+    const posHead=mLow?f.slice(0,mLow.index):f;
+    if(/^(涨得最多|升得最多|增长贡献最多|同比增长率最高|份额变化（同比）最高|量少额多|增速又高于整体|不大但增速高于整体|最大配置组合)/.test(f)){
+      if(!/最高：[^；]+[-−]/.test(posHead)) put(opp,`${s.title}：${clip(posHead,96)}`);
+    }
+    if(mLow) put(risk,`${s.title}：下降最多为 ${clip(mLow[1],80)}`);
+    if(/^(跌得最多|降得最多|拖累最多)/.test(f)||/共 \d+ 期超出警戒带/.test(f)) put(risk,`${s.title}：${clip(f,100)}`);
+    else if(/^注意/.test(f)) put(risk,`${s.title}：${clip(f.replace(/^注意：?/,''),100)}`); });
+  const cv=typeof ruleCoverage==='function'?ruleCoverage():null;
+  if(cv&&cv.units<0.95) put(risk,`分类口径只覆盖 ${fmt(cv.units,'pct')} 销量，其余归入「${cv.fallback}」，涉及分类的结论需结合这一点解读。`);
+  const act=[];
+  if(opp[0]) put(act,`【产品企划】优先围绕增长信号加码：${opp[0]}`);
+  const px=allF.find(({s,f})=>s.chapter==='价格带与定价效率'&&/^(涨得最多|份额变化（同比）最高|量少额多)/.test(f)); if(px) put(act,`【定价与结构】关注价位带机会：${px.s.title}：${clip(px.f.split('；最低：')[0],90)}`);
+  const fd=fm&&allF.find(({s,f})=>s.chapter==='重点品牌深度攻防'&&(/^(跌得最多|降得最多)/.test(f)||/；最低：[^；]+[-−]/.test(f)));
+  if(fd) put(act,`【竞争与渠道】${fm} 需补强：${fd.s.title}：${clip(fd.f,90)}`);
+  else if(risk[0]) put(act,`【竞争与渠道】复核下滑或异常项：${risk[0]}`);
+  if(m1) put(act,`【爆款聚焦】以销量第 1 的型号 ${m1.型号}（${m1.品牌}）为标杆，对照规格与价位梳理自有阵容缺口。`);
+  if(!risk.length) risk.push('各图表未出现明显的下滑或异常提示（仍建议结合业务背景复核）。');
+  const has=cards.length||Object.keys(notes).length||opp.length||act.length;
+  return has?{execCards:cards,chapterNotes:notes,closing:{opportunities:opp.slice(0,5),risks:risk.slice(0,4),actions:act.slice(0,4),note:'以上结论由工作台按当前数据的要点自动归纳，行动建议为基于数据规律的推导，仅供参考，请结合业务判断。'}}:null;
+}
+/* 自动总结的 HTML 片段：报告页、导出 HTML、Word 共用（用表格排版，Word 也能正常显示） */
+function axExecHtml(as){
+  const cs=as&&as.execCards; if(!cs||!cs.length) return '';
+  const rows=[]; for(let i=0;i<cs.length;i+=2) rows.push(cs.slice(i,i+2));
+  return `<div class="ax-box"><div class="lab">执行摘要</div><table class="ax-grid">${rows.map(r=>`<tr>${r.map(c=>`<td class="ax-card"><div class="ax-h">${esc(c.title)}<span>${esc(c.tag)}</span></div><ul>${c.lines.map(l=>`<li>${esc(l)}</li>`).join('')}</ul></td>`).join('')}${r.length<2?'<td class="ax-card ax-empty"></td>':''}</tr>`).join('')}</table></div>`;
+}
+const axNoteHtml=(as,ch)=>as&&as.chapterNotes&&as.chapterNotes[ch]?`<p class="ax-note"><b>本章要点</b>${esc(as.chapterNotes[ch])}</p>`:'';
+function axClosingHtml(as,id,h2cls){
+  const c=as&&as.closing; if(!c||!(c.opportunities.length||c.risks.length||c.actions.length)) return '';
+  const col=(cls,t,arr)=>`<td class="ax-col ${cls}"><div class="ax-h">${t}</div>${arr.length?`<ul>${arr.map(x=>`<li>${esc(x)}</li>`).join('')}</ul>`:'<p class="note">暂无</p>'}</td>`;
+  return `<div class="ax-box ax-closing" id="${id}"><h2 class="${h2cls}">总结：机会点、风险预警与行动建议</h2><table class="ax-grid ax3"><tr>${col('opp','增长机会',c.opportunities)}${col('risk','风险预警',c.risks)}${col('act','行动建议',c.actions)}</tr></table><p class="note ax-foot">${esc(c.note||'')}</p></div>`;
+}
+function folderSections(fid){ const bp=periodOf(fid), m=topicMkt(fid); return itemsIn(fid).map(it=>({title:it.name,item:it,mkt:m,chapter:it.chapter,why:it.why,period:bp.on&&bp.from&&bp.to?{k:'custom',from:bp.from,to:bp.to}:null})); }
 function textFor(texts,i,title){ if(!texts) return ''; if(Array.isArray(texts)) return texts[i]||''; return texts[title]||''; }
 async function makeReport(o){
   requireProjectRules();
@@ -521,6 +555,8 @@ async function makeReport(o){
   out.title=o.title||(type==='full'?`${marketText()} · 市场诊断报告（${out.period||''}）`:`${folder} · 分析报告`);
   out.summary=o.summary||'';
   out.points=out.sections.filter(s=>s.facts.length).slice(0,8).map(s=>`${s.title}：${s.facts[0]}`);
+  out.tier=o.tier||null; out.focusName=o.focus&&o.focus.value?[].concat(o.focus.value).join('、'):'';
+  out.autoSummary=buildAutoReportSummary(out,o.focus);   // 4.18：三层自动总结
   out.provenance=provenance();out.sourceType=DS.source&&DS.source.type;out.sourceToken=reportToken(out);
   if(!live) out.html=reportHtml(out);
   return out;
@@ -575,8 +611,8 @@ function reportOutline(sections,prefix=''){
   let chap='',ci=0,n=0;
   return sections.map((s,i)=>{let chapter=null;if(s.chapter&&s.chapter!==chap){chap=s.chapter;ci++;n=0;chapter={id:prefix+'c'+ci,label:ci+'. '+chap};}n++;return {id:prefix+'s'+i,label:(ci?ci+'.'+n:n)+' '+s.title,chapter,nested:ci>0};});
 }
-function reportToc(outline,top,summary){
-  return `<ol><li><a href="#${top}">报告首页</a></li><li><a href="#${summary}">核心结论 / 数据要点</a></li>${outline.map(x=>(x.chapter?`<li class="tc"><a href="#${x.chapter.id}">${esc(x.chapter.label)}</a></li>`:'')+`<li${x.nested?' class="ts"':''}><a href="#${x.id}">${esc(x.label)}</a></li>`).join('')}</ol>`;
+function reportToc(outline,top,summary,closing){
+  return `<ol><li><a href="#${top}">报告首页</a></li><li><a href="#${summary}">核心结论 / 数据要点</a></li>${outline.map(x=>(x.chapter?`<li class="tc"><a href="#${x.chapter.id}">${esc(x.chapter.label)}</a></li>`:'')+`<li${x.nested?' class="ts"':''}><a href="#${x.id}">${esc(x.label)}</a></li>`).join('')}${closing?`<li class="tc"><a href="#${closing}">总结与行动建议</a></li>`:''}</ol>`;
 }
 /* 自包含：导出时复用。仅绑定当前报告的锚点，重画/切报告时释放监听。 */
 function reportNavigation(nav,scope){
@@ -595,9 +631,9 @@ function reportHtml(rp){
   const now=new Date(rp.provenance?.generatedAt||Date.now()), stamp=`${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}-${String(now.getDate()).padStart(2,'0')}`;
   const src=(rp.sourceType||DS?.source?.type)==='sample'?'示例数据（虚构，仅演示）':'GfK 零售监测数据';
   const scrollTable=(m,n)=>'<div class="report-table">'+reportTable(m,n)+'</div>';
-  const outline=reportOutline(rp.sections),toc=reportToc(outline,'report-start','report-summary'),body=[];
+  const outline=reportOutline(rp.sections),ax=rp.autoSummary,closeHtml=axClosingHtml(ax,'report-closing','ch'),toc=reportToc(outline,'report-start','report-summary',closeHtml?'report-closing':null),body=[];
   rp.sections.forEach((s,i)=>{
-    const entry=outline[i];if(entry.chapter)body.push(`<h2 class="ch" id="${entry.chapter.id}">${esc(entry.chapter.label)}</h2>`);
+    const entry=outline[i];if(entry.chapter)body.push(`<h2 class="ch" id="${entry.chapter.id}">${esc(entry.chapter.label)}</h2>`+axNoteHtml(ax,s.chapter));
     const id=entry.id,no=entry.label.split(' ')[0];
     body.push(`<section class="sec" id="${id}"><h3>${no} ${esc(s.title)}</h3><p class="sub">${esc(s.period)} · ${esc(s.market)}${s.viewTitle&&s.viewTitle!==s.title?' · '+esc(s.viewTitle):''}</p>
       ${s.why?`<p class="why">${esc(s.why)}</p>`:''}
@@ -608,7 +644,7 @@ function reportHtml(rp){
       ${s.table&&s.tableMain?scrollTable(s.table):s.table?`<details open class="tb"><summary>${tableLabel(s)}</summary>${scrollTable(s.table)}</details>`:''}
       <p class="scope">口径：${esc(s.scope)}</p></section>`);
   });
-  const summary=rp.summary?`<div class="ai"><div class="lab">核心结论</div>${mdLite(rp.summary)}</div>`:(rp.points.length?`<div class="pts"><div class="lab">数据要点汇总（工作台按数据自动整理）</div><ul>${rp.points.map(p=>`<li>${esc(p)}</li>`).join('')}</ul></div>`:'');
+  const summary=axExecHtml(ax)+(rp.summary?`<div class="ai"><div class="lab">核心结论</div>${mdLite(rp.summary)}</div>`:(rp.points.length&&!(ax&&ax.execCards&&ax.execCards.length)?`<div class="pts"><div class="lab">数据要点汇总（工作台按数据自动整理）</div><ul>${rp.points.map(p=>`<li>${esc(p)}</li>`).join('')}</ul></div>`:''));
   const fname=dirSafe(rp.title);
   return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(rp.title)}</title>
 <style>
@@ -638,6 +674,7 @@ footer{border-top:1px solid var(--line);margin-top:44px;padding-top:12px;color:v
 @media (max-width:1000px){.report-layout{display:block;margin:28px auto;max-width:920px}.side-toc{display:none}.page .toc{display:block}}
 @media (max-width:720px){.report-layout{margin:0}.page{margin:0;padding:28px 16px;border-radius:0}.toc ol{columns:1}table.kpis td{display:block;width:auto;margin-bottom:6px}.bar{position:static;justify-content:flex-end;padding:8px 16px}}
 @media print{.report-table{overflow:visible}table.data th,table.data td{white-space:normal;overflow-wrap:anywhere}svg.hot,.atip,.side-toc{display:none!important}body{background:#fff}.report-layout{display:block;margin:0;max-width:none}.page .toc{display:block}.page [id]{scroll-margin-top:0}.page{margin:0;max-width:none;padding:0;box-shadow:none}.bar{display:none}.toc{break-after:page}h2.ch,h3,.sub,.why{break-after:avoid}img.chart,.ai,.pts,table.kpis{break-inside:avoid}table.data tr{break-inside:avoid}details.tb summary{display:none}a{color:inherit}}
+${'.ax-box{margin:18px 0}.ax-grid{width:100%;border-collapse:separate;border-spacing:10px;margin:0 -10px}.ax-card,.ax-col{background:var(--soft);border:1px solid var(--line);border-radius:8px;padding:12px 14px;vertical-align:top;width:50%}.ax3 .ax-col{width:33.33%}.ax-h{font-weight:700;font-size:14px;margin-bottom:6px}.ax-h span{font-weight:500;font-size:12px;color:var(--muted);margin-left:8px}.ax-card ul,.ax-col ul{margin:0;padding-left:18px}.ax-card li,.ax-col li{margin:3px 0;font-size:13px}.ax-card li:first-child{font-weight:600}.ax-col.opp .ax-h{color:#0b7a35}.ax-col.risk .ax-h{color:#9a6200}.ax-col.act .ax-h{color:var(--brand)}.ax-col .note,.ax-foot{color:var(--muted);font-size:12px;margin:4px 0 0}.ax-note{background:#f2f6fc;border-left:3px solid var(--brand);margin:6px 0 14px;padding:8px 14px;border-radius:0 6px 6px 0;font-size:13px}.ax-note b{color:var(--brand);margin-right:8px}.ax-closing h2.ch{margin-top:34px}@media (max-width:720px){.ax-grid,.ax-grid tbody,.ax-grid tr,.ax-card,.ax-col{display:block;width:auto}.ax-card,.ax-col{margin-bottom:8px}}@media print{.ax-card,.ax-col{break-inside:avoid}}'}
 @page{size:A4;margin:16mm 14mm}
 </style></head><body>
 <div class="bar no-word"><button onclick="window.print()">存为 PDF / 打印</button><button class="p" onclick="anydDownloadWord()">下载 Word</button></div>
@@ -649,6 +686,7 @@ ${rp.kpis?kpiTable(rp.kpis):''}
 <nav class="toc" aria-label="报告目录"><b>目录 · 点击标题跳转</b>${toc}</nav>
 <div id="report-summary">${summary}</div>
 ${body.join('\n')}
+${closeHtml}
 ${rp.errors.length?`<p class="scope">未生成的章节：${esc(rp.errors.join('；'))}</p>`:''}
 <footer>数据来源：${src} · 由 AnyD for GfK 生成 · 数字由工作台按所选口径计算；「解读」由智小能根据这些数字撰写，原因类判断为推断 · 仅限公司内部使用</footer>
 </div></div>
@@ -669,7 +707,7 @@ function anydWordDoc(doc){
   Array.prototype.forEach.call(d.querySelectorAll('details'),function(e){ var s=d.createElement('div'); s.innerHTML=e.innerHTML; e.replaceWith(s); });
   var css='body{font-family:"Microsoft YaHei","微软雅黑",sans-serif;font-size:10.5pt;line-height:1.6;color:#1d1d1f}h1{font-size:20pt}h2{font-size:15pt;border-bottom:1.5pt solid #1d1d1f;margin-top:18pt}h3{font-size:12.5pt;margin:12pt 0 2pt}'+
     '.kicker{color:#2a78d6;font-size:9pt;font-weight:bold}.meta,.sub,.scope,footer{color:#8a8882;font-size:9pt}.lab{font-weight:bold;font-size:9pt;color:#2a78d6}.ai{background:#f2f6fc;border-left:3pt solid #2a78d6;padding:4pt 8pt}'+
-    'table{border-collapse:collapse}table.data td,table.data th{border:.5pt solid #d6d4ce;padding:2pt 5pt;font-size:8.5pt;text-align:right}table.data th{background:#f6f5f2}table.kpis td{background:#f6f5f2;padding:4pt 8pt;border:2pt solid #fff}.kpis .v{font-size:14pt;font-weight:bold}.kpis .k,.kpis .c{font-size:8.5pt;color:#8a8882}.up{color:#0b7a35}.down{color:#d03b3b}li.warn{color:#9a6200}';
+    'table{border-collapse:collapse}table.data td,table.data th{border:.5pt solid #d6d4ce;padding:2pt 5pt;font-size:8.5pt;text-align:right}table.data th{background:#f6f5f2}table.kpis td{background:#f6f5f2;padding:4pt 8pt;border:2pt solid #fff}.kpis .v{font-size:14pt;font-weight:bold}.kpis .k,.kpis .c{font-size:8.5pt;color:#8a8882}.up{color:#0b7a35}.down{color:#d03b3b}li.warn{color:#9a6200}'+'table.ax-grid{border-collapse:separate;border-spacing:6pt;width:100%}td.ax-card,td.ax-col{background:#f6f5f2;border:.5pt solid #d6d4ce;padding:6pt 8pt;vertical-align:top;width:50%}table.ax3 td.ax-col{width:33%}.ax-h{font-weight:bold;font-size:10.5pt}.ax-h span{color:#8a8882;font-size:8.5pt;margin-left:6pt;font-weight:normal}td.opp .ax-h{color:#0b7a35}td.risk .ax-h{color:#9a6200}td.act .ax-h{color:#2a78d6}.ax-note{background:#f2f6fc;border-left:3pt solid #2a78d6;padding:3pt 8pt;font-size:9.5pt}.ax-note b{color:#2a78d6;margin-right:6pt}.ax-foot{color:#8a8882;font-size:8.5pt}';
   var html='<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-microsoft-com:office:word" xmlns="http://www.w3.org/TR/REC-html40"><head><meta charset="utf-8"><title>'+(d.title||'报告')+'</title><style>'+css+'</style></head><body>'+d.body.innerHTML+'</body></html>';
   var b64=function(s){ var u=new TextEncoder().encode(s), bin='', i; for(i=0;i<u.length;i+=32768) bin+=String.fromCharCode.apply(null,u.subarray(i,i+32768)); return btoa(bin); };
   var wrap=function(s){ return s.replace(/.{76}/g,'$&\r\n'); }, B='----=_AnyD_Report_Part';
@@ -688,9 +726,15 @@ function openReport(preset){
   $('#modalBody').innerHTML=`<h2>分析报告</h2>
   <p class="note" style="margin:0 0 12px">报告里的图和数字都按工作台当前的数据、市场（${esc(marketText())}）和分类口径计算。生成后可以预览、下载 HTML 或 Word；在预览页点「存为 PDF」得到 PDF。想要带解读的报告，可以在智小能里说「出一份……的分析报告」。</p>
   <div class="rp-opts">
-    <label class="rp-o"><input type="radio" name="rpType" value="full"${type==='full'?' checked':''}><span><b>全面诊断</b><em>按数据自动排章节：市场概况、竞争格局、产品结构、热销型号</em></span></label>
-    <div class="rp-sub" data-for="full"><label>期间 <select id="rpPeriod"><option value="lastyear">最近一个完整年</option><option value="mat">近 12 个月</option><option value="ytd">今年至今</option></select></label>
+    <label class="rp-o"><input type="radio" name="rpType" value="full"${type==='full'?' checked':''}><span><b>全面诊断</b><em>按数据自动排章节，覆盖大盘、竞争、形态结构、价格、规格、卖点配置、外观、新品、铺货与爆款，并自动生成执行摘要与行动建议</em></span></label>
+    <div class="rp-sub" data-for="full">
+      <div class="rp-tiers" role="radiogroup" aria-label="报告档位">${Object.keys(REPORT_TIERS).map(k=>`<label class="rp-tier"><input type="radio" name="rpTier" value="${k}"${k==='full'?' checked':''}><span><b>${esc(REPORT_TIERS[k].label)}${k==='full'?'（推荐）':''}</b><em>${esc(REPORT_TIERS[k].desc)}</em></span></label>`).join('')}</div>
+      <div class="rp-row"><label>期间 <select id="rpPeriod"><option value="lastyear">最近一个完整年</option><option value="mat">近 12 个月</option><option value="ytd"${defaultPeriod().preset==='ytd'?' selected':''}>今年至今</option></select></label>
       <label>重点关注（可选） <select id="rpFocus"><option value="">不设</option>${gv.map(v=>`<option${v==='Haier'?' selected':''}>${esc(v)}</option>`).join('')}</select></label></div>
+      <div class="rp-mods-h"><b>包含模块</b><span id="rpModCnt" class="note"></span></div>
+      <div class="rp-mods" id="rpMods">${MODULE_NAMES.map(m=>`<label class="rp-mod"><input type="checkbox" value="${esc(m)}"> ${esc(m)}</label>`).join('')}</div>
+      ${(()=>{ const lus=(typeof LINEUPS!=='undefined'?LINEUPS:[]).filter(x=>x.items&&x.items.length); return lus.length?`<div class="rp-lu" id="rpLineups"><div class="rp-mods-h"><b>并入已保存的产品对阵</b><span class="note">对阵图会作为报告末尾章节一起导出</span></div>${lus.map(x=>`<label class="rp-mod"><input type="checkbox" data-lu value="${esc(x.name)}"> ${esc(x.name)}（${x.items.length} 个系列）</label>`).join('')}<label class="rp-mod"><input type="checkbox" id="rpPk"> 同时含参数 PK 表</label></div>`:''; })()}
+    </div>
     <label class="rp-o"><input type="radio" name="rpType" value="folder"${type==='folder'?' checked':''}${fl.length?'':' disabled'}><span><b>主题</b><em>${fl.length?'主题里的每条常用分析各成一节（按主题的统一市场 / 期间）':'还没有常用分析'}</em></span></label>
     <div class="rp-sub" data-for="folder"><select id="rpFolder">${fl.map(([id,n])=>`<option value="${id}"${preset.folder===id?' selected':''}>${esc(n)}（${itemsIn(id||null).length} 条）</option>`).join('')}</select></div>
     <label class="rp-o"><input type="radio" name="rpType" value="items"${type==='items'?' checked':''}${LIB.items.length?'':' disabled'}><span><b>自选常用分析</b><em>勾选要放进报告的分析</em></span></label>
@@ -701,9 +745,14 @@ function openReport(preset){
   <div id="rpOut"></div>`;
   const sync=()=>{ const t=$('input[name=rpType]:checked').value; $$('.rp-sub').forEach(e=>e.hidden=e.dataset.for!==t); }; sync();
   $$('input[name=rpType]').forEach(r=>r.onchange=sync);
+  const modSync=()=>{ $('#rpModCnt').textContent=`已选 ${$$('#rpMods input:checked').length}/${MODULE_NAMES.length} 个模块`; };
+  const tierSync=()=>{ const k=($('input[name=rpTier]:checked')||{}).value||'full'; $$('#rpMods input').forEach(c=>{ c.checked=REPORT_TIERS[k].modules.includes(c.value); }); modSync(); };
+  $$('input[name=rpTier]').forEach(r=>r.onchange=tierSync); $$('#rpMods input').forEach(c=>c.onchange=modSync); tierSync();
   $('#rpGo').onclick=async()=>{
     const t=$('input[name=rpType]:checked').value, o={title:$('#rpTitle').value.trim()||undefined};
-    if(t==='full'){ o.type='full'; o.period={preset:$('#rpPeriod').value}; const f=$('#rpFocus').value; if(f) o.focus={field:'集团',value:f}; }
+    if(t==='full'){ o.type='full'; o.tier=$('input[name=rpTier]:checked').value; o.modules=$$('#rpMods input:checked').map(c=>c.value); if(!o.modules.length){ toast('请至少勾选一个模块'); return; }
+      o.period={preset:$('#rpPeriod').value}; const f=$('#rpFocus').value; if(f) o.focus={field:'集团',value:f};
+      const lu=$$('#rpLineups input[data-lu]:checked').map(c=>c.value); if(lu.length){ o.lineups=lu; o.includePk=!!($('#rpPk')&&$('#rpPk').checked); } }
     else if(t==='folder'){ o.type='folder'; o.folder=$('#rpFolder').value||null; o.folder=o.folder?folderName(o.folder):LOOSE; }
     else{ o.type='custom'; o.items=$$('.rp-items input:checked').map(x=>x.value); if(!o.items.length){ toast('请至少勾选一条常用分析'); return; } o.folder=o.items.length?folderName((LIB.items.find(x=>x.id===o.items[0])||{}).folder):LOOSE; }
     let rp; try{ rp=await makeReport(Object.assign({},o,{live:true})); }catch(e){ hideLoading(); alert('生成失败：'+e.message); return; }
@@ -730,7 +779,7 @@ function reportDone(rp,saved){
   $('#rpHtml').onclick=()=>exportOut('report',base+'.html',new Blob([rp.html],{type:'text/html'}),rp.folder);
   $('#rpDoc').onclick=()=>exportOut('report',base+'.doc',new Blob([anydWordDoc(rp.html)],{type:'application/msword'}),rp.folder);
 }
-const reportBrief=rp=>({sourceToken:rp.sourceToken,hasSummary:!!rp.summary,provenance:rp.provenance,title:rp.title,folder:rp.folder,period:rp.period,kpis:rp.kpis||null,errors:rp.errors,
+const reportBrief=rp=>({sourceToken:rp.sourceToken,hasSummary:!!rp.summary,provenance:rp.provenance,title:rp.title,folder:rp.folder,period:rp.period,kpis:rp.kpis||null,tier:rp.tier||null,autoSummary:rp.autoSummary||null,errors:rp.errors,
   sections:rp.sections.map((s,i)=>({index:i,chapter:s.chapter,title:s.title,period:s.period,view:s.view,facts:s.facts,table:s.table?s.table.slice(0,6):null,models:s.models,hasText:!!s.text}))});
 
 /* ============================== v15：报告页 ==============================
@@ -790,7 +839,7 @@ function liveTopicOf(r){ const fid=r.type==='folder'&&r.opts&&r.opts.folderId; r
 async function refreshReport(r){const fid=liveTopicOf(r),opts=fid?{type:'folder',folder:folderName(fid),folderId:fid}:r.snap?.length?snapOpts(r):r.opts;const title=r.name+'（更新 '+new Date().toLocaleString('zh-CN',{hour12:false})+'）';return ACTIONS.buildReport({...opts,title,texts:undefined,summary:undefined,show:true});}
 function upsertReport(o,rp){
   const idOf=n=>{ try{ return findItem(n).id; }catch(e){ return n; } };
-  const opts={type:rp.type,folder:o.folder,period:o.period,focus:o.focus,
+  const opts={type:rp.type,folder:o.folder,period:o.period,focus:o.focus,tier:o.tier,modules:o.modules,
     items:o.items?o.items.map(idOf):undefined,
     sections:o.sections?o.sections.map(s=>Object.assign({},s,s.analysis?{analysis:idOf(s.analysis)}:{},{text:undefined})):undefined};
   let r=REPORTS.find(x=>x.name===rp.title);
@@ -812,7 +861,7 @@ async function openReportById(id){
   finally{ REPORT_BUILDING=false; }
   if(curTab()==='report') renderReportTab();
 }
-const snapOpts=(r,x)=>Object.assign({type:'custom',folder:r.folder,title:r.name,texts:r.texts,summary:r.summary,sections:r.snap.map((s,i)=>s.lineupMatrix||s.pkTable?clone(s):({title:s.title,chapter:s.chapter,why:s.why,cfg:s.cfg,mkt:s.mkt,models:s.models,view:s.view,itemId:secItemId(r,i)}))},x||{});
+const snapOpts=(r,x)=>Object.assign({type:'custom',folder:r.folder,title:r.name,tier:r.opts&&r.opts.tier,focus:r.opts&&r.opts.focus,texts:r.texts,summary:r.summary,sections:r.snap.map((s,i)=>s.lineupMatrix||s.pkTable?clone(s):({title:s.title,chapter:s.chapter,why:s.why,cfg:s.cfg,mkt:s.mkt,models:s.models,view:s.view,itemId:secItemId(r,i)}))},x||{});
 /* 报告第 i 节来自哪条常用分析：3.4.1 起快照里记 itemId；更早的主题报告按「同主题、同名」找回 */
 function secItemId(r,i){ const s=r.snap&&r.snap[i]; if(!s) return null; if(s.itemId&&LIB.items.some(x=>x.id===s.itemId)) return s.itemId;
   const fid=r.type==='folder'&&r.opts&&r.opts.folderId; if(fid&&folderOf(fid)){ const it=itemsIn(fid).find(x=>x.name===s.title); if(it) return it.id; } return null; }
@@ -845,9 +894,9 @@ function renderReportTab(){
   const r=REPORTS.find(x=>x.id===REPORT_SEL), lv=REPORT_LIVE;
   if(lv.error){ body.append(h('div',{class:'empty'},h('p',null,`「${r.name}」没法按当前数据生成：${lv.error}`),h('p',null,'原报告记录会保留；新版使用当前数据重新计算，不沿用旧解读。'),h('p',null,h('button',{class:'btn primary',onclick:()=>deleteReport(r,true)},'删除这份报告'),' ',h('button',{class:'btn',onclick:()=>refreshReport(r).catch(e=>alert(e.message))},'按当前数据生成新版')))); return; }
   const stale=r.dataSig&&r.dataSig!==dataSig();
-  const outline=reportOutline(lv.sections,'rv-'),parts=[];
+  const outline=reportOutline(lv.sections,'rv-'),parts=[],closeHtml=axClosingHtml(lv.autoSummary,'rv-closing','rv-ch');
   lv.sections.forEach((s,i)=>{
-    const entry=outline[i];if(entry.chapter)parts.push(`<h2 class="rv-ch" id="${entry.chapter.id}">${esc(entry.chapter.label)}</h2>`);
+    const entry=outline[i];if(entry.chapter)parts.push(`<h2 class="rv-ch" id="${entry.chapter.id}">${esc(entry.chapter.label)}</h2>`+axNoteHtml(lv.autoSummary,s.chapter));
     const no=entry.label.split(' ')[0],txt=(r.texts||{})[s.title]||'',oldTxt=txt&&(r.staleTexts||{})[s.title];
     const editBtn=s.cfg||s.live?(stale?`<button class="btn sm" disabled title="历史快照报告不能单独修改一节：先点「按最新数据生成新版」">查看 / 修改</button>`:`<button class="btn sm" data-edit="${i}" title="在分析页查看这张图的完整设置和数据表，也可以修改（维度、指标、条件），保存后回到这一节；来自常用分析的会同步到看板">查看 / 修改</button>`):'';
     parts.push(`<section class="card rv-sec" id="${outline[i].id}" data-i="${i}"><div class="rv-sh"><div><h3>${no} ${esc(s.title)}</h3><p class="note">${esc(s.period)} · ${esc(s.market)}${s.viewTitle&&s.viewTitle!==s.title?' · '+esc(s.viewTitle):''}</p></div>${editBtn}</div>
@@ -866,11 +915,12 @@ function renderReportTab(){
     ${lv.sections.some(s=>trendShort(s.table))?`<div class="notice">这份报告由 3.6.0 或更早的版本生成，表格里「近 12 个月」一列只存了最近 8 个月（旧版缺陷，其他数字不受影响）。点“按最新数据生成新版”可得到完整的月份。</div>`:''}
     ${stale?`<div class="notice">这份报告生成于 ${esc(String(r.updatedAt||'').slice(0,10))}，之后数据或分类口径有变化：这里保留生成时的图、表、数字和解读，不会自动替换。历史图为静态快照；点“按最新数据生成新版”可重新分析。</div>`:''}
     ${lv.kpis?kpiTable(lv.kpis):''}
+    ${axExecHtml(lv.autoSummary)}
     <div class="rv-ai rv-sum" id="rv-summary"><div class="lab">核心结论</div><div class="rv-ed" contenteditable="true" data-k="__summary" data-ph="点这里写核心结论，或让智小能写">${r.summary?mdLite(r.summary):''}</div></div>
-    ${!r.summary&&lv.points.length?`<div class="rv-pts"><div class="lab">数据要点汇总（工作台按数据自动整理）</div><ul>${lv.points.map(p=>`<li>${esc(p)}</li>`).join('')}</ul></div>`:''}
-    ${parts.join('')}${lv.errors.length?`<p class="note">未生成的章节：${esc(lv.errors.join('；'))}</p>`:''}`;
+    ${!r.summary&&lv.points.length&&!(lv.autoSummary&&lv.autoSummary.execCards&&lv.autoSummary.execCards.length)?`<div class="rv-pts"><div class="lab">数据要点汇总（工作台按数据自动整理）</div><ul>${lv.points.map(p=>`<li>${esc(p)}</li>`).join('')}</ul></div>`:''}
+    ${parts.join('')}${closeHtml}${lv.errors.length?`<p class="note">未生成的章节：${esc(lv.errors.join('；'))}</p>`:''}`;
   syncWorkspaceNav('report');
-  if(nav){nav.innerHTML='<b>本报告目录</b>'+reportToc(outline,'rv-top','rv-summary');nav.hidden=false;REPORT_NAV_CLEANUP=reportNavigation(nav,body);}
+  if(nav){nav.innerHTML='<b>本报告目录</b>'+reportToc(outline,'rv-top','rv-summary',closeHtml?'rv-closing':null);nav.hidden=false;REPORT_NAV_CLEANUP=reportNavigation(nav,body);}
   if(REPORT_SCROLL!=null){ const el=$('#rv-s'+REPORT_SCROLL); REPORT_SCROLL=null; if(el) setTimeout(()=>el.scrollIntoView({block:'start'}),0); }
   // 可交互的图
   const T=tokens();

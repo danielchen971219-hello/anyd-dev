@@ -638,6 +638,21 @@ body.shot #chartCard{box-shadow:none}
 .rp-sub{display:flex;gap:14px;flex-wrap:wrap;padding:2px 10px 6px 34px;font-size:12.5px}
 .rp-sub select{margin-left:4px}
 .rp-items{flex-direction:column;gap:3px;max-height:180px;overflow:auto}
+.rp-tiers{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;width:100%}
+.rp-tier{display:flex;align-items:flex-start;gap:7px;padding:8px 10px;border:1px solid var(--border);border-radius:var(--r-sm);background:var(--surface);cursor:pointer;transition:border-color 150ms var(--ease),background-color 150ms var(--ease)}
+.rp-tier:hover{border-color:var(--border-2)}
+.rp-tier:has(input:checked){border-color:var(--accent);background:var(--accent-soft)}
+.rp-tier input{margin-top:3px;flex-shrink:0}
+.rp-tier b{display:block;font-size:var(--fs-xs);font-weight:650;color:var(--ink)}
+.rp-tier em{display:block;font-style:normal;font-size:11.5px;line-height:1.4;color:var(--muted);margin-top:2px}
+.rp-row{display:flex;align-items:center;gap:14px;flex-wrap:wrap;width:100%;margin-top:4px}
+.rp-mods-h{display:flex;align-items:baseline;justify-content:space-between;gap:8px;width:100%;margin-top:6px}
+.rp-mods-h b{font-size:var(--fs-xs);color:var(--ink-2)}
+.rp-mods{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;width:100%}
+.rp-mod{display:flex;align-items:center;gap:5px;padding:4px 8px;border:1px solid var(--border);border-radius:var(--r-sm);background:var(--surface-2);font-size:var(--fs-xs);cursor:pointer;white-space:nowrap}
+.rp-mod:has(input:checked){border-color:var(--accent-line);background:var(--accent-soft);color:var(--accent);font-weight:600}
+.rp-lu{display:flex;flex-wrap:wrap;gap:6px;width:100%;margin-top:4px;padding-top:8px;border-top:1px solid var(--grid)}
+@media (max-width:720px){.rp-tiers{grid-template-columns:1fr}.rp-mods{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .board-acts{display:flex;gap:6px}
 
 /* v15：报告页 */
@@ -668,6 +683,32 @@ body.shot #chartCard{box-shadow:none}
 .rv-scope{margin:8px 0 0}
 @media (max-width:900px){.rv{grid-template-columns:1fr}.rv-list{position:static;max-height:none}.rv-body table.kpis td{display:block;margin-bottom:6px}}
 .rv-body table.kpis td{text-align:left}
+
+/* v4.18：报告三层自动总结（执行摘要 4 卡片 + 章首要点 + 机会/风险/行动收口） */
+.rv-body .ax-box{margin:14px 0}
+.rv-body .ax-box>.lab{font-size:var(--fs-xs);font-weight:700;color:var(--accent);margin-bottom:6px}
+.rv-body table.ax-grid{width:100%;border-collapse:separate;border-spacing:10px;margin:0 -10px}
+.rv-body table.ax-grid td{position:static;background:var(--surface);border:1px solid var(--border);border-radius:var(--r-md);padding:12px 14px;vertical-align:top;width:50%;max-width:none;white-space:normal;text-align:left;overflow:visible;box-shadow:var(--shadow-sm)}
+.rv-body table.ax-grid.ax3 td{width:33.33%}
+.rv-body td.ax-empty{border:0!important;background:transparent!important;box-shadow:none!important}
+.rv-body .ax-h{display:flex;align-items:baseline;justify-content:space-between;gap:8px;font-weight:700;font-size:14px;color:var(--ink);margin-bottom:6px;padding-bottom:5px;border-bottom:1px solid var(--grid)}
+.rv-body .ax-h span{font-weight:600;font-size:11.5px;color:var(--accent);background:var(--accent-soft);padding:1px 7px;border-radius:999px;white-space:nowrap}
+.rv-body .ax-card ul,.rv-body .ax-col ul{margin:0;padding-left:16px;display:flex;flex-direction:column;gap:4px}
+.rv-body .ax-card li,.rv-body .ax-col li{font-size:12.5px;line-height:1.5;color:var(--ink-2)}
+.rv-body .ax-card li:first-child{color:var(--ink);font-weight:600}
+.rv-body .ax-note{margin:8px 0 12px;padding:8px 12px;border-left:3px solid var(--accent);border-radius:0 var(--r-sm) var(--r-sm) 0;background:color-mix(in srgb,var(--accent) 5%,var(--surface));font-size:13px;color:var(--ink);line-height:1.55}
+.rv-body .ax-note b{color:var(--accent);margin-right:8px}
+.rv-body .ax-col.opp{border-top:3px solid var(--up)}
+.rv-body .ax-col.risk{border-top:3px solid #d97706}
+.rv-body .ax-col.act{border-top:3px solid var(--accent)}
+.rv-body .ax-col.opp .ax-h{color:var(--up)}
+.rv-body .ax-col.risk .ax-h{color:#b45309}
+[data-theme="dark"] .rv-body .ax-col.risk .ax-h{color:#fbbf24}
+.rv-body .ax-col.act .ax-h{color:var(--accent)}
+.rv-body .ax-foot{margin:4px 0 0;color:var(--muted);font-size:var(--fs-xs)}
+@media (max-width:900px){
+  .rv-body table.ax-grid,.rv-body table.ax-grid tbody,.rv-body table.ax-grid tr,.rv-body table.ax-grid td,.rv-body table.ax-grid.ax3 td{display:block;width:100%!important;margin-bottom:8px}
+}
 
 /* 报告目录：与报告列表同侧，正文保留原来的阅读宽度。 */
 .rv-list{display:flex;flex-direction:column;min-height:0;min-width:0}
@@ -1878,6 +1919,7 @@ body.ov-present .ov-toolbar{display:none}
 }
 
 @media (prefers-color-scheme:dark){
+  :root:not([data-theme="light"]) .rv-body .ax-col.risk .ax-h{color:#fbbf24}
   :root:not([data-theme="light"]) .ov-seg-btn.on{box-shadow:0 1px 3px rgba(0,0,0,.4)}
   :root:not([data-theme="light"]) .ov-map-warn{color:#fcd34d;background:rgba(180,83,9,.16);border-color:rgba(251,191,36,.35)}
   :root:not([data-theme="light"]) .lu-card:hover,:root:not([data-theme="light"]) .lu-card:focus-within{box-shadow:0 4px 14px rgba(0,0,0,.38)}

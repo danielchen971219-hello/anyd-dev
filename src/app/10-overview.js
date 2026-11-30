@@ -1,10 +1,15 @@
 /* ===== BEGIN 10-overview.js ===== */
 /* AnyD 应用模块 · 10-overview.js — 国家/区域大盘分析故事板、离线交互地图、核心 KPI、诊断矩阵、分析图插入与 PNG/PPT 导出 */
 
-const OV = { market:'ALL', period:null, compare:'yoy', metric:'units', mapStyle:'political', focus:'', present:false };
+const OV = { market:'ALL', period:null, compare:'yoy', metric:'units', shareMode:'', mapStyle:'political', focus:'', present:false };
 const OV_CHARTS = [];
 let OV_MAP_CHART = null;
 let OV_LAST_DATA = null;
+
+const OV_SHARE_MODES = [
+  ['units','量份额'],
+  ['eur','额份额'],
+];
 
 const OV_MAP_STYLES = [
   ['political','政区定位'],
@@ -25,6 +30,27 @@ const OV_PERIODS = [
   ['lastyear','去年全年'],
   ['all','全部'],
 ];
+
+function ovShareMode(){
+  if(!DS || !DS.cols.EUR) return 'units';
+  const cur = OV.shareMode || ls.get('overviewShareMode', 'units');
+  return cur === 'eur' ? 'eur' : 'units';
+}
+function ovSetShareMode(mode){
+  const next = (mode === 'eur' && DS && DS.cols.EUR) ? 'eur' : 'units';
+  OV.shareMode = next;
+  ls.set('overviewShareMode', next);
+  if(next === 'eur' && OV.metric === 'units') OV.metric = 'eur';
+  else if(next === 'units' && OV.metric === 'eur') OV.metric = 'units';
+  return next;
+}
+function ovMetricMeta(mKey, sm){
+  const base = OV_METRICS.find(m => m[0] === mKey) || OV_METRICS[0];
+  const byE = (sm || ovShareMode()) === 'eur' && DS && DS.cols.EUR;
+  if(base[0] === 'focusShare') return ['focusShare', byE ? '关注额份额' : '关注量份额', 'pct'];
+  if(base[0] === 'yoy') return ['yoy', byE ? '销额同比' : '销量同比', 'gr'];
+  return base;
+}
 
 /* ---------- 持久化：按国家/区域保存已插入分析图与汇报备注 ---------- */
 function ovPinsMap(){
@@ -86,32 +112,44 @@ function withOvMarket(mkt, fn){
 }
 
 /* ---------- 大盘计算引擎：多国地图指标 + 单国/区域 6 KPI + 结构洞察 + 4 诊断图 ---------- */
-function ovCalcMarketSnapshot(mkt, per, lo, hi, off, hasPrev, fk, focusVal){
+function ovCalcMarketSnapshot(mkt, per, lo, hi, off, hasPrev, fk, focusVal, shareMode){
   return withOvMarket(mkt, () => {
-    const baseCfg = Object.assign(clone(DEFAULT), {period: per, compare: 'none', filters: []});
+    const byE = shareMode === 'eur' && !!DS.cols.EUR;
+    const m = byE ? 'eur' : 'units';
+    const baseCfg = Object.assign(clone(DEFAULT), {measure: m, period: per, compare: 'none', filters: []});
     const cur = kpiCalc(baseCfg, lo, hi, 0);
     const prev = hasPrev ? kpiCalc(baseCfg, lo - off, hi - off, off) : null;
     const gr = (a, b) => prev && b > 0 ? a / b - 1 : NaN;
     const primCur = fk ? primacyStats(baseCfg, fk, 0, false) : null;
     const primPrev = fk && hasPrev ? primacyStats(baseCfg, fk, off, false) : null;
+    const primAlt = fk && DS.cols.EUR ? primacyStats(Object.assign({}, baseCfg, {measure: byE ? 'units' : 'eur'}), fk, 0, false) : null;
     const pNow = primCur && primCur.map.get('*');
     const pOld = primPrev && primPrev.map.get('*');
+    const pAlt = primAlt && primAlt.map.get('*');
     const fv = focusVal || (pNow && pNow.first ? pNow.first.l : '');
-    const findShare = (pObj, totU) => {
-      if(!pObj || !fv || !(totU > 0)) return {share: NaN, rank: 0, units: 0};
+    const findShare = (pObj, tot) => {
+      if(!pObj || !fv || !(tot > 0)) return {share: NaN, rank: 0, val: 0};
       const idx = (pObj.all || []).findIndex(x => String(x.l).toLowerCase() === String(fv).toLowerCase());
-      if(idx < 0) return {share: 0, rank: 0, units: 0};
-      return {share: pObj.all[idx].v / totU, rank: idx + 1, units: pObj.all[idx].v};
+      if(idx < 0) return {share: 0, rank: 0, val: 0};
+      return {share: pObj.all[idx].v / tot, rank: idx + 1, val: pObj.all[idx].v};
     };
-    const fNow = findShare(pNow, cur.u);
-    const fOld = prev ? findShare(pOld, prev.u) : {share: NaN, rank: 0, units: 0};
+    const totCur = byE ? cur.e : cur.u;
+    const totPrev = prev ? (byE ? prev.e : prev.u) : 0;
+    const totAlt = byE ? cur.u : cur.e;
+    const fNow = findShare(pNow, totCur);
+    const fOld = prev ? findShare(pOld, totPrev) : {share: NaN, rank: 0, val: 0};
+    const fAlt = pAlt ? findShare(pAlt, totAlt) : {share: NaN, rank: 0, val: 0};
     const upm = cur.models > 0 ? cur.u / cur.models : NaN;
     const prevUpm = prev && prev.models > 0 ? prev.u / prev.models : NaN;
+    const yoy = gr(cur.u, prev && prev.u);
+    const eYoy = gr(cur.e, prev && prev.e);
     return {
       market: mkt,
+      shareMode: m,
       u: cur.u, units: cur.u, e: cur.e, eur: cur.e, asp: cur.asp, models: cur.models, brands: cur.brands, upm,
-      yoy: gr(cur.u, prev && prev.u),
-      eYoy: gr(cur.e, prev && prev.e),
+      yoy,
+      eYoy,
+      activeYoy: byE ? eYoy : yoy,
       aspYoy: gr(cur.asp, prev && prev.asp),
       modelsYoy: gr(cur.models, prev && prev.models),
       upmYoy: gr(upm, prevUpm),
@@ -119,6 +157,11 @@ function ovCalcMarketSnapshot(mkt, per, lo, hi, off, hasPrev, fk, focusVal){
       focusShare: fNow.share,
       focusRank: fNow.rank,
       focusShareChg: Number.isFinite(fNow.share) && Number.isFinite(fOld.share) ? fNow.share - fOld.share : NaN,
+      focusShareU: byE ? fAlt.share : fNow.share,
+      focusShareE: DS.cols.EUR ? (byE ? fNow.share : fAlt.share) : NaN,
+      altFocusShare: DS.cols.EUR ? fAlt.share : NaN,
+      altFocusRank: DS.cols.EUR ? fAlt.rank : 0,
+      altFocusLabel: DS.cols.EUR ? (byE ? '量份额' : '额份额') : '',
       prim: pNow || null,
       primPrev: pOld || null,
       topGroup: pNow && pNow.first ? pNow.first.l : '',
@@ -127,13 +170,14 @@ function ovCalcMarketSnapshot(mkt, per, lo, hi, off, hasPrev, fk, focusVal){
   });
 }
 
-function ovComputeStructure(mkt, per){
+function ovComputeStructure(mkt, per, shareMode){
   return withOvMarket(mkt, () => {
+    const m = (shareMode === 'eur' && DS.cols.EUR) ? 'eur' : 'units';
     const chips = [];
     const topDim = (key, label) => {
       if(!F(key)) return null;
       try{
-        const r = compute(normCfg({measure:'units', show:'pct_total', x:key, s:null, compare:'none', period:per, topX:10, sort:'value', filters:[]}));
+        const r = compute(normCfg({measure: m, show:'pct_total', x:key, s:null, compare:'none', period:per, topX:10, sort:'value', filters:[]}));
         const list = r.sel.x.labels.map((l, i) => ({l, v: r.cur.vx[i], raw: r.cur.rawx[i]})).filter(d => d.l !== OTHER && d.l !== EMPTY && Number.isFinite(d.v) && d.v > 0);
         if(!list.length) return null;
         list.sort((a, b) => b.v - a.v);
@@ -161,72 +205,78 @@ function ovComputeStructure(mkt, per){
   });
 }
 
-function ovBuildBullets(snap, struct, countries, targetMkt, cmpLabel){
+function ovBuildBullets(snap, struct, countries, targetMkt, cmpLabel, shareMode){
   const out = [];
+  const byE = shareMode === 'eur' && !!DS.cols.EUR;
+  const mLbl = byE ? '额' : '量';
   const name = targetMkt === 'ALL' ? (countries.length > 1 ? `全部 ${countries.length} 个市场` : (countries[0]?.market || '当前市场')) : targetMkt;
   // 1. 大盘规模与均价走势
   const scaleParts = [`销量 ${fmt(snap.u, 'int', true)} 台` + (Number.isFinite(snap.yoy) ? `（${cmpLabel} ${fmt(snap.yoy, 'gr')}）` : '')];
   if(DS.cols.EUR && Number.isFinite(snap.e)) scaleParts.push(`销售额 ${fmt(snap.e, 'eur', true)}` + (Number.isFinite(snap.eYoy) ? `（${fmt(snap.eYoy, 'gr')}）` : ''));
   if(DS.cols.EUR && Number.isFinite(snap.asp)) scaleParts.push(`均价 ${fmt(snap.asp, 'eur0')}` + (Number.isFinite(snap.aspYoy) ? `（${fmt(snap.aspYoy, 'gr')}）` : ''));
+  const valOf = c => byE ? (c.e || 0) : (c.u || 0);
   if(targetMkt === 'ALL' && countries.length > 1){
-    const byU = countries.slice().sort((a, b) => (b.u || 0) - (a.u || 0));
-    const share0 = snap.u > 0 ? byU[0].u / snap.u : NaN;
-    out.push(`${name}整体${scaleParts.join('，')}；第一大市场为 ${byU[0].market}（占总量 ${fmt(share0, 'pct', true)}）。`);
+    const ranked = countries.slice().sort((a, b) => valOf(b) - valOf(a));
+    const tot = valOf(snap);
+    const share0 = tot > 0 ? valOf(ranked[0]) / tot : NaN;
+    out.push(`${name}整体${scaleParts.join('，')}；第一大市场为 ${ranked[0].market}（占总${mLbl} ${fmt(share0, 'pct', true)}）。`);
   }else if(targetMkt !== 'ALL' && countries.length > 1){
-    const totU = countries.reduce((s, c) => s + (c.u || 0), 0);
-    const share = totU > 0 ? snap.u / totU : NaN;
-    const rankU = countries.slice().sort((a, b) => (b.u || 0) - (a.u || 0)).findIndex(c => c.market === targetMkt) + 1;
-    out.push(`${name}${scaleParts.join('，')}；占整体区域销量 ${fmt(share, 'pct', true)}（规模排第 ${rankU}/${countries.length}）。`);
+    const tot = countries.reduce((s, c) => s + valOf(c), 0);
+    const share = tot > 0 ? valOf(snap) / tot : NaN;
+    const rankM = countries.slice().sort((a, b) => valOf(b) - valOf(a)).findIndex(c => c.market === targetMkt) + 1;
+    out.push(`${name}${scaleParts.join('，')}；占整体区域${byE ? '销额' : '销量'} ${fmt(share, 'pct', true)}（规模排第 ${rankM}/${countries.length}）。`);
   }else{
     out.push(`${name}${scaleParts.join('，')}。`);
   }
   // 2. 竞争格局与关注品牌表现
   if(snap.prim && snap.prim.first){
     const p1 = snap.prim.first, p2 = snap.prim.second;
-    let line = `竞争格局：${p1.l} 居首位（份额 ${fmt(p1.share, 'pct')}）`;
+    let line = `竞争格局（${byE ? '销额' : '销量'}口径）：${p1.l} 居首位（${mLbl}份额 ${fmt(p1.share, 'pct')}）`;
     if(p2 && Number.isFinite(snap.prim.ratio)) line += `，领先第二名 ${p2.l}（${fmt(p2.share, 'pct')}）${fmt(snap.prim.ratio, 'x1')} 倍`;
     if(snap.focusVal && Number.isFinite(snap.focusShare)){
       const chgTxt = Number.isFinite(snap.focusShareChg) ? `，${cmpLabel} ${fmt(snap.focusShareChg, 'pp')}` : '';
-      if(String(snap.focusVal).toLowerCase() === String(p1.l).toLowerCase()) line += `；关注对象 ${snap.focusVal} 稳居第 1（${chgTxt ? chgTxt.slice(1) : '份额 ' + fmt(snap.focusShare, 'pct')}）`;
-      else line += `；关注对象 ${snap.focusVal} 排第 ${snap.focusRank || '–'}，份额 ${fmt(snap.focusShare, 'pct')}${chgTxt}`;
+      if(String(snap.focusVal).toLowerCase() === String(p1.l).toLowerCase()) line += `；关注对象 ${snap.focusVal} 稳居第 1（${chgTxt ? chgTxt.slice(1) : mLbl + '份额 ' + fmt(snap.focusShare, 'pct')}）`;
+      else line += `；关注对象 ${snap.focusVal} 排第 ${snap.focusRank || '–'}，${mLbl}份额 ${fmt(snap.focusShare, 'pct')}${chgTxt}`;
     }
     out.push(line + '。');
   }
   // 3. 品类与价格结构特征
   if(struct && struct.chips.length){
-    out.push('结构特征：' + struct.chips.map(c => `${c.k} ${c.v}`).join('；') + '。');
+    out.push(`结构特征（按${byE ? '销售额' : '销量'}）：` + struct.chips.map(c => `${c.k} ${c.v}`).join('；') + '。');
   }
   return out;
 }
 
-function ovStandardCharts(per, hasPrev, fk, focusVal){
+function ovStandardCharts(per, hasPrev, fk, focusVal, shareMode){
+  const byE = shareMode === 'eur' && !!DS.cols.EUR;
+  const m = byE ? 'eur' : 'units', mLbl = byE ? '额' : '量';
   const list = [];
   list.push({
-    id: 'std_trend', title: DS.cols.EUR ? '月度大盘走势（销量 + 均价）' : '月度销量走势',
-    cfg: normCfg({measure:'units', show:'value', x:'T_M', s:null, chart:'bar', compare:'none', extras: DS.cols.EUR ? ['asp'] : [], topX:0, sort:'auto', period: per, hl:''}),
+    id: 'std_trend', title: DS.cols.EUR ? (byE ? '月度大盘走势（销售额 + 均价）' : '月度大盘走势（销量 + 均价）') : '月度销量走势',
+    cfg: normCfg({measure: m, show:'value', x:'T_M', s:null, chart:'bar', compare:'none', extras: DS.cols.EUR ? ['asp'] : [], topX:0, sort:'auto', period: per, hl:''}),
   });
   if(fk){
     list.push({
-      id: 'std_comp', title: `头部${fieldName(fk)}竞争格局（份额${hasPrev ? ' + 同比变化' : ''}）`,
-      cfg: normCfg({measure:'units', show:'pct_total', x: fk, s:null, chart:'barh', compare:'none', extras: hasPrev ? ['sharechg'] : (DS.cols.EUR ? ['asp'] : []), topX:8, sort:'value', period: per, hl: focusVal}),
+      id: 'std_comp', title: `头部${fieldName(fk)}竞争格局（${mLbl}份额${hasPrev ? ' + 同比变化' : ''}）`,
+      cfg: normCfg({measure: m, show:'pct_total', x: fk, s:null, chart:'barh', compare:'none', extras: hasPrev ? ['sharechg'] : (DS.cols.EUR ? ['asp'] : []), topX:8, sort:'value', period: per, hl: focusVal}),
     });
   }
   if(F('SEGG') && F('FB')){
     list.push({
-      id: 'std_cat', title: '分类大类 × 独立 / 嵌入式结构',
-      cfg: normCfg({measure:'units', show:'pct_total', x:'SEGG', s:'FB', chart:'stackh', compare:'none', extras:[], topX:10, topS:4, sort:'auto', period: per, hl:''}),
+      id: 'std_cat', title: `分类大类 × 独立 / 嵌入式结构（按${mLbl}）`,
+      cfg: normCfg({measure: m, show:'pct_total', x:'SEGG', s:'FB', chart:'stackh', compare:'none', extras:[], topX:10, topS:4, sort:'auto', period: per, hl:''}),
     });
   }else if(F('SEG')){
     list.push({
-      id: 'std_cat', title: '分类结构占比',
-      cfg: normCfg({measure:'units', show:'pct_total', x:'SEG', s:null, chart:'barh', compare:'none', extras: hasPrev ? ['sharechg'] : [], topX:10, sort:'value', period: per, hl:''}),
+      id: 'std_cat', title: `分类结构占比（按${mLbl}）`,
+      cfg: normCfg({measure: m, show:'pct_total', x:'SEG', s:null, chart:'barh', compare:'none', extras: hasPrev ? ['sharechg'] : [], topX:10, sort:'value', period: per, hl:''}),
     });
   }
   const pbKey = F('PB') ? 'PB' : (F('PBAND') ? 'PBAND' : (F('ASP') ? 'ASP' : (F('PRICE') ? 'PRICE' : null)));
   if(pbKey){
     list.push({
-      id: 'std_price', title: `${fieldName(pbKey)}分布${hasPrev ? '与同比变化' : ''}`,
-      cfg: normCfg({measure:'units', show:'pct_total', x: pbKey, s:null, chart:'bar', compare:'none', extras: hasPrev ? ['sharechg'] : [], topX:12, sort:'auto', period: per, hl:''}),
+      id: 'std_price', title: `${fieldName(pbKey)}分布（按${mLbl}）${hasPrev ? '与同比变化' : ''}`,
+      cfg: normCfg({measure: m, show:'pct_total', x: pbKey, s:null, chart:'bar', compare:'none', extras: hasPrev ? ['sharechg'] : [], topX:12, sort:'auto', period: per, hl:''}),
     });
   }
   return list;
@@ -237,6 +287,8 @@ function computeOverviewData(){
   const markets = ovMarketList();
   const targetMkt = ovEffectiveMarket();
   OV.market = targetMkt;
+  const shareMode = ovShareMode();
+  OV.shareMode = shareMode;
   const per = ovEffectivePeriod();
   const [lo, hi] = resolvePeriod(per);
   const off = OV.compare === 'mom' ? (hi - lo + 1) : 12;
@@ -244,26 +296,26 @@ function computeOverviewData(){
   const cmpLabel = OV.compare === 'mom' ? '环比' : '同比';
   const fk = ovFocusField();
   // 先算整体排名以决定默认 focus
-  const baseAll = withOvMarket('ALL', () => fk ? primacyStats(Object.assign(clone(DEFAULT), {period: per, filters: []}), fk, 0, false) : null);
+  const baseAll = withOvMarket('ALL', () => fk ? primacyStats(Object.assign(clone(DEFAULT), {measure: shareMode, period: per, filters: []}), fk, 0, false) : null);
   const rankAll = baseAll && baseAll.map.get('*') ? baseAll.map.get('*').all : [];
   const focusVal = ovResolveFocus(fk, rankAll);
   OV.focus = focusVal;
 
   const countries = markets.map(m => {
-    const snap = ovCalcMarketSnapshot(m, per, lo, hi, off, hasPrev, fk, focusVal);
+    const snap = ovCalcMarketSnapshot(m, per, lo, hi, off, hasPrev, fk, focusVal, shareMode);
     const geo = typeof AnyDGeo !== 'undefined' ? AnyDGeo.resolveCountry(m) : null;
     return Object.assign(snap, {geo});
   });
   const activeSnap = targetMkt === 'ALL'
-    ? ovCalcMarketSnapshot('ALL', per, lo, hi, off, hasPrev, fk, focusVal)
-    : (countries.find(c => c.market === targetMkt) || ovCalcMarketSnapshot(targetMkt, per, lo, hi, off, hasPrev, fk, focusVal));
-  const struct = ovComputeStructure(targetMkt, per);
-  const bullets = ovBuildBullets(activeSnap, struct, countries, targetMkt, cmpLabel);
-  const stdCharts = ovStandardCharts(per, hasPrev, fk, focusVal);
+    ? ovCalcMarketSnapshot('ALL', per, lo, hi, off, hasPrev, fk, focusVal, shareMode)
+    : (countries.find(c => c.market === targetMkt) || ovCalcMarketSnapshot(targetMkt, per, lo, hi, off, hasPrev, fk, focusVal, shareMode));
+  const struct = ovComputeStructure(targetMkt, per, shareMode);
+  const bullets = ovBuildBullets(activeSnap, struct, countries, targetMkt, cmpLabel, shareMode);
+  const stdCharts = ovStandardCharts(per, hasPrev, fk, focusVal, shareMode);
   const pins = (ovPinsMap()[targetMkt] || []).slice();
   const note = ovNotesMap()[targetMkt] || '';
   const data = {
-    markets, targetMkt, per, lo, hi, periodLabel: periodText(lo, hi), off, hasPrev, cmpLabel,
+    markets, targetMkt, shareMode, per, lo, hi, periodLabel: periodText(lo, hi), off, hasPrev, cmpLabel,
     fk, focusVal, focusList: ovFocusCandidates(fk),
     countries, snap: activeSnap, struct, bullets, stdCharts, pins, note,
   };
@@ -394,7 +446,7 @@ function buildOverviewMapOption(data, T, forExport){
   const geo = typeof AnyDGeo !== 'undefined' ? AnyDGeo : null;
   if(!geo) return null;
   const style = ['political','choropleth','bubble'].includes(OV.mapStyle) ? OV.mapStyle : 'political';
-  const metricMeta = OV_METRICS.find(m => m[0] === OV.metric) || OV_METRICS[0];
+  const metricMeta = ovMetricMeta(OV.metric, data.shareMode);
   const [mKey, mLabel, mFmt] = metricMeta;
   const rawNames = data.countries.map(c => c.market);
   const scope = geo.autoScope(rawNames);
@@ -405,7 +457,7 @@ function buildOverviewMapOption(data, T, forExport){
   const pinsAll = ovPinsMap();
 
   const mapped = data.countries.filter(c => c.geo).map(c => {
-    const val = c[mKey];
+    const val = mKey === 'yoy' ? c.activeYoy : c[mKey];
     const pinCnt = (pinsAll[c.market] || []).length;
     return {c, val: Number.isFinite(val) ? val : null, pinCnt, mapLabel: nameMap[c.geo.code] || c.market};
   });
@@ -586,11 +638,16 @@ function buildOverviewMapOption(data, T, forExport){
           return `<div class="tt-h">${esc(p.name)}</div><div class="tt-r"><span>当前数据暂无该国家记录</span></div>`;
         }
         const r = d._row;
+        const byE = data.shareMode === 'eur' && !!DS.cols.EUR, mLbl = byE ? '额' : '量';
+        const altHint = r.altFocusLabel && Number.isFinite(r.altFocusShare) ? ` · ${r.altFocusLabel} ${fmt(r.altFocusShare, 'pct')}` : '';
         const rows = [
           ttRow('销量', `${fmt(r.u, 'int', true)} 台${Number.isFinite(r.yoy) ? ' (' + fmt(r.yoy, 'gr') + ')' : ''}`),
-          ...(DS.cols.EUR ? [ttRow('销售额', fmt(r.e, 'eur', true)), ttRow('均价', fmt(r.asp, 'eur0'))] : []),
-          ...(r.focusVal && Number.isFinite(r.focusShare) ? [ttRow(`${r.focusVal} 份额`, `${fmt(r.focusShare, 'pct')}${r.focusRank ? ' (#' + r.focusRank + ')' : ''}`)] : []),
-          ...(r.topGroup ? [ttRow('市场第 1', `${r.topGroup} (${fmt(r.topGroupShare, 'pct', true)})`)] : []),
+          ...(DS.cols.EUR ? [
+            ttRow('销售额', `${fmt(r.e, 'eur', true)}${Number.isFinite(r.eYoy) ? ' (' + fmt(r.eYoy, 'gr') + ')' : ''}`),
+            ttRow('均价', fmt(r.asp, 'eur0')),
+          ] : []),
+          ...(r.focusVal && Number.isFinite(r.focusShare) ? [ttRow(`${r.focusVal} ${mLbl}份额`, `${fmt(r.focusShare, 'pct')}${r.focusRank ? ' (#' + r.focusRank + ')' : ''}${altHint}`)] : []),
+          ...(r.topGroup ? [ttRow(`市场第 1 (${mLbl})`, `${r.topGroup} (${fmt(r.topGroupShare, 'pct', true)})`)] : []),
           ...(d._pinCnt ? [ttRow('已插入分析图', `${d._pinCnt} 张`)] : []),
         ];
         const hint = data.targetMkt === r.market ? '再次点击返回区域总览' : '点击进入本国大盘解读';
@@ -834,9 +891,10 @@ async function exportOverviewPng(){
   // 标题区
   ctx.fillStyle = '#0f172a'; ctx.font = `700 28px ${ff}`;
   ctx.fillText(fullTitle, 44, 54);
-  const mMeta = OV_METRICS.find(m => m[0] === OV.metric) || OV_METRICS[0];
+  const mMeta = ovMetricMeta(OV.metric, data.shareMode);
+  const smLabel = data.shareMode === 'eur' ? '销售额份额' : '销售量份额';
   ctx.fillStyle = '#64748b'; ctx.font = `500 14px ${ff}`;
-  ctx.fillText(`地图着色：${mMeta[1]}  ·  关注对象：${data.focusVal || '全部'}  ·  对比：${data.cmpLabel}`, 44, 80);
+  ctx.fillText(`份额口径：${smLabel}  ·  地图着色：${mMeta[1]}  ·  关注对象：${data.focusVal || '全部'}  ·  对比：${data.cmpLabel}`, 44, 80);
 
   // 左：地图容器
   ctx.fillStyle = '#ffffff'; ctx.strokeStyle = '#e2e8f0'; ctx.lineWidth = 1.2;
@@ -948,10 +1006,11 @@ async function exportOverviewPptx(){
       }catch(e){ console.warn('PPT 采集图失败', item.title, e); }
     }
     operationStage(2, '正在组装 16:9 原生 PPTX…');
-    const mMeta = OV_METRICS.find(m => m[0] === OV.metric) || OV_METRICS[0];
+    const mMeta = ovMetricMeta(OV.metric, data.shareMode);
+    const smLabel = data.shareMode === 'eur' ? '销售额份额' : '销售量份额';
     const payload = {
       title: fullTitle,
-      subtitle: `${data.periodLabel}  ·  地图指标：${mMeta[1]}  ·  关注对象：${data.focusVal || '全部'}`,
+      subtitle: `${data.periodLabel}  ·  份额口径：${smLabel}  ·  地图指标：${mMeta[1]}  ·  关注对象：${data.focusVal || '全部'}`,
       market: targetTitle,
       period: data.periodLabel,
       mapPng,
@@ -971,7 +1030,11 @@ async function exportOverviewPptx(){
 /* ---------- 6 个核心 KPI 卡片数据 ---------- */
 function ovKpiTilesData(data){
   const s = data.snap, lbl = data.cmpLabel;
+  const byE = data.shareMode === 'eur' && !!DS.cols.EUR, mLbl = byE ? '额' : '量';
   const dirOf = v => !Number.isFinite(v) ? 'flat' : (v > 0.00005 ? 'up' : v < -0.00005 ? 'down' : 'flat');
+  const focusExtras = [];
+  if(s.focusRank) focusExtras.push(`行业排名第 ${s.focusRank}`);
+  if(s.altFocusLabel && Number.isFinite(s.altFocusShare)) focusExtras.push(`${s.altFocusLabel} ${fmt(s.altFocusShare, 'pct')}`);
   const tiles = [
     {
       label: '大盘销量',
@@ -995,15 +1058,15 @@ function ovKpiTilesData(data){
       extra: '销售额 ÷ 销量',
     },
     {
-      label: s.focusVal ? `${s.focusVal} 份额` : '关注份额',
+      label: s.focusVal ? `${s.focusVal} ${mLbl}份额` : `关注${mLbl}份额`,
       val: Number.isFinite(s.focusShare) ? fmt(s.focusShare, 'pct') : '—',
       sub: Number.isFinite(s.focusShareChg) ? `${lbl} ${fmt(s.focusShareChg, 'pp')}` : `${lbl} —`,
       dir: dirOf(s.focusShareChg),
-      extra: s.focusRank ? `行业排名第 ${s.focusRank}` : '',
+      extra: focusExtras.join(' · '),
       focus: true,
     },
     {
-      label: '竞争首位度',
+      label: `竞争首位度（按${mLbl}）`,
       val: s.prim && Number.isFinite(s.prim.ratio) ? fmt(s.prim.ratio, 'x1') + ' 倍' : '—',
       sub: s.prim && s.prim.first ? (s.prim.second ? `${s.prim.first.l} > ${s.prim.second.l}` : s.prim.first.l) : '—',
       dir: 'flat',
@@ -1024,30 +1087,31 @@ function ovKpiTilesData(data){
 let OV_TBL_SORT = {k: 'u', dir: -1};
 function ovRenderCountryTable(data){
   if(!data || data.targetMkt !== 'ALL' || !data.countries || data.countries.length < 2) return null;
+  const byE = data.shareMode === 'eur' && !!DS.cols.EUR, mLbl = byE ? '额' : '量';
+  const yoyCol = {k:'yoy', l:(byE ? '销额' : '销量') + data.cmpLabel, val: c => c.activeYoy, render: c => Number.isFinite(c.activeYoy) ? fmt(c.activeYoy, 'gr') : '—', cls: c => c.activeYoy > 0 ? 'up' : c.activeYoy < 0 ? 'down' : ''};
   const cols = [
     {k:'market', l:'国家 / 市场', align:'l', text:true, val: c => c.market, render: c => c.market},
     {k:'u', l:'销量', val: c => c.u, render: c => fmt(c.u, 'int', true)},
   ];
-  if(data.hasPrev){
-    cols.push({k:'yoy', l:`销量${data.cmpLabel}`, val: c => c.yoy, render: c => Number.isFinite(c.yoy) ? fmt(c.yoy, 'gr') : '—', cls: c => c.yoy > 0 ? 'up' : c.yoy < 0 ? 'down' : ''});
-  }
+  if(data.hasPrev && !byE) cols.push(yoyCol);
   if(DS.cols.EUR){
     cols.push({k:'e', l:'销售额', val: c => c.e, render: c => fmt(c.e, 'eur', true)});
+    if(data.hasPrev && byE) cols.push(yoyCol);
     cols.push({k:'asp', l:'均价', val: c => c.asp, render: c => fmt(c.asp, 'eur0')});
   }
   if(data.focusVal){
-    cols.push({k:'focusShare', l:`${data.focusVal}份额`, val: c => c.focusShare, render: c => Number.isFinite(c.focusShare) ? fmt(c.focusShare, 'pct') + (c.focusRank ? ` (#${c.focusRank})` : '') : '—'});
+    cols.push({k:'focusShare', l:`${data.focusVal}${mLbl}份额`, val: c => c.focusShare, render: c => Number.isFinite(c.focusShare) ? fmt(c.focusShare, 'pct') + (c.focusRank ? ` (#${c.focusRank})` : '') : '—'});
     if(data.hasPrev){
-      cols.push({k:'focusShareChg', l:`${data.focusVal}${data.cmpLabel}`, val: c => c.focusShareChg, render: c => Number.isFinite(c.focusShareChg) ? fmt(c.focusShareChg, 'pp') : '—', cls: c => c.focusShareChg > 0 ? 'up' : c.focusShareChg < 0 ? 'down' : ''});
+      cols.push({k:'focusShareChg', l:`${data.focusVal}${mLbl}${data.cmpLabel}`, val: c => c.focusShareChg, render: c => Number.isFinite(c.focusShareChg) ? fmt(c.focusShareChg, 'pp') : '—', cls: c => c.focusShareChg > 0 ? 'up' : c.focusShareChg < 0 ? 'down' : ''});
     }
   }
-  cols.push({k:'topGroup', l:'市场第 1', align:'l', val: c => c.topGroupShare, render: c => c.topGroup ? `${c.topGroup} (${fmt(c.topGroupShare, 'pct', true)})` : '—'});
-  cols.push({k:'primRatio', l:'首位度', val: c => c.prim && Number.isFinite(c.prim.ratio) ? c.prim.ratio : NaN, render: c => c.prim && Number.isFinite(c.prim.ratio) ? fmt(c.prim.ratio, 'x1') + 'x' : '—'});
+  cols.push({k:'topGroup', l:`市场第 1 (${mLbl})`, align:'l', val: c => c.topGroupShare, render: c => c.topGroup ? `${c.topGroup} (${fmt(c.topGroupShare, 'pct', true)})` : '—'});
+  cols.push({k:'primRatio', l:`首位度 (${mLbl})`, val: c => c.prim && Number.isFinite(c.prim.ratio) ? c.prim.ratio : NaN, render: c => c.prim && Number.isFinite(c.prim.ratio) ? fmt(c.prim.ratio, 'x1') + 'x' : '—'});
 
   if(!cols.some(x => x.k === OV_TBL_SORT.k)) OV_TBL_SORT = {k:'u', dir:-1};
   const card = h('section', {class:'card ov-ctbl-card'});
   const head = h('div', {class:'ov-ctbl-h'},
-    h('h3', null, `各国核心指标一览对比（${data.countries.length} 国）`),
+    h('h3', null, DS.cols.EUR ? `各国核心指标一览对比（${data.countries.length} 国 · ${mLbl}份额口径）` : `各国核心指标一览对比（${data.countries.length} 国）`),
     h('span', {class:'note'}, '点击表头可升降序排列 · 点击任意国家行切入单国红旗大盘'));
   const wrap = h('div', {class:'ov-ctbl-wrap'});
   const draw = () => {
@@ -1105,15 +1169,17 @@ function renderOverviewTab(){
   const T = tokens();
   const targetTitle = data.targetMkt === 'ALL' ? (data.markets.length > 1 ? `区域大盘总览（${data.markets.length} 国）` : (data.markets[0] || '大盘总览')) : `${data.targetMkt} · 国家大盘`;
 
+  const smLabel = data.shareMode === 'eur' ? '额份额口径' : '量份额口径';
+
   // 全屏演示顶栏（仅在 body.ov-present 时显示）
   const presBar = h('div', {class:'ov-pres-bar'},
-    h('div', {class:'ov-pres-tl'}, h('b', null, targetTitle), h('span', null, `${data.periodLabel} · 关注 ${data.focusVal || '全部'}`)),
+    h('div', {class:'ov-pres-tl'}, h('b', null, targetTitle), h('span', null, `${data.periodLabel}${DS.cols.EUR ? ' · ' + smLabel : ''} · 关注 ${data.focusVal || '全部'}`)),
     h('div', {class:'ov-pres-acts'},
       h('button', {class:'btn sm', onclick: () => exportOverviewPng()}, uiIcEl('image',14), '导出 PNG'),
       h('button', {class:'btn sm primary', onclick: () => exportOverviewPptx()}, uiIcEl('slides',14), '导出 PPT'),
       h('button', {class:'btn sm', onclick: () => setOverviewPresent(false)}, '退出全屏 (Esc)')));
 
-  // 顶部工具栏：国家胶囊 + 期间 + 地图指标 + 关注对象 + 插入/演示/导出
+  // 顶部工具栏：国家胶囊 + 份额口径 + 期间 + 地图指标 + 关注对象 + 插入/演示/导出
   const mktPills = h('div', {class:'ov-mkt-pills', role:'group', 'aria-label':'选择国家或区域'});
   const pinsAll = ovPinsMap();
   const addPill = (val, label) => {
@@ -1127,6 +1193,13 @@ function renderOverviewTab(){
   addPill('ALL', '全部区域');
   data.markets.forEach(m => addPill(m, m));
 
+  const shareSeg = DS.cols.EUR ? h('div', {class:'ov-map-seg', role:'group', 'aria-label':'大盘份额口径', title:'切换全页份额、结构占比与诊断图的计算口径（销售量 / 销售额）'},
+    ...OV_SHARE_MODES.map(([k, lb]) => h('button', {
+      type:'button',
+      class:'ov-seg-btn' + (data.shareMode === k ? ' on' : ''),
+      onclick: () => { if(data.shareMode !== k){ ovSetShareMode(k); renderOverviewTab(); } },
+    }, lb))) : null;
+
   const perSel = h('select', {class:'inp sm', title:'大盘统计期间', onchange: e => { OV.period = {k: e.target.value}; renderOverviewTab(); }});
   const curPerK = data.per.k;
   OV_PERIODS.forEach(([v, l]) => perSel.append(h('option', {value: v, selected: curPerK === v}, l)));
@@ -1135,10 +1208,10 @@ function renderOverviewTab(){
   }
 
   const metSel = h('select', {class:'inp sm', title:'地图着色指标', onchange: e => { OV.metric = e.target.value; renderOverviewTab(); }});
-  OV_METRICS.forEach(([v, l]) => {
+  OV_METRICS.forEach(([v]) => {
     if((v === 'eur' || v === 'asp') && !DS.cols.EUR) return;
     if(v === 'yoy' && !data.hasPrev) return;
-    metSel.append(h('option', {value: v, selected: OV.metric === v}, '地图：' + l));
+    metSel.append(h('option', {value: v, selected: OV.metric === v}, '地图：' + ovMetricMeta(v, data.shareMode)[1]));
   });
 
   const focusSel = data.focusList.length ? h('select', {class:'inp sm', title:'关注集团 / 品牌', onchange: e => { OV.focus = e.target.value; renderOverviewTab(); }}) : null;
@@ -1150,6 +1223,7 @@ function renderOverviewTab(){
     h('div', {class:'ov-tb-row'},
       mktPills,
       h('span', {class:'sp'}),
+      shareSeg,
       perSel,
       metSel,
       focusSel,
@@ -1160,7 +1234,7 @@ function renderOverviewTab(){
 
   // Hero 双栏：左 交互国家地图 + 右 国家故事卡
   const mapCard = h('section', {class:'card ov-map-card'});
-  const mMeta = OV_METRICS.find(m => m[0] === OV.metric) || OV_METRICS[0];
+  const mMeta = ovMetricMeta(OV.metric, data.shareMode);
   const mapStyleSeg = h('div', {class:'ov-map-seg', role:'group', 'aria-label':'地图表现形式'},
     ...OV_MAP_STYLES.map(([k, lb]) => h('button', {
       type:'button',
@@ -1192,9 +1266,9 @@ function renderOverviewTab(){
   const storyTop = h('div', {class:'ov-story-head'},
     h('div', null,
       h('h2', null, targetTitle),
-      h('div', {class:'ov-story-sub'}, `${data.periodLabel} · ${data.cmpLabel}视角`)),
+      h('div', {class:'ov-story-sub'}, `${data.periodLabel} · ${data.cmpLabel}视角${DS.cols.EUR ? ' · ' + smLabel : ''}`)),
     h('div', {class:'ov-story-links'},
-      h('button', {class:'btn sm ghost', title:'带当前国家跳转到分析页', onclick: () => ovJumpToExplore(data.targetMkt, null)}, '去分析页 ↗'),
+      h('button', {class:'btn sm ghost', title:'带当前国家和份额口径跳转到分析页', onclick: () => ovJumpToExplore(data.targetMkt, STATE ? Object.assign(clone(STATE), {measure: data.shareMode}) : {measure: data.shareMode})}, '去分析页 ↗'),
       DS.cols.MODEL ? h('button', {class:'btn sm ghost', title:'带当前国家跳转到产品对阵页', onclick: () => ovJumpToLineup(data.targetMkt, data.per)}, '去对阵页 ↗') : null));
 
   const bulletList = h('ul', {class:'ov-bullets'}, ...data.bullets.map(t => h('li', null, t)));
@@ -1231,7 +1305,7 @@ function renderOverviewTab(){
           type:'button',
           class:'ov-chip',
           title: `点击在分析页按「${c.k}」下钻查看`,
-          onclick: () => ovJumpToExplore(data.targetMkt, {measure:'units', show:'pct_total', x: c.dim, s:null, period: data.per, compare:'none', extras: data.hasPrev ? ['sharechg'] : []}),
+          onclick: () => ovJumpToExplore(data.targetMkt, {measure: data.shareMode, show:'pct_total', x: c.dim, s:null, period: data.per, compare:'none', extras: data.hasPrev ? ['sharechg'] : []}),
         }, h('span', null, c.k), h('b', null, c.v))))
     : null;
 
@@ -1324,6 +1398,12 @@ ACTIONS.showOverview = c => {
     else if(c.period.preset) OV.period = {k: c.period.preset};
     else if(c.period.from){ const a = parseYM(c.period.from), b = parseYM(c.period.to || c.period.from); if(a && b) OV.period = {k:'custom', from: Math.min(a, b), to: Math.max(a, b)}; }
   }
+  if(c.shareMode != null){
+    const raw = String(c.shareMode).trim().toLowerCase();
+    if(['eur','revenue','value','amount','销售额','销额','额','额份额','销售额份额'].includes(raw)) ovSetShareMode('eur');
+    else if(['units','unit','volume','qty','销量','销售量','量','量份额','销售量份额'].includes(raw)) ovSetShareMode('units');
+    else throw new Error(`无效的份额口径「${c.shareMode}」，可选：units（量份额）/ eur（额份额）`);
+  }
   if(c.metric && OV_METRICS.some(m => m[0] === c.metric)) OV.metric = c.metric;
   if(c.mapStyle && OV_MAP_STYLES.some(m => m[0] === c.mapStyle)) OV.mapStyle = c.mapStyle;
   if(c.compare === 'mom' || c.compare === 'yoy') OV.compare = c.compare;
@@ -1339,10 +1419,21 @@ ACTIONS.showOverview = c => {
     market: data.targetMkt,
     period: data.periodLabel,
     focus: data.focusVal,
+    shareMode: data.shareMode,
     metric: OV.metric,
     kpis: ovKpiTilesData(data),
     bullets: data.bullets,
-    countries: data.countries.map(x => ({market: x.market, units: Math.round(x.u || 0), eur: Number.isFinite(x.e) ? Math.round(x.e) : null, asp: Number.isFinite(x.asp) ? Math.round(x.asp) : null, yoy: Number.isFinite(x.yoy) ? +(x.yoy * 100).toFixed(1) : null, focusShare: Number.isFinite(x.focusShare) ? +(x.focusShare * 100).toFixed(1) : null})),
+    countries: data.countries.map(x => ({
+      market: x.market,
+      units: Math.round(x.u || 0),
+      eur: Number.isFinite(x.e) ? Math.round(x.e) : null,
+      asp: Number.isFinite(x.asp) ? Math.round(x.asp) : null,
+      yoy: Number.isFinite(x.yoy) ? +(x.yoy * 100).toFixed(1) : null,
+      eYoy: Number.isFinite(x.eYoy) ? +(x.eYoy * 100).toFixed(1) : null,
+      focusShare: Number.isFinite(x.focusShare) ? +(x.focusShare * 100).toFixed(1) : null,
+      focusShareU: Number.isFinite(x.focusShareU) ? +(x.focusShareU * 100).toFixed(1) : null,
+      focusShareE: Number.isFinite(x.focusShareE) ? +(x.focusShareE * 100).toFixed(1) : null,
+    })),
     pinsCount: data.pins.length,
   };
 };

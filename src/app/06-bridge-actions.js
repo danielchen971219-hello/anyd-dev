@@ -368,15 +368,83 @@ const b64Blob=(b64,type)=>{ const bin=atob(b64), u=new Uint8Array(bin.length); f
 /* ============================== 多维分析模块（2.6.0） ==============================
    智小能一条 analyzeMarket 指令：按模块生成一组分析 → 存进主题并上看板 → 生成报告（先不导出）。
    模块可挑选、可加减章节、可限定统计范围；用户也可以存自己的模板（savePreset），以后按自己的维度来。 */
+/* v4.18：零售产品多维分析 11 模块 × 三档位。analyzeMarket 与报告页「全面诊断」共用同一份目录（buildModuleSections）。
+   每项 {title,spec,alt,view,why,depth}；depth 决定进哪个档位（exec ⊂ full ⊂ deep）。字段尽量用内部键（COUNTRY/PB/VOL…），避免中文别名撞名。 */
+const REPORT_TIERS={
+  exec:{label:'高管精简版',desc:'约 9–12 节快报：大盘、竞争、分类瀑布、价位段、关注攻防与爆款',depths:['exec'],modules:['概况','竞争','结构','价格','重点','型号']},
+  full:{label:'零售产品全景版',desc:'约 24–30 节：大盘、竞争、形态流向、价格密度、规格、卖点组合、外观、新品、铺货全覆盖',depths:['exec','full'],modules:['概况','竞争','结构','价格','规格','能效与配置','外观','新品','铺货','重点','型号']},
+  deep:{label:'产品企划深度版',desc:'约 32–38 节：全景版 + 季节热力、PI/PL 定价效率、规格矩阵、噪音、材质、月龄',depths:['exec','full','deep'],modules:['概况','竞争','结构','价格','规格','能效与配置','外观','新品','铺货','重点','型号']},
+};
+const MODULE_ALIAS={'能效':'能效与配置','配置':'能效与配置','尺寸':'规格','容积':'规格','渠道':'铺货','生命周期':'新品'};
+const CHAPTER_OF={概况:'市场大盘与走势',竞争:'品牌竞争格局',结构:'品类与形态结构',价格:'价格带与定价效率',规格:'尺寸与容积规格',能效与配置:'能效与核心卖点配置',外观:'外观与材质趋势',新品:'新品迭代与生命周期',铺货:'渠道铺货与单产效率',重点:'重点品牌深度攻防',型号:'热销爆款与集中度'};
 const MODULES={
-  概况:m=>[['月度销量走势',m.multi?{x:'月',s:'国家',chart:'line',period:{preset:'all'}}:{x:'月',overlay:'yoy',period:{preset:'all'}}],m.multi&&['各市场规模与同比',{x:'国家',overlay:'yoy'}],['月度均价走势',{x:'月',measure:'asp',chart:'line',period:{preset:'all'}}],['月度销量季节热力',{x:'月',chart:'season',period:{preset:'all'}}]],
-  竞争:()=>[['集团份额与同比',{x:'集团',show:'pct_total',extras:['sharechg','asp'],topX:12}],['品牌份额前 10',{x:'品牌',show:'pct_total',extras:['sharechg','asp'],topX:10}],['集团份额 今年 vs 去年',{x:'集团',show:'pct_total',chart:'dumbbell',topX:10}]],
-  结构:()=>[['分类结构与同比',{x:'分类',show:'pct_total',overlay:'sharechg'}],['各分类里的集团构成',{x:'分类',s:'集团',show:'pct_x',chart:'stackh',topS:6}],['分类销量增减拆解',{x:'分类',chart:'waterfall'}]],
-  价格:()=>[['价格段结构与同比',{x:'单价段',show:'pct_total',overlay:'sharechg'},{x:'ASP 段'}],['各集团均价',{x:'集团',measure:'asp',overlay:'share',topX:12}],['品类 × 价格段',{x:'分类大类',s:'ASP 段',chart:'bmatrix'}],['各品牌价格带',{x:'品牌',chart:'boxplot',topX:10}]],
-  能效:()=>[['能效等级结构与同比',{x:'能效等级',show:'pct_total',overlay:'sharechg'}],['各集团的能效构成',{x:'集团',s:'能效等级',show:'value',chart:'mekko',topX:8}]],
-  重点:m=>{ if(!m.focus) return []; const fl=[{field:m.focus.field||'集团',values:[].concat(m.focus.value),scope:'num'}], v=[].concat(m.focus.value).join('、');
-    return [[`${v} 在各分类的份额`,{x:'分类',show:'pct_x',overlay:'sharechg',filters:fl}],[`${v} 月度份额走势`,{x:'月',show:'pct_x',chart:'line',period:{preset:'all'},filters:fl}],[`${v} 在各价格段的份额`,{x:'单价段',show:'pct_x',overlay:'sharechg',filters:fl},{x:'ASP 段'}],[`${v} 和主要对手的份额变化`,{x:m.focus.field||'集团',show:'pct_total',chart:'slope',topX:8,hl:[].concat(m.focus.value)[0]}]]; },
-  型号:()=>[['销量前 10 的型号',{x:'品牌',show:'pct_total'},null,'models'],['型号销量集中度',{x:'型号',chart:'pareto',topX:0}]],
+  概况:m=>[
+    m.multi&&{title:'各国地理分布地图',spec:{x:'COUNTRY',show:'pct_total',chart:'map'},why:'按国家精细轮廓直观对比各市场份额格局。',depth:'exec'},
+    m.multi&&{title:'各市场规模与同比',spec:{x:'COUNTRY',overlay:'yoy'},why:'柱 = 各市场销量，点 = 同比增长率。',depth:'exec'},
+    {title:'月度销量走势',spec:m.multi?{x:'T_M',s:'COUNTRY',chart:'line',period:{preset:'all'}}:{x:'T_M',overlay:'yoy',period:{preset:'all'}},why:m.multi?'每月销量按市场分线，观察整体走势与区域分化。':'柱 = 每月销量，线 = 同比增长率。',depth:'exec'},
+    {title:'月度波动控制（±2σ）',spec:{x:'T_M',chart:'control',period:{preset:'all'}},why:'以均值中线与 ±2σ 警戒带识别异常高销或异常下滑的月份。',depth:'full'},
+    {title:'月度均价走势',spec:{x:'T_M',measure:'asp',chart:'line',period:{preset:'all'}},why:'跟踪行业整体均价（ASP）的月度升级或承压趋势。',depth:'full'},
+    {title:'月度销量季节热力',spec:{x:'T_M',chart:'season',period:{preset:'all'}},why:'行 = 年、列 = 1–12 月，定位旺淡季规律与同月变化。',depth:'deep'},
+  ],
+  竞争:()=>[
+    {title:'集团份额与同比',spec:{x:'GROUPF',show:'pct_total',extras:['sharechg','asp'],topX:12},why:'横条 = 各集团销量份额，右侧并列份额同比变化（pp）与均价。',depth:'exec'},
+    {title:'品牌份额前 10',spec:{x:'BRAND',show:'pct_total',extras:['sharechg','asp'],topX:10},why:'销量份额最高的 10 个品牌，同步看份额增减与均价定位。',depth:'exec'},
+    {title:'集团多维竞争力雷达',spec:{x:'GROUPF',chart:'radar',topX:6},why:'综合对比头部集团在销量、销额、均价、型号数与单产维度的均衡实力。',depth:'full'},
+    {title:'集团份额 今年 vs 去年',spec:{x:'GROUPF',show:'pct_total',chart:'dumbbell',topX:10},why:'左点去年同期、右点本期，看出头部集团份额的扩张与收缩幅度。',depth:'full'},
+    {title:'各集团均价',spec:{x:'GROUPF',measure:'asp',overlay:'share',topX:12},why:'柱 = 各集团均价，点 = 销量份额，评估定价定位与规模关系。',depth:'deep'},
+  ],
+  结构:()=>[
+    {title:'分类结构与同比',spec:{x:'SEG',show:'pct_total',overlay:'sharechg'},why:'各细分品类占市场总量的份额及同比百分点变化。',depth:'exec'},
+    {title:'分类销量增减拆解',spec:{x:'SEG',chart:'waterfall'},why:'瀑布图拆解去年同期至本期的销量净增减，锁定核心增长与拖累品类。',depth:'exec'},
+    {title:'独立 / 嵌入式（F/B）结构与同比',spec:{x:'FB',show:'pct_total',extras:['sharechg','asp']},why:'对比独立式（FS）与嵌入式（BI）的份额变化与均价差距。',depth:'full'},
+    {title:'集团 → 大类 → 结构多级流向',spec:{x:'GROUPF',chart:'parcats'},why:'平行类别多级流向，看头部集团在不同大类与安装结构间的核心布局。',depth:'full'},
+    {title:'各分类里的集团构成',spec:{x:'SEG',s:'GROUPF',show:'pct_x',chart:'stackh',topS:6},why:'每个细分品类内部，各集团各占多少。',depth:'full'},
+  ],
+  价格:()=>[
+    {title:'价格段结构与同比',spec:{x:'PB',show:'pct_total',overlay:'sharechg'},alt:{x:'PRICE'},why:'各价格段的销量占比与同比变动，识别消费升级或下移区间。',depth:'exec'},
+    {title:'品类 × 价格段',spec:{x:'SEGG',s:'PB',chart:'bmatrix'},alt:{s:'ASP'},why:'实心圆 = 销额占比、虚线圈 = 销量占比，发现量少额多的高价值主战场。',depth:'full'},
+    {title:'主要集团价格带密度对比',spec:{x:'GROUPF',chart:'density'},why:'同轴叠加主要集团的型号均价密度曲线，直看价格带正面重叠与错位空间。',depth:'full'},
+    {title:'各品牌价格带',spec:{x:'BRAND',chart:'boxplot',topX:10},why:'箱线图对比头部品牌型号均价的中位数、四分位区间与高端离群款。',depth:'full'},
+    {title:'各集团每升单价与均价',spec:{x:'GROUPF',measure:'wavg:PL',extras:['asp','share'],topX:10},alt:{measure:'wavg:PI'},why:'评估各集团单位容积溢价能力（€/L）与整体均价水平。',depth:'deep'},
+  ],
+  规格:()=>[
+    {title:'总容积段结构与同比',spec:{x:'VOL',show:'pct_total',extras:['sharechg','asp']},why:'主流容积区间的份额及同比变化，验证大容量化趋势与溢价。',depth:'full'},
+    {title:'高度段结构与同比',spec:{x:'HEIGHT',show:'pct_total',extras:['sharechg','asp']},why:'不同机身高度段的市场占比、增减趋势与均价梯度。',depth:'full'},
+    {title:'宽度分布与同比',spec:{x:'WIDTH',show:'pct_total',extras:['sharechg','asp'],topX:12},why:'核心宽度规格（如 60cm / 70cm / 90cm）的占比演进与价格带差异。',depth:'full'},
+    {title:'型号规格相关性矩阵',spec:{x:null,chart:'splom'},why:'多规格两两散点矩阵，一次性观察均价、销量、容积与高度的相关结构。',depth:'deep'},
+  ],
+  能效与配置:()=>[
+    {title:'能效等级结构与同比',spec:{x:'EEC',show:'pct_total',extras:['sharechg','asp']},why:'欧洲能效标下各等级的份额迁徙与高能效均价溢价。',depth:'full'},
+    {title:'核心卖点配置组合交集',spec:{x:null,chart:'upset'},why:'量化无霜、变频、0° 保鲜、显示屏、智能、制冰等高频卖点组合的市场覆盖规模。',depth:'full'},
+    {title:'各集团的能效构成',spec:{x:'GROUPF',s:'EEC',show:'value',chart:'mekko',topX:8},why:'柱宽 = 集团规模、柱内 = 能效构成，识别高能效领先与落后阵营。',depth:'full'},
+    {title:'噪音等级结构与同比',spec:{x:'NOISECLS',show:'pct_total',extras:['sharechg','asp']},why:'静音化趋势与不同噪音等级的均价表现。',depth:'deep'},
+  ],
+  外观:()=>[
+    {title:'主流颜色结构与同比',spec:{x:'COLOR',show:'pct_total',extras:['sharechg','asp'],topX:10},why:'白色、不锈钢 / 银灰、黑色等色系的占比变动与溢价对比。',depth:'full'},
+    {title:'门体材质结构与同比',spec:{x:'MATERIAL',show:'pct_total',extras:['sharechg','asp'],topX:10},alt:{x:'FRONT'},why:'主流门体材质与前面板装饰的市场结构与价格定位。',depth:'deep'},
+  ],
+  新品:()=>[
+    {title:'上市年份结构与新品均价',spec:{x:'LAUNCHY',show:'pct_total',extras:['asp','models'],topX:10},why:'对比近年上市新品与老品的销量占比、型号数量与均价溢价。',depth:'full'},
+    {title:'热销型号生命周期跨度',spec:{x:null,chart:'lifecycle'},why:'观察头部热销型号从首次活跃至最新有销量的在售时长。',depth:'full'},
+    {title:'上市月龄段结构与均价',spec:{x:'AGE',show:'pct_total',extras:['asp']},why:'区分 6 个月内新品、1–2 年主力款与 3 年以上长青款的销量与定价。',depth:'deep'},
+  ],
+  铺货:()=>[
+    {title:'各集团单型号产出与型号数',spec:{x:'GROUPF',measure:'upm',extras:['models','share'],topX:10},why:'评估各集团 SKU 精简度与爆款效率（高单产 = 少款高产，低单产 = 机海战术）。',depth:'full'},
+    {title:'各集团加权铺货与份额',spec:{x:'GROUPF',measure:'wavg:DWGT',extras:['share','asp'],topX:10},alt:{measure:'models',extras:['upm','share']},why:'对比主要集团的渠道加权铺货广度与终端份额转化效率。',depth:'full'},
+  ],
+  重点:m=>{ if(!m.focus) return []; const fk=m.focus.field||'集团', fv=[].concat(m.focus.value)[0], v=[].concat(m.focus.value).join('、'), fl=[{field:fk,values:[].concat(m.focus.value),scope:'num'}];
+    return [
+      {title:`${v} 在各分类的份额`,spec:{x:'SEG',show:'pct_x',overlay:'sharechg',filters:fl},why:`${v} 在各细分品类的占有率及同比变动，识别优势与短板品类。`,depth:'exec'},
+      {title:`${v} 和主要对手的份额变化`,spec:{x:fk,show:'pct_total',chart:'slope',topX:8,hl:fv},why:`去年同期 → 本期的份额斜率，突出 ${v} 与主要对手的走势。`,depth:'exec'},
+      {title:`${v} 月度份额走势`,spec:{x:'T_M',show:'pct_x',chart:'line',period:{preset:'all'},filters:fl},why:`跟踪 ${v} 逐月市占率的波动与关键拐点。`,depth:'full'},
+      m.multi&&{title:`${v} 在各市场的份额`,spec:{x:'COUNTRY',show:'pct_x',overlay:'sharechg',filters:fl},why:`对比 ${v} 在各国家的渗透率强弱与同比变化。`,depth:'full'},
+      {title:`${v} 在各价格段的份额`,spec:{x:'PB',show:'pct_x',overlay:'sharechg',filters:fl},alt:{x:'PRICE'},why:`检视 ${v} 在低、中、高各价格带的竞争力与高端突破进度。`,depth:'full'},
+      {title:`${v} 在独立 / 嵌入式的份额`,spec:{x:'FB',show:'pct_x',overlay:'sharechg',filters:fl},why:`对比 ${v} 在独立式与嵌入式两大安装结构的份额差距。`,depth:'deep'},
+    ]; },
+  型号:()=>[
+    {title:'销量前 10 的型号',spec:{x:'BRAND',show:'pct_total'},view:'models',why:'统计范围内销量最高的 10 款标杆爆品及其均价、同比与型号 PI。',depth:'exec'},
+    {title:'型号销量集中度',spec:{x:'MODEL',chart:'pareto',topX:0},why:'计算贡献 80% 销量所需的头部型号数量，判断长尾还是爆款主导。',depth:'full'},
+  ],
 };
 const MODULE_NAMES=Object.keys(MODULES);
 /* 默认期间：今年已有 3 个月以上数据 → 今年至今对比去年同期；否则去年全年 */
@@ -384,13 +452,24 @@ function defaultPeriod(){ const last=ymOfA(DS.baseA+lastIdx()), mon=last%100; re
 function presetsOf(){ return ls.get('analysisPresets',[])||[]; }
 function analysisPlan(c){
   const pre=c.preset?presetsOf().find(p=>p.name===c.preset):null; if(c.preset&&!pre) throw new Error(`没有名为「${c.preset}」的模板，现有：${presetsOf().map(p=>p.name).join('、')||'（无）'}`);
-  const modules=[].concat(c.modules||pre?.modules||MODULE_NAMES).filter(Boolean); const bad=modules.filter(m=>!MODULES[m]); if(bad.length) throw new Error(`没有模块「${bad.join('、')}」，可选：${MODULE_NAMES.join('、')}`);
-  const focus=c.focus||pre?.focus||null, multi=!c.market&&mktCol()&&mktCol().labels.length>1&&CUR_MKT==='ALL';
+  const tier=c.tier||pre?.tier||'full'; if(!REPORT_TIERS[tier]) throw new Error(`没有档位「${tier}」，可选：${Object.keys(REPORT_TIERS).join(' / ')}`);
+  const T=REPORT_TIERS[tier], explicit=c.modules||pre?.modules;
+  const modules=[...new Set([].concat(explicit||T.modules).filter(Boolean).map(m=>MODULE_ALIAS[m]||m))]; const bad=modules.filter(m=>!MODULES[m]); if(bad.length) throw new Error(`没有模块「${bad.join('、')}」，可选：${MODULE_NAMES.join('、')}`);
+  const focus=c.focus||pre?.focus||null, multi=c.multi!=null?!!c.multi:(!c.market&&mktCol()&&mktCol().labels.length>1&&CUR_MKT==='ALL');
   const drop=new Set([].concat(c.drop||pre?.drop||[])), list=[];
-  modules.forEach(m=>MODULES[m]({multi,focus:m==='重点'?focus:null}).filter(Boolean).forEach(([title,spec,alt,view])=>{ if(!drop.has(title)) list.push({module:m,title,spec,alt,view}); }));
-  [].concat(pre?.add||[],c.add||[]).forEach(a=>{ if(!a||!a.title||!a.spec) throw new Error('add 里每项要有 title 和 spec'); if(!drop.has(a.title)) list.push({module:'自定义',title:a.title,spec:a.spec,view:a.view}); });
+  modules.forEach(m=>MODULES[m]({multi,focus:m==='重点'?focus:null}).filter(Boolean).forEach(d=>{ if(T.depths.includes(d.depth)&&!drop.has(d.title)) list.push(Object.assign({module:m,chapter:CHAPTER_OF[m]},d)); }));
+  [].concat(pre?.add||[],c.add||[]).forEach(a=>{ if(!a||!a.title||!a.spec) throw new Error('add 里每项要有 title 和 spec'); if(!drop.has(a.title)) list.push({module:'自定义',chapter:'自定义分析',title:a.title,spec:a.spec,view:a.view}); });
   if(modules.includes('重点')&&c.modules&&!focus) throw new Error('「重点」模块需要 focus，例如 {"field":"集团","value":"Haier"}');
-  return {list,modules:modules.filter(m=>m!=='重点'||focus),focus};
+  return {list,modules:modules.filter(m=>m!=='重点'||focus),focus,tier};
+}
+/* 报告页「全面诊断」与 analyzeMarket 共用同一份模块目录：返回报告章节定义 */
+function buildModuleSections(o){
+  const P=o.period||{preset:'lastyear'}, focus=o.focus&&o.focus.value?o.focus:null;
+  let mods=o.modules&&o.modules.length?o.modules.filter(m=>focus||(MODULE_ALIAS[m]||m)!=='重点'):null;
+  const plan=analysisPlan({tier:o.tier||'full',modules:mods,focus,multi:o.multi});
+  return plan.list.map(d=>d.view==='models'
+    ?{chapter:d.chapter,title:d.title,why:d.why,spec:{period:P,x:null},models:true}
+    :{chapter:d.chapter,title:d.title,why:d.why,spec:Object.assign({period:P},d.spec),alt:d.alt});
 }
 const ACTIONS={
   analyzeMarket:async c=>{
@@ -409,21 +488,22 @@ const ACTIONS={
       if(!r.ok){ skipped.push(`${d.title}：${r.errors.join('；')}`); continue; }
       let it=LIB.items.find(x=>(x.folder||null)===(fid||null)&&x.name===d.title);
       if(!it){ it={id:uid(),name:d.title,folder:fid,cfg:clone(STATE),onBoard:true}; LIB.items.push(it); } else { it.cfg=clone(STATE); it.onBoard=true; }
+      if(d.chapter) it.chapter=d.chapter; if(d.why) it.why=d.why;   // 4.18：报告按章节分组并带「为什么看这张图」
       if(d.view==='models') it.view='models'; else delete it.view;
       saved.push(d.title);
     }
     saveLib(); renderPane(); hideLoading();
     if(!saved.length) throw new Error('一个分析都没有生成：'+skipped.join('；'));
-    const out={message:`已在主题「${name}」生成 ${saved.length} 个分析并放到看板`+(skipped.length?`；跳过 ${skipped.length} 个`:''),folder:name,analyses:saved,skipped,modules:plan.modules,focus:plan.focus||undefined,scope:scope.length?scope:undefined,periodNote:perText||JSON.stringify(per),
-      customize:'想换维度：说要加 / 去掉哪些分析、换哪些模块（'+MODULE_NAMES.join('、')+'）或限定范围；常用的组合可以存成自己的模板（savePreset）'};
+    const out={message:`已在主题「${name}」生成 ${saved.length} 个分析并放到看板`+(skipped.length?`；跳过 ${skipped.length} 个`:''),folder:name,analyses:saved,skipped,modules:plan.modules,tier:plan.tier,focus:plan.focus||undefined,scope:scope.length?scope:undefined,periodNote:perText||JSON.stringify(per),
+      customize:'想换维度：说要加 / 去掉哪些分析、换哪些模块（'+MODULE_NAMES.join('、')+'）、换档位 tier（'+Object.keys(REPORT_TIERS).map(k=>k+'='+REPORT_TIERS[k].label).join('、')+'）或限定范围；常用的组合可以存成自己的模板（savePreset）'};
     if(c.report===false) return out;
-    const rp=await ACTIONS.buildReport({type:'folder',folder:name,title:c.title||name+'报告',formats:c.formats||[],show:false});
+    const rp=await ACTIONS.buildReport({type:'folder',folder:name,title:c.title||name+'报告',formats:c.formats||[],show:false,focus:plan.focus||undefined,tier:plan.tier,lineups:c.lineups,includePk:c.includePk});
     return Object.assign(out,rp,{message:out.message+'；'+rp.message});
   },
-  savePreset:c=>{ const n=String(need(c.name,'请给模板起个名字（name）')).trim(); analysisPlan({modules:c.modules,add:c.add,drop:c.drop,focus:c.focus||{field:'集团',value:'检查用'}});
-    const p={name:n,modules:c.modules||null,add:c.add||[],drop:c.drop||[],focus:c.focus||null,updatedAt:new Date().toISOString()}; const list=presetsOf().filter(x=>x.name!==n); list.push(p); ls.set('analysisPresets',list); bridgeSyncInfo();
+  savePreset:c=>{ const n=String(need(c.name,'请给模板起个名字（name）')).trim(); analysisPlan({modules:c.modules,tier:c.tier,add:c.add,drop:c.drop,focus:c.focus||{field:'集团',value:'检查用'}});
+    const p={name:n,modules:c.modules||null,tier:c.tier||null,add:c.add||[],drop:c.drop||[],focus:c.focus||null,updatedAt:new Date().toISOString()}; const list=presetsOf().filter(x=>x.name!==n); list.push(p); ls.set('analysisPresets',list); bridgeSyncInfo();
     return {message:`已保存多维分析模板「${n}」`,presets:list.map(x=>x.name)}; },
-  listPresets:()=>({modules:MODULE_NAMES,presets:presetsOf(),defaultPeriod:defaultPeriod().text}),
+  listPresets:()=>({modules:MODULE_NAMES,tiers:Object.fromEntries(Object.entries(REPORT_TIERS).map(([k,v])=>[k,v.label])),presets:presetsOf(),defaultPeriod:defaultPeriod().text}),
   deletePreset:c=>{ const n=String(need(c.name,'请说明删除哪个模板（name）')); const list=presetsOf(); if(!list.some(x=>x.name===n)) throw new Error(`没有模板「${n}」`); ls.set('analysisPresets',list.filter(x=>x.name!==n)); bridgeSyncInfo(); return {message:`已删除模板「${n}」`}; },
   info:()=>({info:window.AnyD.info()}),
   library:()=>({library:libSummary()}),
@@ -483,7 +563,7 @@ const ACTIONS={
   exportFolder:async c=>{ const r=await exportFolderAll(c.folder,c.kinds); return {message:`已导出「${r.folder}」的 ${r.files.length} 个文件`,folder:r.folder,files:r.files}; },
   buildReport:async c=>{
     if(WEB?.busy)await WEB.queue.progress('更新报告内容…');
-    const o={type:c.type||(c.folder&&!c.sections&&!c.items?'folder':c.sections||c.items?'custom':'full'),title:c.title,folder:c.folder,folderId:c.folderId,items:c.items,sections:c.sections,period:c.period,focus:c.focus,summary:c.summary,texts:c.texts};
+    const o={type:c.type||(c.folder&&!c.sections&&!c.items?'folder':c.sections||c.items?'custom':'full'),title:c.title,folder:c.folder,folderId:c.folderId,items:c.items,sections:c.sections,period:c.period,focus:c.focus,summary:c.summary,texts:c.texts,tier:c.tier,modules:c.modules,lineups:c.lineups,includePk:c.includePk};
     const ex=c.title&&REPORTS.find(x=>x.name===c.title),hasText=c.texts!=null||c.summary!=null;
     /* 补解读：同一份报告、数据没变时直接沿用上次的图和数字，只换解读文字，不再重画全部图表 */
     const reuse=hasText&&ex&&ex.frozen&&c.sourceToken&&ex.sourceToken===c.sourceToken&&ex.dataSig===dataSig();

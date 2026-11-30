@@ -55,7 +55,7 @@ const LOC=(()=>{ try{ const u=new URL(location.href), path=decodeURIComponent(u.
   return {key:u.protocol+'//'+u.host+dir, dir:(u.host?u.host:'')+dir, file:path.split('/').pop()||'', folder:parts[parts.length-1]||''}; }catch(e){ return {key:'',dir:'',file:'',folder:''}; } })();
 const NS=EMB?'':'p'+AnyDVersion.sha256(LOC.key||'default').slice(0,12);
 const LSP=EMB?`gfk34x-${EMB.id}-`:`gfk35-${NS}-`, DSKEY=EMB?`dataset-${EMB.id}`:`dataset-${NS}`;
-const UI_KEYS=new Set(['theme','onboardOff','imageExport','imageExportAsk','boardNavCollapsed','reportNavCollapsed','explorePaneCollapsed','exploreFactsCollapsed','modelAllCols','lineupCardPrefs','exportAskSave']), UIP='gfk-ui-';
+const UI_KEYS=new Set(['theme','onboardOff','imageExport','imageExportAsk','boardNavCollapsed','reportNavCollapsed','explorePaneCollapsed','exploreFactsCollapsed','modelAllCols','lineupCardPrefs','exportAskSave','overviewShareMode']), UIP='gfk-ui-';
 const MEM=new Map();   // 示例模式（没选工作文件夹）时的设置：只在内存里，关掉页面就丢
 const ls={ get(k,d){ try{ if(UI_KEYS.has(k)){ const v=localStorage.getItem(UIP+k); return v==null?d:JSON.parse(v); }
     if(WEB)return k in WEB.settings?WEB.settings[k]:d;
