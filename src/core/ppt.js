@@ -1067,8 +1067,85 @@ function drawWireframePpt(sb, pfx, spec, bx, by, bw, bh, trueScale){
   });
 }
 
-/* 按每列最大并行卡数加权分配列宽（设保底最小宽，避免窄列挤爆、宽列留白浪费） */
-function computeWeightedColWidths(pageCols, startIdx, pageRows, gridW, maxSlots, weighted){
+/* 4 档自适应版面规格（normal -> compact -> dense -> ultra），优先保证 16:9 单页完整清晰 */
+const LINEUP_DENSITY_TIERS = ['normal', 'compact', 'dense', 'ultra'];
+function getLineupChromeSpec(density, hasSuper){
+  const spec = density === 'ultra'
+    ? {leftX: 0.12, totalW: 13.09, yColW: 0.68, titleY: 0.05, titleH: 0.28, titleFs: 11.8, topRuleY: 0.35, gridTop: 0.39, superH: hasSuper ? 0.17 : 0, colHeadH: 0.31, bodyBottom: 7.28, footY: 7.30, pad: 0.014, gapX: 0.014, gapY: 0.012}
+    : density === 'dense'
+      ? {leftX: 0.14, totalW: 13.05, yColW: 0.78, titleY: 0.06, titleH: 0.32, titleFs: 12.8, topRuleY: 0.41, gridTop: 0.45, superH: hasSuper ? 0.19 : 0, colHeadH: 0.36, bodyBottom: 7.24, footY: 7.26, pad: 0.018, gapX: 0.018, gapY: 0.016}
+      : density === 'compact'
+        ? {leftX: 0.18, totalW: 12.97, yColW: 0.88, titleY: 0.08, titleH: 0.38, titleFs: 14.0, topRuleY: 0.49, gridTop: 0.54, superH: hasSuper ? 0.21 : 0, colHeadH: 0.42, bodyBottom: 7.18, footY: 7.21, pad: 0.024, gapX: 0.024, gapY: 0.022}
+        : {leftX: 0.24, totalW: 12.85, yColW: 0.98, titleY: 0.11, titleH: 0.46, titleFs: 15.5, topRuleY: 0.60, gridTop: 0.66, superH: hasSuper ? 0.24 : 0, colHeadH: 0.48, bodyBottom: 7.10, footY: 7.14, pad: 0.032, gapX: 0.032, gapY: 0.028};
+  spec.gridW = +(spec.totalW - spec.yColW).toFixed(4);
+  spec.bodyTop = +(spec.gridTop + spec.superH + spec.colHeadH).toFixed(4);
+  spec.bodyH = +(spec.bodyBottom - spec.bodyTop).toFixed(4);
+  return spec;
+}
+
+/* 弹性行高分配：空行自动收窄保留价位连续性，把垂直空间留给有卡行，并保证总和严格等于 bodyH */
+function computeWeightedRowHeights(pageRows, startIdx, colCount, bodyH, bodyTop, prefs, density){
+  const n = pageRows.length;
+  if(!n) return {rowHs: [], rowYs: [], minPopRowH: bodyH, avgRowH: bodyH, weighted: false};
+  if(n === 1) return {rowHs: [bodyH], rowYs: [bodyTop], minPopRowH: bodyH, avgRowH: bodyH, weighted: false};
+  const showOpp = !!(prefs && prefs.showOppGaps);
+  const meta = pageRows.map(r => {
+    let maxCards = 0, hasOpp = false;
+    for(let ci = 0; ci < colCount; ci++){
+      const cell = r.cells && r.cells[startIdx + ci];
+      const cnt = cell && cell.cards ? cell.cards.length : 0;
+      if(cnt > maxCards) maxCards = cnt;
+      if(showOpp && !cnt && cell && cell.mktU > 0) hasOpp = true;
+    }
+    return {maxCards, hasOpp};
+  });
+  const popCount = meta.filter(m => m.maxCards > 0).length;
+  const avgH = bodyH / n;
+  let rowHs;
+  let weighted = false;
+  if(popCount === 0){
+    rowHs = Array.from({length: n}, () => avgH);
+  }else{
+    const rawEmptyHs = meta.map(m => {
+      if(m.maxCards > 0) return 0;
+      const hi = m.hasOpp ? 0.42 : 0.32;
+      const lo = m.hasOpp ? 0.25 : 0.20;
+      const factor = m.hasOpp ? 0.72 : 0.56;
+      return Math.max(lo, Math.min(hi, avgH * factor));
+    });
+    let emptySum = rawEmptyHs.reduce((a, b) => a + b, 0);
+    if(emptySum > bodyH * 0.48 && emptySum > 0){
+      const sc = (bodyH * 0.48) / emptySum;
+      for(let i = 0; i < n; i++) rawEmptyHs[i] *= sc;
+      emptySum = bodyH * 0.48;
+    }
+    const remH = Math.max(0.24, bodyH - emptySum);
+    const popWs = meta.map(m => {
+      if(m.maxCards <= 0) return 0;
+      if(density === 'ultra') return m.maxCards >= 2 ? 1.10 : 1.0;
+      return m.maxCards >= 3 ? 1.24 : m.maxCards === 2 ? 1.12 : 1.0;
+    });
+    const popWSum = popWs.reduce((a, b) => a + b, 0) || popCount;
+    rowHs = meta.map((m, i) => m.maxCards > 0 ? (popWs[i] / popWSum) * remH : rawEmptyHs[i]);
+    weighted = (popCount < n) || popWs.some((w, i) => meta[i].maxCards > 0 && Math.abs(w - 1.0) > 0.01);
+  }
+  // 修正浮点尾差，保证总高严格贴合 bodyH
+  const sumH = rowHs.reduce((a, b) => a + b, 0);
+  if(rowHs.length) rowHs[rowHs.length - 1] += (bodyH - sumH);
+  const rowYs = [];
+  let accY = bodyTop;
+  let minPopRowH = Infinity;
+  for(let i = 0; i < n; i++){
+    rowYs.push(accY);
+    accY += rowHs[i];
+    if(meta[i].maxCards > 0 && rowHs[i] < minPopRowH) minPopRowH = rowHs[i];
+  }
+  if(!Number.isFinite(minPopRowH)) minPopRowH = avgH;
+  return {rowHs, rowYs, minPopRowH, avgRowH: avgH, weighted};
+}
+
+/* 按每列最大并行卡数加权分配列宽（随版面密度自适应保底宽，避免窄列挤爆或宽列留白浪费） */
+function computeWeightedColWidths(pageCols, startIdx, pageRows, gridW, maxSlots, weighted, density){
   const n = pageCols.length;
   if(!n) return [];
   if(!weighted || n === 1) return Array.from({length: n}, () => gridW / n);
@@ -1082,7 +1159,8 @@ function computeWeightedColWidths(pageCols, startIdx, pageRows, gridW, maxSlots,
     const capped = Math.min(maxSlots, peak);
     return Math.pow(capped, 0.58);
   });
-  const minW = Math.min(1.28, (gridW / n) * 0.72);
+  const floorCap = density === 'ultra' ? 0.68 : density === 'dense' ? 0.85 : density === 'compact' ? 1.05 : 1.28;
+  const minW = Math.min(floorCap, (gridW / n) * 0.78);
   const rawSum = raw.reduce((a, b) => a + b, 0) || n;
   let ws = raw.map(w => Math.max(minW, (w / rawSum) * gridW));
   const sum = ws.reduce((a, b) => a + b, 0) || gridW;
@@ -1090,7 +1168,25 @@ function computeWeightedColWidths(pageCols, startIdx, pageRows, gridW, maxSlots,
   return ws;
 }
 
-/* 对阵 PPT 统一布局规划器（同时供导出前体检、16:9 分页缩略预览与真实 OOXML 渲染器共用，保证 100% 一致） */
+/* 按行列规模自动选择最宽松且能单页放下的版面密度档位 */
+function pickLineupDensity(nCols, nPop, nEmpty, hasSuper, fitMode, showOppGaps){
+  const colMinTier = nCols <= 6 ? 0 : nCols <= 9 ? 1 : nCols <= 12 ? 2 : 3;
+  if(fitMode === 'multi') return LINEUP_DENSITY_TIERS[Math.min(1, colMinTier)];
+  const budgets = [
+    [0.76, showOppGaps ? 0.34 : 0.28], // normal
+    [0.56, showOppGaps ? 0.30 : 0.24], // compact
+    [0.42, showOppGaps ? 0.28 : 0.22], // dense
+    [0.24, showOppGaps ? 0.20 : 0.16], // ultra (支持压至 3pt)
+  ];
+  for(let t = colMinTier; t < LINEUP_DENSITY_TIERS.length; t++){
+    const ch = getLineupChromeSpec(LINEUP_DENSITY_TIERS[t], hasSuper);
+    const needH = nPop * budgets[t][0] + nEmpty * budgets[t][1];
+    if(needH <= ch.bodyH) return LINEUP_DENSITY_TIERS[t];
+  }
+  return 'ultra';
+}
+
+/* 对阵 PPT 统一自适应布局规划器（默认单页优先；同时供体检、16:9 预览、PNG 与原生 PPTX 共用） */
 function planLineupSlides(matrix, opt){
   const LU = getLineupMod();
   const cols = (matrix && matrix.cols) || [];
@@ -1098,8 +1194,11 @@ function planLineupSlides(matrix, opt){
   const prefs = LU ? LU.normCardPrefs(opt && opt.cardPrefs) : {
     wireframe: true, brandMode: 'auto', fields: ['model', 'eecVol', 'dims', 'asp', 'units', 'launch'],
     emptyRowsMode: 'trim', focusHighlight: true, showOppGaps: false,
-    pptMaxPerCell: 3, pptWeightedCols: true, pptAutoRowPaginate: true,
+    pptMaxPerCell: 3, pptWeightedCols: true, pptFitMode: 'single', pptAutoRowPaginate: false,
   };
+  const fitMode = (opt && ['single', 'multi'].includes(opt.fitMode))
+    ? opt.fitMode
+    : (prefs.pptFitMode || (prefs.pptAutoRowPaginate ? 'multi' : 'single'));
   const emptyRowsMode = (opt && ['trim', 'hide', 'all'].includes(opt.emptyRowsMode))
     ? opt.emptyRowsMode
     : ((matrix && ['trim', 'hide', 'all'].includes(matrix.emptyRowsMode)) ? matrix.emptyRowsMode : prefs.emptyRowsMode);
@@ -1110,86 +1209,175 @@ function planLineupSlides(matrix, opt){
 
   if(!cols.length || !rows.length){
     return {
-      prefs, emptyRowsMode, multiBrand, showBrand,
-      totalPages: 1, colPageCount: 0, totalCards: 0,
+      prefs, fitMode, density: 'normal', adaptedToSingle: false, adaptiveNotes: [],
+      emptyRowsMode, multiBrand, showBrand,
+      totalPages: 1, colPageCount: 0, totalCards: 0, compactedCards: 0,
       overflowCells: 0, overflowCards: 0, hiddenWfCards: 0, twoRowCells: 0,
       pages: [],
     };
   }
 
-  // 1. 横向列分页（每页最多 8 列，均衡分页）
-  const maxPerPage = Math.max(4, Math.min(8, Number(opt && opt.maxColsPerSlide) || 8));
-  const colPageCount = Math.ceil(cols.length / maxPerPage);
-  const colsPerPage = Math.ceil(cols.length / colPageCount);
-  const colPages = [];
-  for(let i = 0; i < cols.length; i += colsPerPage){
-    colPages.push({start: i, slice: cols.slice(i, i + colsPerPage)});
-  }
+  // 1. 横向列容量：单页模式优先把 ≤18 列完整收入一页；超 18 列或宽松分页模式按一级分组边界整组拆页
+  const explicitMaxCols = (opt && opt.maxColsPerSlide != null && Number.isFinite(Number(opt.maxColsPerSlide)))
+    ? Math.max(4, Math.min(18, Number(opt.maxColsPerSlide)))
+    : null;
+  const SINGLE_MAX_COLS = 18;
+  let maxPerPage;
+  if(explicitMaxCols != null) maxPerPage = explicitMaxCols;
+  else if(fitMode === 'multi') maxPerPage = 8;
+  else if(cols.length <= SINGLE_MAX_COLS) maxPerPage = Math.max(8, cols.length);
+  else maxPerPage = (matrix && matrix.subColAxis) ? 12 : 14;
 
-  // 2. 每列页按当前页独立过滤空行，并在超出行高阈值时自动均衡纵向分页
+  const hasGroupedCols = cols.length > maxPerPage && cols.some(c => c.superGroup);
+  const colPages = [];
+  if(hasGroupedCols){
+    const blocks = [];
+    cols.forEach((c, idx) => {
+      const sg = c.superGroup || '';
+      const last = blocks[blocks.length - 1];
+      if(last && last.sg === sg) last.cols.push(c);
+      else blocks.push({sg, start: idx, cols: [c]});
+    });
+    let curStart = 0, curSlice = [];
+    const flush = () => { if(curSlice.length){ colPages.push({start: curStart, slice: curSlice}); curSlice = []; } };
+    for(const blk of blocks){
+      if(blk.cols.length > maxPerPage){
+        flush();
+        const subN = Math.ceil(blk.cols.length / maxPerPage);
+        const step = Math.ceil(blk.cols.length / subN);
+        for(let k = 0; k < blk.cols.length; k += step){
+          colPages.push({start: blk.start + k, slice: blk.cols.slice(k, k + step)});
+        }
+      }else if(curSlice.length + blk.cols.length > maxPerPage){
+        flush();
+        curStart = blk.start;
+        curSlice = blk.cols.slice();
+      }else{
+        if(!curSlice.length) curStart = blk.start;
+        curSlice.push(...blk.cols);
+      }
+    }
+    flush();
+  }else{
+    const cnt = Math.ceil(cols.length / maxPerPage);
+    const step = Math.ceil(cols.length / cnt);
+    for(let i = 0; i < cols.length; i += step){
+      colPages.push({start: i, slice: cols.slice(i, i + step)});
+    }
+  }
+  const colPageCount = colPages.length;
+
+  // 2. 纵向行分配：单页模式先做 4 档版面 + 弹性行高自适应，仅在超出最低可读高度地板时才均衡拆页
   const slideSpecs = [];
   for(const pg of colPages){
     const pageCols = pg.slice;
     const hasSuper = pageCols.some(c => c.superGroup);
-    const bodyTop = 0.66 + (hasSuper ? 0.24 : 0) + 0.48;
-    const bodyH = 7.10 - bodyTop;
     const pageRows = LU
       ? LU.filterMatrixRows(rows, emptyRowsMode, pg.start, pg.start + pageCols.length)
       : rows.slice();
     const effRows = pageRows.length ? pageRows : rows.slice(0, 1);
 
-    const estLines = prefs.fields.length + (showBrand ? 1 : 0);
-    const minRowH = Math.max(0.60, 0.16 + estLines * 0.106);
-    const maxRowsPerSlide = Math.max(3, Math.floor(bodyH / minRowH));
+    const countPop = rList => {
+      let pop = 0;
+      for(const r of rList){
+        let has = false;
+        for(let ci = 0; ci < pageCols.length; ci++){
+          const cell = r.cells && r.cells[pg.start + ci];
+          if(cell && cell.cards && cell.cards.length){ has = true; break; }
+        }
+        if(has) pop++;
+      }
+      return pop;
+    };
+    const popCount = countPop(effRows);
+    const emptyCount = effRows.length - popCount;
 
-    if(prefs.pptAutoRowPaginate && effRows.length > maxRowsPerSlide){
-      const vPages = Math.ceil(effRows.length / maxRowsPerSlide);
-      const vStep = Math.ceil(effRows.length / vPages);
-      for(let r0 = 0; r0 < effRows.length; r0 += vStep){
-        const rChunk = effRows.slice(r0, r0 + vStep);
-        if(rChunk.length) slideSpecs.push({pg, rChunk, vSplit: true});
+    if(fitMode === 'multi'){
+      const density = pickLineupDensity(pageCols.length, popCount, emptyCount, hasSuper, 'multi', prefs.showOppGaps);
+      const ch = getLineupChromeSpec(density, hasSuper);
+      const estLines = prefs.fields.length + (showBrand ? 1 : 0);
+      const minRowH = Math.max(0.60, 0.16 + estLines * 0.106);
+      const maxRowsPerSlide = Math.max(3, Math.floor(ch.bodyH / minRowH));
+      if(effRows.length > maxRowsPerSlide){
+        const vPages = Math.ceil(effRows.length / maxRowsPerSlide);
+        const vStep = Math.ceil(effRows.length / vPages);
+        for(let r0 = 0; r0 < effRows.length; r0 += vStep){
+          const rChunk = effRows.slice(r0, r0 + vStep);
+          if(rChunk.length) slideSpecs.push({pg, rChunk, vSplit: true, density});
+        }
+      }else{
+        slideSpecs.push({pg, rChunk: effRows, vSplit: false, density});
       }
     }else{
-      slideSpecs.push({pg, rChunk: effRows, vSplit: false});
+      const ultraCh = getLineupChromeSpec('ultra', hasSuper);
+      const ultraMinH = popCount * 0.24 + emptyCount * (prefs.showOppGaps ? 0.20 : 0.16);
+      if(ultraMinH > ultraCh.bodyH && effRows.length > 6){
+        const vPages = Math.max(2, Math.ceil(ultraMinH / ultraCh.bodyH));
+        const vStep = Math.ceil(effRows.length / vPages);
+        for(let r0 = 0; r0 < effRows.length; r0 += vStep){
+          const rChunk = effRows.slice(r0, r0 + vStep);
+          if(!rChunk.length) continue;
+          const cp = countPop(rChunk);
+          const d = pickLineupDensity(pageCols.length, cp, rChunk.length - cp, hasSuper, 'single', prefs.showOppGaps);
+          slideSpecs.push({pg, rChunk, vSplit: true, density: d});
+        }
+      }else{
+        const density = pickLineupDensity(pageCols.length, popCount, emptyCount, hasSuper, 'single', prefs.showOppGaps);
+        slideSpecs.push({pg, rChunk: effRows, vSplit: false, density});
+      }
     }
   }
 
-  const leftX = 0.24, yColW = 0.98, gridW = 12.85 - yColW, gridTop = 0.66, colHeadH = 0.48, bodyBottom = 7.10;
-  let overflowCells = 0, overflowCards = 0, hiddenWfCards = 0, twoRowCells = 0, totalCards = 0;
+  let overflowCells = 0, overflowCards = 0, hiddenWfCards = 0, twoRowCells = 0, totalCards = 0, compactedCards = 0;
+  let usedWeightedRows = false;
+  let maxTierIdx = 0;
 
   const pages = slideSpecs.map((sp, si) => {
     const pageCols = sp.pg.slice;
     const pageRows = sp.rChunk;
+    const density = sp.density || 'normal';
+    const tierIdx = LINEUP_DENSITY_TIERS.indexOf(density);
+    if(tierIdx > maxTierIdx) maxTierIdx = tierIdx;
+
     const sgs = [];
+    const sgMetaByLabel = new Map(((matrix && matrix.superGroups) || []).map(g => [g.label, g]));
     for(const c of pageCols){
       const sg = c.superGroup || '';
       const last = sgs[sgs.length - 1];
       if(last && last.label === sg) last.span++;
-      else sgs.push({label: sg, span: 1});
+      else{
+        const src = sgMetaByLabel.get(sg);
+        sgs.push({label: sg, span: 1, shareU: src ? (src.shareU || 0) : 0, toneIdx: c.sgTone != null ? c.sgTone : (sgs.length % 4)});
+      }
     }
     const hasSuper = sgs.some(g => g.label);
-    const superH = hasSuper ? 0.24 : 0;
-    const bodyTop = gridTop + superH + colHeadH;
-    const rowH = (bodyBottom - bodyTop) / Math.max(1, pageRows.length);
-    const colWs = computeWeightedColWidths(pageCols, sp.pg.start, pageRows, gridW, prefs.pptMaxPerCell, prefs.pptWeightedCols);
+    const ch = getLineupChromeSpec(density, hasSuper);
+    const {leftX, totalW, yColW, gridW, titleY, titleH, titleFs, topRuleY, gridTop, superH, colHeadH, bodyTop, bodyBottom, bodyH, footY, pad, gapX, gapY} = ch;
+    const {rowHs, rowYs, minPopRowH, avgRowH, weighted: rowsWeighted} = computeWeightedRowHeights(pageRows, sp.pg.start, pageCols.length, bodyH, bodyTop, prefs, density);
+    if(rowsWeighted) usedWeightedRows = true;
+    const colWs = computeWeightedColWidths(pageCols, sp.pg.start, pageRows, gridW, prefs.pptMaxPerCell, prefs.pptWeightedCols, density);
     const colXs = [];
     let accX = leftX + yColW;
     for(let ci = 0; ci < pageCols.length; ci++){ colXs.push(accX); accX += colWs[ci]; }
 
     let pageOverflowCards = 0;
     let pageHiddenWf = 0;
+    const estRawLines = prefs.fields.length + (showBrand ? 1 : 0);
     const cellPlans = pageRows.map((row, ri) => pageCols.map((c, ci) => {
       const cw = colWs[ci];
+      const rh = rowHs[ri];
       const cell = row.cells[sp.pg.start + ci];
       const cellCards = (cell && cell.cards) || [];
       totalCards += cellCards.length;
       if(!cellCards.length){
-        return {cards: [], visible: [], folded: [], colsInCell: 1, rowsInCell: 1, slotW: cw - 0.064, slotH: Math.max(0.26, rowH - 0.064), mktU: (cell && cell.mktU) || 0};
+        return {cards: [], visible: [], folded: [], colsInCell: 1, rowsInCell: 1, slotW: Math.max(0.24, cw - pad * 2), slotH: Math.max(0.18, rh - pad * 2), canWf: false, compactMode: false, maxCardLines: estRawLines, mktU: (cell && cell.mktU) || 0};
       }
-      const widthCap = cw < 1.25 ? 1 : cw < 1.95 ? 2 : cw < 2.95 ? 3 : 4;
+      const widthCap = density === 'ultra'
+        ? (cw < 1.10 ? 1 : cw < 1.75 ? 2 : 3)
+        : (cw < 1.22 ? 1 : cw < 1.90 ? 2 : cw < 2.90 ? 3 : 4);
       const colsInCell = Math.max(1, Math.min(prefs.pptMaxPerCell || 3, widthCap));
-      // 行高充裕且单行放不下时，自动升级为格内 2 行排布，大幅减少 +N 折叠
-      const rowsInCell = (cellCards.length > colsInCell && rowH >= 1.18) ? 2 : 1;
+      const twoRowMinH = density === 'normal' ? 1.16 : 0.96;
+      const rowsInCell = (cellCards.length > colsInCell && rh >= twoRowMinH) ? 2 : 1;
       if(rowsInCell === 2) twoRowCells++;
       const capacity = colsInCell * rowsInCell;
       const hasOverflow = cellCards.length > capacity;
@@ -1198,23 +1386,31 @@ function planLineupSlides(matrix, opt){
       const totalSlots = visible.length + (hasOverflow ? 1 : 0);
       const actualCols = Math.min(colsInCell, totalSlots);
       const actualRows = Math.ceil(totalSlots / Math.max(1, actualCols));
-      const pad = 0.032, gapX = 0.032, gapY = 0.028;
-      const slotW = (cw - pad * 2 - gapX * (actualCols - 1)) / Math.max(1, actualCols);
-      const slotH = Math.max(0.26, (rowH - pad * 2 - gapY * (actualRows - 1)) / Math.max(1, actualRows));
+      const slotW = Math.max(0.24, (cw - pad * 2 - gapX * (actualCols - 1)) / Math.max(1, actualCols));
+      const slotH = Math.max(0.22, (rh - pad * 2 - gapY * (actualRows - 1)) / Math.max(1, actualRows));
 
       if(folded.length){
         overflowCells++;
         overflowCards += folded.length;
         pageOverflowCards += folded.length;
       }
-      const canWf = !!(prefs.wireframe && slotW >= 0.52 && slotH >= 0.32);
+      const wfMinW = density === 'ultra' ? 0.78 : density === 'dense' ? 0.62 : 0.54;
+      const canWf = !!(prefs.wireframe && slotW >= wfMinW && slotH >= 0.34);
       if(prefs.wireframe){
         for(const card of visible){
           const hasPhoto = !!decodeDataUrl(card.image) && slotW >= 0.60 && slotH >= 0.34;
           if(!hasPhoto && !canWf){ hiddenWfCards++; pageHiddenWf++; }
         }
       }
-      return {cards: cellCards, visible, folded, colsInCell: actualCols, rowsInCell: actualRows, slotW, slotH, canWf, mktU: (cell && cell.mktU) || 0};
+      const availPt = Math.max(10, (slotH - 0.02) * 72);
+      const rawPitch = availPt / Math.max(1, estRawLines);
+      const compactMode = rawPitch < 6.4 || slotW < 0.96;
+      const maxCardLines = compactMode
+        ? Math.max(2, Math.min(estRawLines, Math.floor(availPt / 3.9)))
+        : estRawLines;
+      if(compactMode && estRawLines > maxCardLines) compactedCards += visible.length;
+
+      return {cards: cellCards, visible, folded, colsInCell: actualCols, rowsInCell: actualRows, slotW, slotH, canWf, compactMode, maxCardLines, mktU: (cell && cell.mktU) || 0};
     }));
 
     return {
@@ -1224,20 +1420,45 @@ function planLineupSlides(matrix, opt){
       cols: pageCols,
       rows: pageRows,
       vSplit: sp.vSplit,
-      sgs, hasSuper, superH, colHeadH, gridTop, bodyTop, bodyBottom, rowH,
-      leftX, yColW, gridW, colWs, colXs,
+      density,
+      sgs, hasSuper, superH, colHeadH, gridTop, bodyTop, bodyBottom,
+      rowH: avgRowH, minPopRowH, rowHs, rowYs,
+      leftX, totalW, yColW, gridW, colWs, colXs,
+      titleY, titleH, titleFs, topRuleY, footY, pad, gapX, gapY,
       cellPlans,
       overflowCards: pageOverflowCards,
       hiddenWfCards: pageHiddenWf,
     };
   });
 
+  const maxDensity = LINEUP_DENSITY_TIERS[maxTierIdx] || 'normal';
+  const adaptiveNotes = [];
+  if(maxDensity === 'compact') adaptiveNotes.push('紧凑版面');
+  else if(maxDensity === 'dense') adaptiveNotes.push('高密版面');
+  else if(maxDensity === 'ultra') adaptiveNotes.push('超密单页');
+  if(usedWeightedRows) adaptiveNotes.push('弹性行高');
+  if(compactedCards > 0) adaptiveNotes.push('指标同行');
+  if(hiddenWfCards > 0) adaptiveNotes.push('窄槽省线框');
+
+  const bandInfo = LU && LU.normBandInfo ? LU.normBandInfo((opt && opt.bandInfo) || (matrix && matrix.bandInfo)) : null;
   return {
-    prefs, emptyRowsMode, multiBrand, showBrand,
+    prefs, fitMode, density: maxDensity,
+    adaptedToSingle: fitMode === 'single' && pages.length === 1 && (cols.length > 8 || rows.length > 6 || maxTierIdx > 0),
+    adaptiveNotes,
+    emptyRowsMode, multiBrand, showBrand,
+    bandInfo,
+    colAxis: (matrix && matrix.colAxis) || (matrix && matrix.axisMode) || 'fb_segg',
+    subColAxis: (matrix && matrix.subColAxis) || '',
+    rowAxis: (matrix && matrix.rowAxis) || 'price',
+    colAxisLabel: (matrix && matrix.colAxisLabel) || '分类',
+    subColAxisLabel: (matrix && matrix.subColAxisLabel) || '',
+    rowAxisLabel: (matrix && matrix.rowAxisLabel) || '价格档',
     totalScopeU: (matrix && matrix.totalScopeU) || 0,
+    totalScopeE: (matrix && matrix.totalScopeE) || 0,
     maxBandShareU: (matrix && matrix.maxBandShareU) || 0,
+    maxBandShareE: (matrix && matrix.maxBandShareE) || 0,
     focusLabel: (matrix && matrix.focusLabel) || '',
-    totalPages: pages.length, colPageCount, totalCards,
+    totalPages: pages.length, colPageCount, totalCards, compactedCards,
     overflowCells, overflowCards, hiddenWfCards, twoRowCells,
     pages,
   };
@@ -1273,150 +1494,191 @@ function buildLineupSlideRenderers(mediaList, matrix, opt, appVer){
 
   return plan.pages.map((pg, si) => (pageNo, totalPages) => {
     const sb = makeSlideBuilder(mediaList);
-    const {cols: pageCols, rows: pageRows, sgs, hasSuper, superH, colHeadH, gridTop, bodyTop, rowH, leftX, yColW, colWs, colXs, cellPlans} = pg;
+    const {cols: pageCols, rows: pageRows, sgs, hasSuper, superH, colHeadH, gridTop, bodyTop, bodyBottom, leftX, yColW, colWs, colXs, cellPlans} = pg;
+    const totalW = pg.totalW || 12.85;
+    const titleY = pg.titleY != null ? pg.titleY : 0.11;
+    const titleH = pg.titleH != null ? pg.titleH : 0.46;
+    const titleFs = pg.titleFs || 15.5;
+    const topRuleY = pg.topRuleY != null ? pg.topRuleY : 0.60;
+    const footY = pg.footY != null ? pg.footY : 7.14;
+    const pad = pg.pad != null ? pg.pad : 0.032;
+    const gapX = pg.gapX != null ? pg.gapX : 0.032;
+    const gapY = pg.gapY != null ? pg.gapY : 0.028;
+    const density = pg.density || 'normal';
+    const rowHs = pg.rowHs && pg.rowHs.length === pageRows.length ? pg.rowHs : pageRows.map(() => pg.rowH);
+    const rowYs = pg.rowYs && pg.rowYs.length === pageRows.length ? pg.rowYs : pageRows.map((_, i) => bodyTop + i * pg.rowH);
     const pageTitle = plan.pages.length > 1 ? `${titleBase}（${si + 1}/${plan.pages.length}）` : titleBase;
     const bandRangeNote = pg.vSplit && pageRows.length > 1
       ? `${pageRows[0].band.label} ～ ${pageRows[pageRows.length - 1].band.label} · `
       : '';
     const rightSub = bandRangeNote + metaRightSub;
 
-    // 顶部标题区（与 Web 对阵白板视觉一致）
+    // 顶部标题区（随版面密度自适应缩放，把最大面积让给对阵矩阵）
+    const titleW = Math.min(8.4, totalW * 0.64);
+    const metaX = leftX + titleW + 0.08;
+    const metaW = Math.max(2.6, leftX + totalW - metaX);
+    const metaTopFs = density === 'ultra' ? 7.2 : density === 'dense' ? 7.8 : 8.5;
+    const metaSubFs = density === 'ultra' ? 6.4 : density === 'dense' ? 6.9 : 7.5;
     sb.addRect('LuTitle', {
-      x: inEmu(0.24), y: inEmu(0.11), w: inEmu(8.35), h: inEmu(0.46),
-      padX: 0.02, padY: 0.02, valign: 'ctr',
-      paragraphs: [{text: truncateVisual(pageTitle, 56), size: 15.5, bold: true, color: PALETTE.ink}],
+      x: inEmu(leftX), y: inEmu(titleY), w: inEmu(titleW), h: inEmu(titleH),
+      padX: 0.02, padY: 0.01, valign: 'ctr',
+      paragraphs: [{text: truncateVisual(pageTitle, 58), size: titleFs, bold: true, color: PALETTE.ink}],
     });
     sb.addRect('LuMeta', {
-      x: inEmu(8.65), y: inEmu(0.10), w: inEmu(4.44), h: inEmu(0.48),
-      padX: 0.02, padY: 0.01, valign: 'ctr',
+      x: inEmu(metaX), y: inEmu(Math.max(0.03, titleY - 0.01)), w: inEmu(metaW), h: inEmu(titleH + 0.02),
+      padX: 0.02, padY: 0.005, valign: 'ctr',
       paragraphs: [
-        {text: truncateVisual(metaRightTop, 46), size: 8.5, bold: true, color: PALETTE.tableInk, align: 'r', spaceAfter: 1},
-        {text: truncateVisual(rightSub, 56), size: 7.5, color: PALETTE.muted, align: 'r'},
+        {text: truncateVisual(metaRightTop, 46), size: metaTopFs, bold: true, color: PALETTE.tableInk, align: 'r', spaceAfter: density === 'ultra' ? 0 : 1},
+        {text: truncateVisual(rightSub, 56), size: metaSubFs, color: PALETTE.muted, align: 'r'},
       ],
     });
     sb.addRect('LuTopRule', {
-      x: inEmu(0.24), y: inEmu(0.60), w: inEmu(12.85), h: inEmu(0.02),
+      x: inEmu(leftX), y: inEmu(topRuleY), w: inEmu(totalW), h: inEmu(0.018),
       fill: PALETTE.gradDark,
     });
 
     // 左上角纵轴标题格
+    const cornerTitle = plan.rowAxisLabel || '价格档';
+    const cornerSub = LU && LU.bandInfoSubtitle ? LU.bandInfoSubtitle(plan.bandInfo, plan.rowAxis) : '均价 · 大盘权重';
+    const cornerPars = [{text: truncateVisual(cornerTitle, yColW < 0.78 ? 8 : 10), size: yColW < 0.78 ? 6.8 : 8.0, bold: true, color: PALETTE.ink, align: 'ctr'}];
+    if(superH + colHeadH >= 0.42){
+      cornerPars.push({text: truncateVisual(cornerSub, yColW < 0.78 ? 10 : 14), size: yColW < 0.78 ? 5.2 : 6.2, color: PALETTE.muted, align: 'ctr'});
+    }
     sb.addRect('LuCorner', {
       x: inEmu(leftX), y: inEmu(gridTop), w: inEmu(yColW), h: inEmu(superH + colHeadH),
-      fill: 'F1F5F9', stroke: 'CBD5E1', strokeW: 0.5, padX: 0.04, padY: 0.02, valign: 'ctr',
-      paragraphs: [
-        {text: '价格档', size: 8.0, bold: true, color: PALETTE.ink, align: 'ctr'},
-        {text: '均价 · 大盘权重', size: 6.4, color: PALETTE.muted, align: 'ctr'},
-      ],
+      fill: 'F1F5F9', stroke: 'CBD5E1', strokeW: 0.5, padX: 0.02, padY: 0.01, valign: 'ctr',
+      paragraphs: cornerPars,
     });
 
-    // 双层一级分组条（与 Web .lu-sg-fs / .lu-sg-bi 柔色标准对齐）
+    // 双层一级分组条（FS/BI 沿用蓝紫；3D 多分组采用柔和四色交替 + 分组体量占比 + 组边界分隔线）
+    const SG_PALETTE = [
+      ['E9F1FB', '015AAA'],
+      ['E6F4F1', '0F766E'],
+      ['EFEBF9', '4F4698'],
+      ['FEF3C7', 'B45309'],
+    ];
     if(hasSuper){
       let cursor = 0;
+      const sgFs = density === 'ultra' ? 7.2 : density === 'dense' ? 7.8 : 8.6;
       sgs.forEach((g, gi) => {
         let spanW = 0;
         for(let k = 0; k < g.span; k++) spanW += colWs[cursor + k] || 0;
         const gx = colXs[cursor];
-        const bg = g.label === '自由式' ? 'E9F1FB' : g.label === '嵌入式' ? 'EFEBF9' : 'F1F5F9';
-        const fg = g.label === '自由式' ? '015AAA' : g.label === '嵌入式' ? '4F4698' : '334155';
+        let bg, fg;
+        if(g.label === '自由式'){ bg = 'E9F1FB'; fg = '015AAA'; }
+        else if(g.label === '嵌入式'){ bg = 'EFEBF9'; fg = '4F4698'; }
+        else if(plan.subColAxis){ [bg, fg] = SG_PALETTE[(g.toneIdx != null ? g.toneIdx : gi) % SG_PALETTE.length]; }
+        else { bg = 'F1F5F9'; fg = '334155'; }
+        const sgText = (plan.subColAxis && g.shareU > 0.004 && spanW >= 1.45)
+          ? `${g.label || '其他'} · ${(g.shareU * 100).toFixed(0)}%`
+          : (g.label || '其他');
         sb.addRect(`LuSuper_${gi}`, {
           x: inEmu(gx), y: inEmu(gridTop),
           w: inEmu(spanW), h: inEmu(superH),
-          fill: bg, stroke: 'CBD5E1', strokeW: 0.5, padX: 0.04, padY: 0.01, valign: 'ctr',
-          paragraphs: [{text: g.label || '其他', size: 8.6, bold: true, color: fg, align: 'ctr'}],
+          fill: bg, stroke: 'CBD5E1', strokeW: 0.5, padX: 0.03, padY: 0.005, valign: 'ctr',
+          paragraphs: [{text: truncateVisual(sgText, Math.max(6, Math.floor(spanW * 9))), size: sgFs, bold: true, color: fg, align: 'ctr'}],
         });
+        if(gi > 0 && plan.subColAxis){
+          sb.addRect(`LuGroupDiv_${gi}`, {
+            x: inEmu(gx - 0.009), y: inEmu(gridTop),
+            w: inEmu(0.018), h: inEmu(bodyBottom - gridTop),
+            fill: '94A3B8',
+          });
+        }
         cursor += g.span;
       });
     }
 
-    // 列标题（与 Web .lu-colhd 对齐：类名 + 销量占比 + 迷你覆盖率进度条）
+    // 列标题（窄列自动紧凑字号与简写统计，防止换行溢出）
     pageCols.forEach((c, ci) => {
       const cx = colXs[ci], cw = colWs[ci];
       const covPct = Math.max(0, Math.min(100, (c.coverageU || 0) * 100));
-      const covTxt = `${fmtCompactUnits(c.totalU)} · ${covPct.toFixed(1)}%`;
+      const slimCol = cw < 1.05;
+      const covTxt = slimCol
+        ? `${fmtCompactUnits(c.totalU)}·${Math.round(covPct)}%`
+        : `${fmtCompactUnits(c.totalU)} · ${covPct.toFixed(1)}%`;
+      const lblFs = cw < 0.85 ? 6.6 : cw < 1.10 ? 7.2 : cw < 1.45 ? 8.0 : 8.8;
+      const statFs = cw < 0.85 ? 5.1 : cw < 1.10 ? 5.6 : cw < 1.45 ? 6.2 : 6.8;
+      const maxLblCh = Math.max(6, Math.floor((cw - 0.06) * 72 / (lblFs * 0.65)));
       sb.addRect(`LuCol_${ci}`, {
         x: inEmu(cx), y: inEmu(gridTop + superH), w: inEmu(cw), h: inEmu(colHeadH),
-        fill: 'F8FAFC', stroke: 'CBD5E1', strokeW: 0.5, padX: 0.04, padY: 0.02, valign: 't',
+        fill: 'F8FAFC', stroke: 'CBD5E1', strokeW: 0.5, padX: 0.025, padY: 0.015, valign: 't',
         paragraphs: [
-          {text: truncateVisual(c.label, cw < 1.45 ? 12 : 20), size: cw < 1.45 ? 8.0 : 8.8, bold: true, color: PALETTE.ink, align: 'ctr', spaceAfter: 1},
-          {text: covTxt, size: cw < 1.45 ? 6.2 : 6.8, color: PALETTE.muted, align: 'ctr'},
+          {text: truncateVisual(c.label, maxLblCh), size: lblFs, bold: true, color: PALETTE.ink, align: 'ctr', spaceAfter: slimCol ? 0 : 1},
+          {text: truncateVisual(covTxt, Math.max(8, Math.floor((cw - 0.04) * 72 / (statFs * 0.56)))), size: statFs, color: PALETTE.muted, align: 'ctr'},
         ],
       });
-      const barPad = Math.min(0.16, cw * 0.12);
-      const barW = Math.max(0.24, cw - barPad * 2);
-      const barY = gridTop + superH + colHeadH - 0.075;
+      const barPad = Math.min(0.14, cw * 0.11);
+      const barW = Math.max(0.18, cw - barPad * 2);
+      const barH = colHeadH < 0.36 ? 0.024 : 0.032;
+      const barY = gridTop + superH + colHeadH - (colHeadH < 0.36 ? 0.052 : 0.075);
       sb.addRect(`LuBarBg_${ci}`, {
-        x: inEmu(cx + barPad), y: inEmu(barY), w: inEmu(barW), h: inEmu(0.032),
+        x: inEmu(cx + barPad), y: inEmu(barY), w: inEmu(barW), h: inEmu(barH),
         fill: 'E2E8F0', round: true, adj: 50000,
       });
       if(covPct > 0.5){
         sb.addRect(`LuBarFg_${ci}`, {
-          x: inEmu(cx + barPad), y: inEmu(barY), w: inEmu(Math.max(0.04, barW * covPct / 100)), h: inEmu(0.032),
+          x: inEmu(cx + barPad), y: inEmu(barY), w: inEmu(Math.max(0.03, barW * covPct / 100)), h: inEmu(barH),
           fill: PALETTE.titleBlue, round: true, adj: 50000,
         });
       }
     });
 
-    // 价位行与原生组合语义色卡片
-    const pad = 0.032, gapX = 0.032, gapY = 0.028;
+    // 价位行与原生组合语义色卡片（使用弹性行高 rowHs / rowYs）
     pageRows.forEach((row, ri) => {
-      const ry = bodyTop + ri * rowH;
+      const ry = rowYs[ri];
+      const rhCur = rowHs[ri];
       const rowBg = ri % 2 === 1 ? 'F8FAFC' : PALETTE.white;
 
-      const hasBandWt = plan.totalScopeU > 0 && row.bandMktU != null && rowH >= 0.44;
-      const bandPct = (row.bandShareU || 0) * 100;
-      const isKeyBand = bandPct >= 15;
+      const rh = LU && LU.buildRowHeaderLines ? LU.buildRowHeaderLines(row, plan, plan.bandInfo) : null;
+      const maxInfoLines = rhCur >= 0.72 ? 3 : rhCur >= 0.52 ? 2 : rhCur >= 0.36 ? 1 : 0;
+      const rhLines = rh ? rh.lines.slice(0, maxInfoLines) : [];
+      const hasBandInfo = rhLines.length > 0 || !!(rh && rh.showBar && rhCur >= 0.40);
+      const bandLblFs = rhCur < 0.28 ? 4.4 : rhCur < 0.34 ? 5.2 : rhCur < 0.52 ? 6.2 : yColW < 0.80 ? 6.8 : 7.6;
+      const bandSubFs = rhCur < 0.36 ? 3.6 : rhCur < 0.46 ? 4.4 : rhCur < 0.58 ? 5.2 : 6.0;
+      const bandMaxCh = Math.max(8, Math.floor((yColW - 0.04) * 72 / (bandLblFs * 0.56)));
       const bandPars = [{
-        text: row.band.label,
-        size: rowH < 0.56 ? 6.8 : 7.6,
+        text: truncateVisual(row.band.label, bandMaxCh),
+        size: bandLblFs,
         bold: true,
         color: row.isEmpty ? PALETTE.muted : PALETTE.ink,
         align: 'ctr',
-        spaceAfter: hasBandWt ? 1 : 0,
+        spaceAfter: rhLines.length && rhCur >= 0.46 ? 1 : 0,
       }];
-      if(hasBandWt){
+      rhLines.forEach(ln => {
         bandPars.push({
-          text: row.bandMktU > 0 ? `大盘 ${bandPct.toFixed(1)}%` : '大盘 0%',
-          size: rowH < 0.56 ? 5.6 : 6.2,
-          bold: isKeyBand,
-          color: isKeyBand ? PALETTE.titleBlue : PALETTE.muted,
+          text: truncateVisual(ln.text, Math.max(8, Math.floor((yColW - 0.04) * 72 / (bandSubFs * 0.54)))),
+          size: bandSubFs,
+          bold: !!ln.bold,
+          color: ln.colorHex || PALETTE.muted,
           align: 'ctr',
         });
-        if(rowH >= 0.64 && plan.focusLabel && row.bandMktU > 0 && row.bandFocusShareU != null){
-          const fPct = row.bandFocusShareU * 100;
-          const isZeroKey = row.bandFocusU === 0 && (row.bandShareU || 0) >= 0.08;
-          bandPars.push({
-            text: `${truncateVisual(plan.focusLabel, 6)} ${fPct.toFixed(0)}%`,
-            size: 5.8,
-            bold: isZeroKey,
-            color: isZeroKey ? 'B45309' : PALETTE.ink2,
-            align: 'ctr',
-          });
-        }
-      }
+      });
       sb.addRect(`LuBand_${ri}`, {
-        x: inEmu(leftX), y: inEmu(ry), w: inEmu(yColW), h: inEmu(rowH),
-        fill: 'F8FAFC', stroke: 'CBD5E1', strokeW: 0.5, padX: 0.03, padY: 0.02, valign: hasBandWt ? 't' : 'ctr',
+        x: inEmu(leftX), y: inEmu(ry), w: inEmu(yColW), h: inEmu(rhCur),
+        fill: 'F8FAFC', stroke: 'CBD5E1', strokeW: 0.5, padX: 0.02, padY: 0.01, valign: hasBandInfo ? 't' : 'ctr',
         paragraphs: bandPars,
       });
-      if(hasBandWt && plan.maxBandShareU > 0 && rowH >= 0.48){
-        const bPad = 0.07;
-        const bW = Math.max(0.20, yColW - bPad * 2);
-        const bY = ry + rowH - 0.075;
-        const rel = Math.max(0, Math.min(1, (row.bandShareU || 0) / plan.maxBandShareU));
+      if(rh && rh.showBar && rhCur >= 0.40){
+        const bPad = Math.min(0.06, yColW * 0.08);
+        const bW = Math.max(0.18, yColW - bPad * 2);
+        const bH = rhCur < 0.48 ? 0.024 : 0.032;
+        const bY = ry + rhCur - (rhCur < 0.48 ? 0.05 : 0.072);
+        const rel = rh.barRel || 0;
         sb.addRect(`LuBandBarBg_${ri}`, {
-          x: inEmu(leftX + bPad), y: inEmu(bY), w: inEmu(bW), h: inEmu(0.032),
+          x: inEmu(leftX + bPad), y: inEmu(bY), w: inEmu(bW), h: inEmu(bH),
           fill: 'E2E8F0', round: true, adj: 50000,
         });
         if(rel > 0.01){
-          const mW = Math.max(0.035, bW * rel);
+          const mW = Math.max(0.03, bW * rel);
           sb.addRect(`LuBandBarM_${ri}`, {
-            x: inEmu(leftX + bPad), y: inEmu(bY), w: inEmu(mW), h: inEmu(0.032),
-            fill: isKeyBand ? '60A5FA' : '93C5FD', round: true, adj: 50000,
+            x: inEmu(leftX + bPad), y: inEmu(bY), w: inEmu(mW), h: inEmu(bH),
+            fill: rh.isKey ? '60A5FA' : '93C5FD', round: true, adj: 50000,
           });
-          if(plan.focusLabel && row.bandFocusShareU > 0.01){
-            const fW = Math.max(0.025, mW * Math.max(0, Math.min(1, row.bandFocusShareU)));
+          if(plan.focusLabel && rh.barFocusRatio > 0.01){
+            const fW = Math.max(0.02, mW * Math.max(0, Math.min(1, rh.barFocusRatio)));
             sb.addRect(`LuBandBarF_${ri}`, {
-              x: inEmu(leftX + bPad), y: inEmu(bY), w: inEmu(fW), h: inEmu(0.032),
+              x: inEmu(leftX + bPad), y: inEmu(bY), w: inEmu(fW), h: inEmu(bH),
               fill: PALETTE.titleBlue, round: true, adj: 50000,
             });
           }
@@ -1428,13 +1690,15 @@ function buildLineupSlideRenderers(mediaList, matrix, opt, appVer){
         const cp = cellPlans[ri][ci];
         const oppOn = prefs.showOppGaps && !cp.cards.length && cp.mktU > 0;
         sb.addRect(`LuCell_${ri}_${ci}`, {
-          x: inEmu(cx), y: inEmu(ry), w: inEmu(cw), h: inEmu(rowH),
+          x: inEmu(cx), y: inEmu(ry), w: inEmu(cw), h: inEmu(rhCur),
           fill: oppOn ? 'FFFBEB' : rowBg, stroke: PALETTE.line, strokeW: 0.4,
-          padX: 0.03, padY: 0.02, valign: 'ctr',
-          paragraphs: oppOn ? [
-            {text: '机会带', size: 6.8, bold: true, color: 'B45309', align: 'ctr'},
-            {text: `大盘 ${LU ? LU.formatUnitsShort(cp.mktU) : fmtCompactUnits(cp.mktU)}`, size: 6.4, color: '92400E', align: 'ctr'},
-          ] : undefined,
+          padX: 0.02, padY: 0.01, valign: 'ctr',
+          paragraphs: oppOn ? (rhCur < 0.34 ? [
+            {text: `机会 ${LU ? LU.formatUnitsShort(cp.mktU) : fmtCompactUnits(cp.mktU)}`, size: 5.6, bold: true, color: 'B45309', align: 'ctr'},
+          ] : [
+            {text: '机会带', size: 6.4, bold: true, color: 'B45309', align: 'ctr'},
+            {text: `大盘 ${LU ? LU.formatUnitsShort(cp.mktU) : fmtCompactUnits(cp.mktU)}`, size: 5.8, color: '92400E', align: 'ctr'},
+          ]) : undefined,
         });
         if(!cp.cards.length) return;
 
@@ -1445,13 +1709,21 @@ function buildLineupSlideRenderers(mediaList, matrix, opt, appVer){
           const gridR = Math.floor(ki / colsInCell);
           const sx = cx + pad + gridC * (slotW + gapX);
           const rawSy = ry + pad + gridR * (slotH + gapY);
-          const lines = LU ? LU.buildCardLines(card, prefs) : [{id: 'model', text: card.displayName, hex: PALETTE.ink, bold: true}];
-          const badgeShort = card.badge === '量额双首' ? '★量额双首' : card.badge === '销量第1' ? '★量#1' : card.badge === '销额第1' ? '★额#1' : '';
+          const rawLines = LU ? LU.buildCardLines(card, prefs) : [{id: 'model', text: card.displayName, hex: PALETTE.ink, bold: true}];
+          const badgeShort = card.badge === '量额双首' ? '★双首' : card.badge === '销量第1' ? '★量#1' : card.badge === '销额第1' ? '★额#1' : '';
+          const badgeFull = card.badge === '量额双首' ? '★量额双首' : card.badge === '销量第1' ? '★量#1' : card.badge === '销额第1' ? '★额#1' : '';
+          const badgeTxt = slotW < 1.05 ? badgeShort : badgeFull;
           const isBuiltIn = String(card.fb || '').toUpperCase() === 'BI' || !!(card.wireframe && card.wireframe.builtIn);
-          const hasTopMeta = showBrand || !!badgeShort;
-          const totalLines = lines.length + (hasTopMeta ? 1 : 0);
-          // 按选中字段数自适应卡片最大高度（选 7–11 项时自动增高，少数行时不拉成巨型空壳卡）
-          const maxCardH = Math.max(1.18, 0.30 + totalLines * 0.195);
+          const hasTopMeta = showBrand || !!badgeTxt;
+          const maxBodyRows = Math.max(2, (cp.maxCardLines || rawLines.length + (hasTopMeta ? 1 : 0)) - (hasTopMeta ? 1 : 0));
+          const visualRows = LU && LU.compactCardLines
+            ? LU.compactCardLines(rawLines, {compact: !!cp.compactMode, maxLines: maxBodyRows, slotW})
+            : rawLines.map(ln => ({parts: [ln], isModel: ln.id === 'model'}));
+          const totalLines = visualRows.length + (hasTopMeta ? 1 : 0);
+          // 常规版面限制单卡不成巨型空壳；紧凑/高密版面贴合槽高把空间留给文字
+          const maxCardH = cp.compactMode
+            ? Math.max(0.56, 0.14 + totalLines * 0.165)
+            : Math.max(1.18, 0.30 + totalLines * 0.195);
           const cardH = Math.min(slotH, maxCardH);
           const sy = rawSy + (slotH - cardH) / 2;
 
@@ -1460,101 +1732,117 @@ function buildLineupSlideRenderers(mediaList, matrix, opt, appVer){
           const hasPhoto = !!decodeDataUrl(card.image) && slotW >= 0.60 && cardH >= 0.34;
           const hasWf = !hasPhoto && cp.canWf;
           const visualW = hasPhoto
-            ? Math.min(0.50, Math.max(0.18, slotW * 0.27))
-            : (hasWf ? Math.min(0.46, Math.max(0.155, slotW * 0.24)) : 0);
-          const cornerAdj = Math.max(1500, Math.min(6000, Math.round((0.05 / Math.max(0.25, Math.min(slotW, cardH))) * 100000)));
+            ? Math.min(0.48, Math.max(0.16, slotW * 0.26))
+            : (hasWf ? Math.min(0.44, Math.max(0.14, slotW * 0.23)) : 0);
+          const cornerAdj = Math.max(1500, Math.min(6000, Math.round((0.045 / Math.max(0.22, Math.min(slotW, cardH))) * 100000)));
 
-          // 原生 OOXML 组合对象 (<p:grpSp>)：在 PowerPoint / WPS 里单击即可整张卡片拖动缩放
+          // 原生 OOXML 组合对象 (<p:grpSp>)：无外框极简卡片，在 PowerPoint / WPS 里仍可单击整块拖动
           sb.addGroup(`LuCardGrp_${ri}_${ci}_${ki}`, {
             x: inEmu(sx), y: inEmu(sy), w: inEmu(slotW), h: inEmu(cardH),
           }, g => {
             g.addRect(`LuCard_${ri}_${ci}_${ki}`, {
               x: inEmu(sx), y: inEmu(sy), w: inEmu(slotW), h: inEmu(cardH),
-              fill: isFocusCard ? 'F0F7FF' : (card.badge ? 'FAFBFD' : PALETTE.white),
-              stroke: (isFocusCard || card.badge) ? bClr : '94A3B8',
-              strokeW: isFocusCard ? 1.05 : (card.badge ? 0.95 : 0.6),
+              fill: isFocusCard ? 'F0F7FF' : null,
+              stroke: null,
               round: true, adj: cornerAdj,
             });
 
             if(hasPhoto){
               g.addImage(`LuImg_${ri}_${ci}_${ki}`, card.image, {
-                x: inEmu(sx + 0.035), y: inEmu(sy + 0.035), w: inEmu(visualW - 0.025), h: inEmu(cardH - 0.07),
+                x: inEmu(sx + 0.02), y: inEmu(sy + 0.02), w: inEmu(Math.max(0.06, visualW - 0.02)), h: inEmu(Math.max(0.06, cardH - 0.04)),
               });
             }else if(hasWf){
               const wfSpec = card.wireframe || (LU ? LU.buildWireframeSpec(card) : null);
-              drawWireframePpt(g, `LuWf_${ri}_${ci}_${ki}`, wfSpec, sx + 0.032, sy + 0.045, visualW - 0.028, cardH - 0.09, !!prefs.wfTrueScale);
+              drawWireframePpt(g, `LuWf_${ri}_${ci}_${ki}`, wfSpec, sx + 0.018, sy + 0.025, Math.max(0.06, visualW - 0.02), Math.max(0.08, cardH - 0.05), !!prefs.wfTrueScale);
             }
 
-            // 方案 A：嵌入式卡片右上角紫灰 BI 微标（与嵌入式分组表头同色系，零歧义）
-            const showBiPill = isBuiltIn && slotW >= 0.68 && cardH >= 0.44;
-            const biPillW = showBiPill ? 0.21 : 0;
+            // 嵌入式卡片右上角紫灰 BI 微标
+            const showBiPill = isBuiltIn && slotW >= 0.64 && cardH >= 0.36;
+            const biPillW = showBiPill ? (slotW < 0.90 ? 0.17 : 0.21) : 0;
+            const biPillH = cardH < 0.44 ? 0.11 : 0.135;
             if(showBiPill){
               g.addRect(`LuBi_${ri}_${ci}_${ki}`, {
-                x: inEmu(sx + slotW - biPillW - 0.035), y: inEmu(sy + 0.032),
-                w: inEmu(biPillW), h: inEmu(0.135),
-                fill: 'EFEBF9', stroke: 'D8CFF2', strokeW: 0.45,
-                round: true, adj: 22000, padX: 0.01, padY: 0.005, valign: 'ctr',
-                paragraphs: [{text: 'BI', size: 5.2, bold: true, color: '4F4698', align: 'ctr'}],
+                x: inEmu(sx + slotW - biPillW - 0.018), y: inEmu(sy + 0.018),
+                w: inEmu(biPillW), h: inEmu(biPillH),
+                fill: 'EFEBF9', stroke: null,
+                round: true, adj: 22000, padX: 0.008, padY: 0.004, valign: 'ctr',
+                paragraphs: [{text: 'BI', size: cardH < 0.44 ? 4.2 : 5.0, bold: true, color: '4F4698', align: 'ctr'}],
               });
             }
 
-            const tx = sx + 0.025 + visualW;
-            const tw = Math.max(0.32, slotW - 0.038 - visualW);
+            const tx = sx + 0.012 + visualW;
+            const tw = Math.max(0.24, slotW - 0.020 - visualW);
 
-            const availPt = Math.max(18, (cardH - 0.05) * 72);
+            const availPt = Math.max(10, (cardH - 0.02) * 72);
             const pitchPt = availPt / Math.max(1, totalLines);
-            const maxBodyByW = slotW >= 1.55 ? 9.2 : slotW >= 1.05 ? 7.8 : 6.8;
-            const bodyFs = Math.max(4.0, Math.min(maxBodyByW, +(pitchPt / 1.24).toFixed(2)));
-            const smallFs = Math.max(3.8, +(bodyFs * 0.87).toFixed(2));
-            const maxModelFs = Math.max(4.4, Math.min(maxBodyByW + 0.9, +(bodyFs * 1.08).toFixed(2)));
+            const maxBodyByW = slotW >= 1.55 ? 9.2 : slotW >= 1.05 ? 7.8 : slotW >= 0.82 ? 6.6 : 5.8;
+            const bodyFs = Math.max(3.0, Math.min(maxBodyByW, +(pitchPt / 1.16).toFixed(2)));
+            const smallFs = Math.max(3.0, +(bodyFs * 0.89).toFixed(2));
+            const maxModelFs = Math.max(3.3, Math.min(maxBodyByW + 0.8, +(bodyFs * 1.08).toFixed(2)));
 
             const paras = [];
             if(hasTopMeta){
-              const topW = Math.max(0.24, tw - (showBiPill ? biPillW + 0.03 : 0));
-              const topFs = Math.max(4.0, +(bodyFs * 0.84).toFixed(2));
-              const maxTopVis = Math.max(8, Math.floor((topW - 0.02) * 72 / (topFs * 0.65)));
+              const topW = Math.max(0.20, tw - (showBiPill ? biPillW + 0.02 : 0));
+              const topFs = Math.max(3.0, +(bodyFs * 0.85).toFixed(2));
+              const maxTopVis = Math.max(6, Math.floor((topW - 0.012) * 72 / (topFs * 0.64)));
               const runs = [];
-              if(showBrand) runs.push({text: truncateVisual(card.brand || '', Math.max(6, maxTopVis - (badgeShort ? 7 : 0))), size: topFs, bold: true, color: bClr});
-              if(badgeShort) runs.push({text: (showBrand ? ' ' : '') + badgeShort, size: topFs, bold: true, color: PALETTE.warn});
-              paras.push({lineHeight: 1.08, runs});
+              if(showBrand) runs.push({text: truncateVisual(card.brand || '', Math.max(5, maxTopVis - (badgeTxt ? 6 : 0))), size: topFs, bold: true, color: bClr});
+              if(badgeTxt) runs.push({text: (showBrand ? ' ' : '') + badgeTxt, size: topFs, bold: true, color: PALETTE.warn});
+              paras.push({lineHeight: 1.05, runs});
             }
 
             const dltHex = dir => dir === 'up' ? '15803D' : dir === 'down' ? 'DC2626' : dir === 'new' ? '2563EB' : PALETTE.muted;
-            for(const ln of lines){
-              if(ln.id === 'model'){
-                const mW = (!hasTopMeta && showBiPill) ? Math.max(0.28, tw - biPillW - 0.03) : tw;
-                const mFs = fitSingleLineSize(ln.text, mW, maxModelFs, 3.6, true);
-                const maxVis = Math.max(10, Math.floor((mW - 0.02) * 72 / (mFs * 0.64)));
-                paras.push({
-                  text: truncateVisual(ln.text, maxVis),
-                  size: mFs, bold: true, color: ln.hex || PALETTE.ink, lineHeight: 1.12,
-                });
-              }else if(ln.delta){
-                const fs = ln.small ? smallFs : bodyFs;
-                const fullTxt = `${ln.text} (${ln.delta})`;
-                const fitFs = fitSingleLineSize(fullTxt, tw, fs, 3.4, !!ln.bold);
-                const dFs = Math.max(3.3, +(fitFs * 0.88).toFixed(2));
-                paras.push({
-                  lineHeight: 1.10,
-                  runs: [
-                    {text: ln.text, size: fitFs, bold: !!ln.bold, color: ln.hex || PALETTE.ink2},
-                    {text: ` (${ln.delta})`, size: dFs, bold: true, color: dltHex(ln.deltaDir)},
-                  ],
-                });
+            for(const vRow of visualRows){
+              if(vRow.parts.length === 1){
+                const ln = vRow.parts[0];
+                if(ln.id === 'model'){
+                  const mW = (!hasTopMeta && showBiPill) ? Math.max(0.22, tw - biPillW - 0.02) : tw;
+                  const mFs = fitSingleLineSize(ln.text, mW, maxModelFs, 3.0, true);
+                  const maxVis = Math.max(8, Math.floor((mW - 0.012) * 72 / (mFs * 0.62)));
+                  paras.push({
+                    text: truncateVisual(ln.text, maxVis),
+                    size: mFs, bold: true, color: ln.hex || PALETTE.ink, lineHeight: 1.08,
+                  });
+                }else if(ln.delta){
+                  const fs = ln.small ? smallFs : bodyFs;
+                  const fullTxt = `${ln.text} (${ln.delta})`;
+                  const fitFs = fitSingleLineSize(fullTxt, tw, fs, 3.0, !!ln.bold);
+                  const dFs = Math.max(3.0, +(fitFs * 0.88).toFixed(2));
+                  paras.push({
+                    lineHeight: 1.06,
+                    runs: [
+                      {text: ln.text, size: fitFs, bold: !!ln.bold, color: ln.hex || PALETTE.ink2},
+                      {text: ` (${ln.delta})`, size: dFs, bold: true, color: dltHex(ln.deltaDir)},
+                    ],
+                  });
+                }else{
+                  const fs = ln.small ? smallFs : bodyFs;
+                  const fitFs = fitSingleLineSize(ln.text, tw, fs, 3.0, !!ln.bold);
+                  const maxVis = Math.max(10, Math.floor((tw - 0.012) * 72 / (fitFs * 0.54)));
+                  paras.push({
+                    text: truncateVisual(ln.text, maxVis),
+                    size: fitFs, bold: !!ln.bold, color: ln.hex || PALETTE.ink2, lineHeight: 1.06,
+                  });
+                }
               }else{
-                const fs = ln.small ? smallFs : bodyFs;
-                const fitFs = fitSingleLineSize(ln.text, tw, fs, 3.5, !!ln.bold);
-                const maxVis = Math.max(14, Math.floor((tw - 0.02) * 72 / (fitFs * 0.54)));
-                paras.push({
-                  text: truncateVisual(ln.text, maxVis),
-                  size: fitFs, bold: !!ln.bold, color: ln.hex || PALETTE.ink2, lineHeight: 1.10,
+                // 同行合并双指标：独立语义色 run + 自动适配字号（最低可压至 3.0pt），保证单页高密不丢信息
+                const fullJoined = vRow.parts.map(p => p.text + (p.delta ? ` (${p.delta})` : '')).join(' · ');
+                const baseFs = vRow.parts.some(p => p.small) ? smallFs : bodyFs;
+                const fitFs = fitSingleLineSize(fullJoined, tw, baseFs, 3.0, false);
+                const dFs = Math.max(3.0, +(fitFs * 0.88).toFixed(2));
+                const runs = [];
+                vRow.parts.forEach((p, pi) => {
+                  if(pi > 0) runs.push({text: ' · ', size: fitFs, bold: false, color: PALETTE.muted});
+                  runs.push({text: p.text, size: fitFs, bold: !!p.bold, color: p.hex || PALETTE.ink2});
+                  if(p.delta) runs.push({text: `(${p.delta})`, size: dFs, bold: true, color: dltHex(p.deltaDir)});
                 });
+                paras.push({lineHeight: 1.05, runs});
               }
             }
 
             g.addRect(`LuTxt_${ri}_${ci}_${ki}`, {
-              x: inEmu(tx), y: inEmu(sy + 0.015), w: inEmu(tw), h: inEmu(Math.max(0.20, cardH - 0.03)),
-              padX: 0.01, padY: 0.01, valign: 'ctr', paragraphs: paras,
+              x: inEmu(tx), y: inEmu(sy + 0.008), w: inEmu(tw), h: inEmu(Math.max(0.14, cardH - 0.016)),
+              padX: 0.005, padY: 0.005, valign: 'ctr', paragraphs: paras,
             });
           });
         });
@@ -1565,19 +1853,19 @@ function buildLineupSlideRenderers(mediaList, matrix, opt, appVer){
           const gridR = Math.floor(fIdx / colsInCell);
           const ox = cx + pad + gridC * (slotW + gapX);
           const oy = ry + pad + gridR * (slotH + gapY);
-          const maxBriefs = slotH >= 0.66 ? 3 : slotH >= 0.48 ? 2 : 1;
-          const maxVis = Math.max(10, Math.floor((slotW - 0.06) * 72 / 3.4));
+          const maxBriefs = slotH >= 0.66 ? 3 : slotH >= 0.44 ? 2 : slotH >= 0.28 ? 1 : 0;
+          const maxVis = Math.max(8, Math.floor((slotW - 0.04) * 72 / 3.0));
           const moreParas = [
-            {text: `+${folded.length} 个系列`, size: 6.8, bold: true, color: PALETTE.titleBlue, align: 'ctr', spaceAfter: 1},
+            {text: `+${folded.length} 系列`, size: slotH < 0.28 ? 3.8 : slotH < 0.34 ? 4.8 : 6.4, bold: true, color: PALETTE.titleBlue, align: 'ctr', spaceAfter: maxBriefs ? 1 : 0},
             ...folded.slice(0, maxBriefs).map(fc => ({
               text: truncateVisual(`${fc.displayName}${Number.isFinite(fc.asp) ? ' €' + Math.round(fc.asp) : ''}`, maxVis),
-              size: 5.0, color: PALETTE.tableInk, align: 'ctr', lineHeight: 1.08,
+              size: slotH < 0.34 ? 3.2 : 4.4, color: PALETTE.tableInk, align: 'ctr', lineHeight: 1.05,
             })),
           ];
           sb.addRect(`LuMore_${ri}_${ci}`, {
             x: inEmu(ox), y: inEmu(oy), w: inEmu(slotW), h: inEmu(slotH),
-            fill: PALETTE.softBlue, stroke: PALETTE.border, strokeW: 0.5, round: true, adj: 6000,
-            padX: 0.03, padY: 0.02, valign: 'ctr',
+            fill: PALETTE.softBlue, stroke: null, round: true, adj: 6000,
+            padX: 0.015, padY: 0.008, valign: 'ctr',
             paragraphs: moreParas,
           });
         }
@@ -1585,15 +1873,19 @@ function buildLineupSlideRenderers(mediaList, matrix, opt, appVer){
     });
 
     // 底部说明条
+    const footFs = density === 'ultra' ? 6.4 : density === 'dense' ? 6.9 : 7.5;
+    const footH = Math.max(0.16, 7.46 - footY);
+    const footRW = 2.25;
+    const footLW = Math.max(6.0, totalW - footRW - 0.12);
     sb.addRect('LuFootL', {
-      x: inEmu(0.24), y: inEmu(7.14), w: inEmu(10.3), h: inEmu(0.28),
-      padX: 0.02, padY: 0.01, valign: 'ctr',
-      paragraphs: [{text: truncateVisual(scopeNote, 130), size: 7.5, color: PALETTE.muted}],
+      x: inEmu(leftX), y: inEmu(footY), w: inEmu(footLW), h: inEmu(footH),
+      padX: 0.02, padY: 0.005, valign: 'ctr',
+      paragraphs: [{text: truncateVisual(scopeNote, 136), size: footFs, color: PALETTE.muted}],
     });
     sb.addRect('LuFootR', {
-      x: inEmu(10.6), y: inEmu(7.14), w: inEmu(2.49), h: inEmu(0.28),
-      padX: 0.02, padY: 0.01, valign: 'ctr',
-      paragraphs: [{text: `AnyD v${appVer} · ${pageNo} / ${totalPages}`, size: 7.5, color: PALETTE.muted, align: 'r'}],
+      x: inEmu(leftX + totalW - footRW), y: inEmu(footY), w: inEmu(footRW), h: inEmu(footH),
+      padX: 0.02, padY: 0.005, valign: 'ctr',
+      paragraphs: [{text: `AnyD v${appVer} · ${pageNo} / ${totalPages}`, size: footFs, color: PALETTE.muted, align: 'r'}],
     });
 
     return sb.render();

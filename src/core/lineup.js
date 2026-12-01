@@ -583,7 +583,8 @@ const DEFAULT_CARD_PREFS = {
   showOppGaps: false,
   pptMaxPerCell: 3,
   pptWeightedCols: true,
-  pptAutoRowPaginate: true,
+  pptFitMode: 'single',
+  pptAutoRowPaginate: false,
 };
 
 function normCardPrefs(raw){
@@ -596,6 +597,7 @@ function normCardPrefs(raw){
     if(k !== 'model' && !rest.includes(k)) rest.push(k);
   }
   const fields = ['model', ...rest].slice(0, CARD_FIELD_MAX);
+  const pptFitMode = ['single', 'multi'].includes(r.pptFitMode) ? r.pptFitMode : 'single';
   return {
     wireframe: r.wireframe !== false,
     wfTrueScale: !!r.wfTrueScale,
@@ -607,7 +609,8 @@ function normCardPrefs(raw){
     showOppGaps: !!r.showOppGaps,
     pptMaxPerCell: Math.max(1, Math.min(4, Number(r.pptMaxPerCell) || 3)),
     pptWeightedCols: r.pptWeightedCols !== false,
-    pptAutoRowPaginate: r.pptAutoRowPaginate !== false,
+    pptFitMode,
+    pptAutoRowPaginate: pptFitMode === 'multi',
   };
 }
 
@@ -682,6 +685,98 @@ function buildCardLines(card, prefs){
   return out;
 }
 
+/* 紧凑版面指标短写（窄槽同行合并时去冗前缀，不丢数字与语义色） */
+function shortMetricText(ln){
+  if(!ln || !ln.text) return '';
+  const s = String(ln.text);
+  if(ln.id === 'asp') return s.replace(/^ASP:\s*/i, '€').replace(/€$/, '');
+  if(ln.id === 'units') return s.replace(/^Units:\s*/i, '');
+  if(ln.id === 'eur') return s.replace(/^Sales:\s*/i, '');
+  if(ln.id === 'share') return s.replace(/^量份额:\s*/, '量');
+  if(ln.id === 'eshare') return s.replace(/^额份额:\s*/, '额');
+  if(ln.id === 'pidx') return s.replace(/^PI:\s*/i, 'PI');
+  return s;
+}
+
+/* 自适应行高/列宽下的卡片指标同行合并器（PPTX 与 PNG 共用单一真相，保证高密度单页依然清晰可读） */
+function compactCardLines(lines, opt){
+  const list = Array.isArray(lines) ? lines : [];
+  if(!list.length) return [];
+  opt = opt || {};
+  const maxLines = Math.max(1, Number(opt.maxLines) || list.length);
+  const useShort = !!opt.short || (opt.slotW != null && opt.slotW < 1.05);
+  const fmtPart = (ln, forceShort) => (forceShort && ln.id !== 'model')
+    ? Object.assign({}, ln, {text: shortMetricText(ln)})
+    : ln;
+
+  if(!opt.compact || list.length <= maxLines){
+    return list.map(ln => ({parts: [fmtPart(ln, useShort)], isModel: ln.id === 'model'}));
+  }
+
+  const modelIdx = list.findIndex(ln => ln.id === 'model');
+  const modelLn = modelIdx >= 0 ? list[modelIdx] : null;
+  const rest = list.filter((_, i) => i !== modelIdx).map((ln, idx) => ({ln: fmtPart(ln, true), idx}));
+  const used = new Array(rest.length).fill(false);
+  const items = [];
+  let curRows = (modelLn ? 1 : 0) + rest.length;
+
+  const PAIRS = [
+    ['asp', 'units'],
+    ['eecVol', 'launch'],
+    ['eecVol', 'dims'],
+    ['eur', 'share'],
+    ['share', 'eshare'],
+    ['asp', 'eur'],
+    ['dims', 'launch'],
+  ];
+  for(const [aId, bId] of PAIRS){
+    if(curRows <= maxLines) break;
+    const ia = rest.findIndex((x, i) => !used[i] && x.ln.id === aId);
+    const ib = rest.findIndex((x, i) => !used[i] && x.ln.id === bId);
+    if(ia >= 0 && ib >= 0 && ia !== ib){
+      used[ia] = true;
+      used[ib] = true;
+      items.push({parts: [rest[ia].ln, rest[ib].ln], order: Math.min(ia, ib), isModel: false});
+      curRows--;
+    }
+  }
+
+  // 若仍超出行数预算，贪心两两合并剩余短字段（核心配置留到最后）
+  if(curRows > maxLines){
+    const rem = [];
+    for(let i = 0; i < rest.length; i++){
+      if(!used[i]) rem.push(i);
+    }
+    rem.sort((a, b) => (rest[a].ln.id === 'features' ? 1 : 0) - (rest[b].ln.id === 'features' ? 1 : 0) || a - b);
+    for(let k = 0; k + 1 < rem.length && curRows > maxLines; k += 2){
+      const ia = rem[k], ib = rem[k + 1];
+      used[ia] = true;
+      used[ib] = true;
+      items.push({parts: [rest[ia].ln, rest[ib].ln], order: Math.min(ia, ib), isModel: false});
+      curRows--;
+    }
+  }
+
+  for(let i = 0; i < rest.length; i++){
+    if(!used[i]) items.push({parts: [rest[i].ln], order: i, isModel: false});
+  }
+  items.sort((a, b) => a.order - b.order);
+
+  const allRows = modelLn ? [{parts: [modelLn], order: -1, isModel: true}, ...items] : items;
+  if(allRows.length <= maxLines){
+    return allRows.map(({parts, isModel}) => ({parts, isModel}));
+  }
+
+  const PRIO = {model: 100, asp: 90, units: 88, eecVol: 82, eur: 78, share: 74, eshare: 72, dims: 60, launch: 55, pidx: 50, features: 40};
+  const limit = Math.max(2, maxLines);
+  const scored = allRows.map(r => Object.assign({}, r, {
+    prio: r.parts.reduce((mx, p) => Math.max(mx, PRIO[p.id] || 45), 0),
+  }));
+  const kept = scored.slice().sort((a, b) => b.prio - a.prio || a.order - b.order).slice(0, limit);
+  kept.sort((a, b) => a.order - b.order);
+  return kept.map(({parts, isModel}) => ({parts, isModel}));
+}
+
 /* 3 档空行过滤：trim（裁首尾空行，保留中间机会空档）/ hide（隐全部空行）/ all（保留全部） */
 function filterMatrixRows(rows, mode, colStart, colEnd){
   const list = Array.isArray(rows) ? rows : [];
@@ -725,26 +820,201 @@ function formatFeatureTags(attr){
   return tags.slice(0, 4);
 }
 
-/* 横轴列键与两层分组规则 */
+/* 横纵轴分类目录与统一分组规则 */
+const LINEUP_AXES = [
+  {id: 'price', label: '价格档', short: '价格档'},
+  {id: 'fb_segg', label: '自由/嵌入×大类', short: 'F/B×大类'},
+  {id: 'fb', label: '自由/嵌入', short: '自由/嵌入'},
+  {id: 'segg', label: '分类大类', short: '分类大类'},
+  {id: 'seg', label: '细分类', short: '细分类'},
+  {id: 'group', label: '集团', short: '集团'},
+  {id: 'brand', label: '品牌', short: '品牌'},
+  {id: 'eec', label: '能效等级', short: '能效'},
+];
+const LINEUP_AXIS_IDS = new Set(LINEUP_AXES.map(a => a.id));
+const LINEUP_3D_PRESETS = [
+  {id: 'segg_group_price', label: '大类 × 集团 × 价格档', desc: '同品类同价位，竞品集团正面并排 PK', colAxis: 'segg', subColAxis: 'group', rowAxis: 'price'},
+  {id: 'fb_group_price', label: '自由/嵌入 × 集团 × 价格档', desc: 'FS / BI 两大阵营下各集团全价位攻防', colAxis: 'fb', subColAxis: 'group', rowAxis: 'price'},
+  {id: 'group_segg_price', label: '集团 × 大类 × 价格档', desc: '按集团视角检视各自全品类价格布局', colAxis: 'group', subColAxis: 'segg', rowAxis: 'price'},
+  {id: 'fb_seg_price', label: '自由/嵌入 × 细分类 × 价格档', desc: '按安装形态展开所有细分类价位矩阵', colAxis: 'fb', subColAxis: 'seg', rowAxis: 'price'},
+];
+function axisLabelOf(axis){
+  const hit = LINEUP_AXES.find(a => a.id === axis);
+  return hit ? hit.label : '价格档';
+}
+
+/* 可配置的行头 / 价格档信息内容（Web、PNG、PPTX 同步） */
+const BAND_INFO_FIELDS = [
+  {id: 'mktShareU', label: '大盘量占比', short: '量占比', sample: '18.4%'},
+  {id: 'mktU', label: '大盘销量', short: '销量', sample: '12.3k'},
+  {id: 'mktShareE', label: '大盘额占比', short: '额占比', sample: '21.6%'},
+  {id: 'mktE', label: '大盘销售额', short: '销额', sample: '€6.8M'},
+  {id: 'focusShareU', label: '我方量份额', short: '我方量', sample: '14.2%'},
+  {id: 'focusShareE', label: '我方额份额', short: '我方额', sample: '16.8%'},
+  {id: 'yoyU', label: '销量同比', short: '量同比', sample: '+8.4%'},
+  {id: 'yoyE', label: '销额同比', short: '额同比', sample: '+11.2%'},
+  {id: 'asp', label: '该档均价', short: '均价', sample: '€548'},
+  {id: 'models', label: '在售款数', short: '款数', sample: '42款'},
+  {id: 'shownCov', label: '展出覆盖率', short: '覆盖率', sample: '64%'},
+];
+const BAND_INFO_FIELD_MAP = new Map(BAND_INFO_FIELDS.map(f => [f.id, f]));
+const BAND_INFO_PRESETS = {
+  vol: {label: '销量大盘', fields: ['mktShareU', 'mktU', 'focusShareU'], showBar: true},
+  eur: {label: '销额大盘', fields: ['mktShareE', 'mktE', 'focusShareE'], showBar: true},
+  yoy: {label: '量额与同比', fields: ['mktShareU', 'mktShareE', 'yoyU'], showBar: true},
+  sku: {label: '均价与款数', fields: ['mktShareU', 'asp', 'models'], showBar: true},
+  minimal: {label: '极简仅档位', fields: [], showBar: false},
+};
+const DEFAULT_BAND_INFO = {fields: ['mktShareU', 'mktU', 'focusShareU'], showBar: true};
+function normBandInfo(raw){
+  if(typeof raw === 'string' && BAND_INFO_PRESETS[raw]){
+    const p = BAND_INFO_PRESETS[raw];
+    return {fields: p.fields.slice(), showBar: !!p.showBar};
+  }
+  if(!raw || typeof raw !== 'object') return {fields: DEFAULT_BAND_INFO.fields.slice(), showBar: true};
+  const preset = raw.preset && BAND_INFO_PRESETS[raw.preset] ? BAND_INFO_PRESETS[raw.preset] : null;
+  const srcFields = Array.isArray(raw.fields) ? raw.fields : (preset ? preset.fields : DEFAULT_BAND_INFO.fields);
+  const fields = [];
+  for(const id of srcFields){
+    if(BAND_INFO_FIELD_MAP.has(id) && !fields.includes(id)) fields.push(id);
+    if(fields.length >= 4) break;
+  }
+  const showBar = raw.showBar !== undefined ? !!raw.showBar : (preset ? !!preset.showBar : true);
+  return {fields, showBar};
+}
+function bandInfoSubtitle(bandInfo, rowAxis){
+  const bi = normBandInfo(bandInfo);
+  if(!bi.fields.length) return rowAxis === 'price' ? '均价区间' : '分类名称';
+  return bi.fields.slice(0, 3).map(id => (BAND_INFO_FIELD_MAP.get(id) || {}).short || id).join(' · ');
+}
+function buildRowHeaderLines(row, ctx, bandInfo){
+  const bi = normBandInfo(bandInfo || (ctx && ctx.bandInfo));
+  const fields = bi.fields;
+  const focusLabel = (ctx && ctx.focusLabel) || '';
+  const totU = (ctx && ctx.totalScopeU) || 0;
+  const totE = (ctx && ctx.totalScopeE) || 0;
+  const hasEurSel = fields.some(f => f === 'mktShareE' || f === 'mktE' || f === 'focusShareE');
+  const hasVolSel = fields.some(f => f === 'mktShareU' || f === 'mktU' || f === 'focusShareU');
+  const useEurBar = hasEurSel && !hasVolSel && totE > 0;
+  const bShareU = row.bandShareU || 0;
+  const bShareE = row.bandShareE || 0;
+  const isKey = useEurBar ? (bShareE * 100 >= 15) : (bShareU * 100 >= 15);
+  const lines = [];
+  const fmtSignedPct = v => {
+    const p = v * 100;
+    return `${p >= 0 ? '+' : ''}${Math.abs(p) >= 100 ? Math.round(p) : p.toFixed(1)}%`;
+  };
+  for(let i = 0; i < fields.length; i++){
+    const f = fields[i];
+    const next = fields[i + 1];
+    // 相邻的「占比 + 绝对量」自动合为一行，既省纵向空间又保持原有视觉习惯
+    if(f === 'mktShareU' && next === 'mktU'){
+      i++;
+      const txt = row.bandMktU > 0 ? `大盘 ${(bShareU * 100).toFixed(1)}% · ${formatUnitsShort(row.bandMktU)}` : '大盘 0';
+      lines.push({id: 'mktShareU+mktU', text: txt, bold: isKey, tone: isKey ? 'key' : 'muted', colorHex: isKey ? '015AAA' : '64748B'});
+      continue;
+    }
+    if(f === 'mktShareE' && next === 'mktE'){
+      i++;
+      const txt = row.bandMktE > 0 ? `大盘 ${(bShareE * 100).toFixed(1)}% · ${formatEurShort(row.bandMktE)}` : '大盘 €0';
+      lines.push({id: 'mktShareE+mktE', text: txt, bold: isKey, tone: isKey ? 'key' : 'muted', colorHex: isKey ? '015AAA' : '64748B'});
+      continue;
+    }
+    if(f === 'mktShareU'){
+      const k = bShareU * 100 >= 15;
+      lines.push({id: f, text: row.bandMktU > 0 ? `量占比 ${(bShareU * 100).toFixed(1)}%` : '量占比 0%', bold: k, tone: k ? 'key' : 'muted', colorHex: k ? '015AAA' : '64748B'});
+    }else if(f === 'mktU'){
+      lines.push({id: f, text: row.bandMktU > 0 ? `销量 ${formatUnitsShort(row.bandMktU)}` : '销量 0', bold: false, tone: 'muted', colorHex: '64748B'});
+    }else if(f === 'mktShareE'){
+      const k = bShareE * 100 >= 15;
+      lines.push({id: f, text: row.bandMktE > 0 ? `额占比 ${(bShareE * 100).toFixed(1)}%` : '额占比 0%', bold: k, tone: k ? 'key' : 'muted', colorHex: k ? '015AAA' : '64748B'});
+    }else if(f === 'mktE'){
+      lines.push({id: f, text: row.bandMktE > 0 ? `销额 ${formatEurShort(row.bandMktE)}` : '销额 €0', bold: false, tone: 'muted', colorHex: '64748B'});
+    }else if(f === 'focusShareU'){
+      if(focusLabel && row.bandMktU > 0 && row.bandFocusShareU != null){
+        const z = row.bandFocusU === 0 && bShareU >= 0.08;
+        lines.push({id: f, text: `${focusLabel} ${(row.bandFocusShareU * 100).toFixed(1)}%`, bold: z, tone: z ? 'warn' : 'focus', colorHex: z ? 'B45309' : '475569'});
+      }
+    }else if(f === 'focusShareE'){
+      if(focusLabel && row.bandMktE > 0 && row.bandFocusShareE != null){
+        const z = row.bandFocusE === 0 && bShareE >= 0.08;
+        lines.push({id: f, text: `${focusLabel}额 ${(row.bandFocusShareE * 100).toFixed(1)}%`, bold: z, tone: z ? 'warn' : 'focus', colorHex: z ? 'B45309' : '475569'});
+      }
+    }else if(f === 'yoyU'){
+      if(Number.isFinite(row.bandYoyU)){
+        const dir = row.bandYoyU > 0.0005 ? 'up' : row.bandYoyU < -0.0005 ? 'down' : 'muted';
+        lines.push({id: f, text: `量同比 ${fmtSignedPct(row.bandYoyU)}`, bold: false, tone: dir, colorHex: dir === 'up' ? '15803D' : dir === 'down' ? 'DC2626' : '64748B'});
+      }
+    }else if(f === 'yoyE'){
+      if(Number.isFinite(row.bandYoyE)){
+        const dir = row.bandYoyE > 0.0005 ? 'up' : row.bandYoyE < -0.0005 ? 'down' : 'muted';
+        lines.push({id: f, text: `额同比 ${fmtSignedPct(row.bandYoyE)}`, bold: false, tone: dir, colorHex: dir === 'up' ? '15803D' : dir === 'down' ? 'DC2626' : '64748B'});
+      }
+    }else if(f === 'asp'){
+      if(Number.isFinite(row.bandAsp) && row.bandAsp > 0){
+        lines.push({id: f, text: `均价 €${fmtEurInt(row.bandAsp)}`, bold: false, tone: 'focus', colorHex: '475569'});
+      }
+    }else if(f === 'models'){
+      if(Number.isFinite(row.bandModels)){
+        lines.push({id: f, text: `在售 ${row.bandModels} 款`, bold: false, tone: 'muted', colorHex: '64748B'});
+      }
+    }else if(f === 'shownCov'){
+      const cov = useEurBar ? row.bandCovE : row.bandCovU;
+      if(Number.isFinite(cov) && (useEurBar ? row.bandMktE : row.bandMktU) > 0){
+        lines.push({id: f, text: `覆盖 ${Math.min(100, cov * 100).toFixed(0)}%`, bold: false, tone: 'focus', colorHex: '475569'});
+      }
+    }
+  }
+  const maxS = useEurBar ? ((ctx && ctx.maxBandShareE) || 0) : ((ctx && ctx.maxBandShareU) || 0);
+  const curS = useEurBar ? bShareE : bShareU;
+  const barRel = maxS > 0 ? Math.max(0, Math.min(1, curS / maxS)) : 0;
+  const barFocusRatio = focusLabel ? Math.max(0, Math.min(1, useEurBar ? (row.bandFocusShareE || 0) : (row.bandFocusShareU || 0))) : 0;
+  const showBar = !!bi.showBar && (useEurBar ? (totE > 0 && maxS > 0) : (totU > 0 && maxS > 0));
+  return {lines, showBar, barRel, barFocusRatio, isKey, barMeasure: useEurBar ? 'eur' : 'units'};
+}
+
 const SEGG_ORDER = ['BM', 'TM', '单门', '多门', 'SBS', 'other'];
 const SEGG_DISPLAY = {BM: 'BM 下冷冻', TM: 'TM 上冷冻', '单门': 'SD 单门', '多门': 'MD 多门', SBS: 'SBS 对开门', other: '其他'};
 const FB_ORDER = ['FS', 'BI', ''];
 const FB_DISPLAY = {FS: '自由式', BI: '嵌入式', '': '其他'};
+const EEC_ORDER = ['A+++', 'A++', 'A+', 'A', 'B', 'C', 'D', 'E', 'F', 'G', 'other'];
 
-function colMetaOf(row, axisMode){
-  if(axisMode === 'group'){
+function axisMetaOf(row, axis, bands){
+  if(axis === 'price'){
+    const list = Array.isArray(bands) && bands.length ? bands : PRICE_LADDERS.standard.bands;
+    let bi = matchPriceBand(row.asp, list);
+    if(bi < 0) bi = list.length - 1;
+    const b = list[bi] || {label: '其他'};
+    return {key: 'p_' + bi, label: b.label, superGroup: '', bandIdx: bi, band: b};
+  }
+  if(axis === 'group'){
     const g = String(row.group || 'other');
     return {key: g, label: g, superGroup: ''};
   }
-  if(axisMode === 'brand'){
+  if(axis === 'brand'){
     const b = String(row.brand || 'other');
     return {key: b, label: b, superGroup: ''};
   }
-  if(axisMode === 'seg'){
+  if(axis === 'fb'){
+    const fbRaw = String(row.fb || '').toUpperCase();
+    const fb = fbRaw === 'BI' ? 'BI' : fbRaw === 'FS' ? 'FS' : '';
+    const label = fb === 'FS' ? '自由式 (FS)' : fb === 'BI' ? '嵌入式 (BI)' : '其他';
+    return {key: fb || 'OT', label, superGroup: '', fb};
+  }
+  if(axis === 'segg'){
+    const segg = String(row.segg || 'other');
+    return {key: segg, label: SEGG_DISPLAY[segg] || segg, superGroup: '', segg};
+  }
+  if(axis === 'seg'){
     const s = String(row.seg || 'other');
     return {key: s, label: s, superGroup: String(row.segg || '')};
   }
-  // 默认 fb_segg：自由式 / 嵌入式 × 大类（与 Beko 集团产品阵容完全一致）
+  if(axis === 'eec'){
+    const raw = String(row.eec || (row.attr && row.attr.EEC) || '').trim();
+    const clean = (!raw || /^(N\.?A\.?|UNKNOWN|\(空\))$/i.test(raw)) ? 'other' : raw;
+    return {key: clean, label: clean === 'other' ? '未知能效' : `${clean} 级`, superGroup: '', eec: clean};
+  }
+  // 默认 fb_segg：自由式 / 嵌入式 × 大类
   const fbRaw = String(row.fb || '').toUpperCase();
   const fb = fbRaw === 'BI' ? 'BI' : fbRaw === 'FS' ? 'FS' : '';
   const segg = String(row.segg || 'other');
@@ -752,26 +1022,59 @@ function colMetaOf(row, axisMode){
   const label = SEGG_DISPLAY[segg] || segg;
   return {key: `${fb || 'OT'}|${segg}`, label, superGroup, fb, segg};
 }
+function colMetaOf(row, axisMode, bands){ return axisMetaOf(row, axisMode, bands); }
 
-function sortColumns(cols, axisMode, focusValue){
-  if(axisMode === 'fb_segg'){
+/* 三维复合列元信息：无 subColAxis 时退化为 2D 单列，开启后自动生成 一级列分组 × 二级子列 */
+function compositeColMetaOf(row, colAxis, subColAxis, bands){
+  const c1 = axisMetaOf(row, colAxis, bands);
+  if(!subColAxis || subColAxis === colAxis || !LINEUP_AXIS_IDS.has(subColAxis)) return c1;
+  const c2 = axisMetaOf(row, subColAxis, bands);
+  const sgLabel = colAxis === 'fb_segg' && c1.superGroup ? `${c1.superGroup} · ${c1.label}` : c1.label;
+  return {
+    key: `${c1.key}::${c2.key}`,
+    label: c2.label,
+    superKey: c1.key,
+    superGroup: sgLabel,
+    superMeta: c1,
+    subMeta: c2,
+  };
+}
+
+function sortAxisItems(items, axis, focusValue){
+  if(axis === 'price'){
+    return items.sort((a, b) => (a.bandIdx ?? 999) - (b.bandIdx ?? 999));
+  }
+  if(axis === 'fb_segg'){
     const fbRank = fb => { const i = FB_ORDER.indexOf(fb); return i < 0 ? 99 : i; };
     const sgRank = sg => { const i = SEGG_ORDER.indexOf(sg); return i < 0 ? 99 : i; };
-    return cols.sort((a, b) => (fbRank(a.fb) - fbRank(b.fb)) || (sgRank(a.segg) - sgRank(b.segg)) || (b.totalU - a.totalU));
+    return items.sort((a, b) => (fbRank(a.fb) - fbRank(b.fb)) || (sgRank(a.segg) - sgRank(b.segg)) || ((b.totalU || 0) - (a.totalU || 0)));
   }
-  if(axisMode === 'seg'){
+  if(axis === 'fb'){
+    const fbRank = fb => { const i = FB_ORDER.indexOf(fb); return i < 0 ? 99 : i; };
+    return items.sort((a, b) => (fbRank(a.fb) - fbRank(b.fb)) || ((b.totalU || 0) - (a.totalU || 0)));
+  }
+  if(axis === 'segg'){
     const sgRank = sg => { const i = SEGG_ORDER.indexOf(sg); return i < 0 ? 99 : i; };
-    return cols.sort((a, b) => (sgRank(a.superGroup) - sgRank(b.superGroup)) || (b.totalU - a.totalU));
+    return items.sort((a, b) => (sgRank(a.segg) - sgRank(b.segg)) || ((b.totalU || 0) - (a.totalU || 0)));
   }
-  // group / brand：关注对象置顶第一列，其余按大盘销量降序
+  if(axis === 'seg'){
+    const sgRank = sg => { const i = SEGG_ORDER.indexOf(sg); return i < 0 ? 99 : i; };
+    return items.sort((a, b) => (sgRank(a.superGroup) - sgRank(b.superGroup)) || ((b.totalU || 0) - (a.totalU || 0)));
+  }
+  if(axis === 'eec'){
+    const er = e => { const i = EEC_ORDER.indexOf(String(e || '').toUpperCase()); return i < 0 ? 99 : i; };
+    return items.sort((a, b) => (er(a.eec || a.key) - er(b.eec || b.key)) || ((b.totalU || 0) - (a.totalU || 0)));
+  }
+  // group / brand：关注对象置顶第一项，其余按大盘销量降序
   const fv = String(focusValue || '').toLowerCase();
-  return cols.sort((a, b) => {
-    const af = fv && a.key.toLowerCase() === fv ? 0 : 1;
-    const bf = fv && b.key.toLowerCase() === fv ? 0 : 1;
+  return items.sort((a, b) => {
+    const af = fv && String(a.key).toLowerCase() === fv ? 0 : 1;
+    const bf = fv && String(b.key).toLowerCase() === fv ? 0 : 1;
     if(af !== bf) return af - bf;
-    return b.totalU - a.totalU;
+    return (b.totalU || 0) - (a.totalU || 0);
   });
 }
+function sortColumns(cols, axisMode, focusValue){ return sortAxisItems(cols, axisMode, focusValue); }
 
 /* 合并同一系列的多款成员型号（计算总销量/总销额/加权均价，保留主销代表机规格） */
 function buildSeriesCard(item, rowMap, enrichFn){
@@ -830,33 +1133,145 @@ function buildSeriesCard(item, rowMap, enrichFn){
   };
 }
 
-/* 一键每格自动初选 Top K（按当前筛选范围内所有型号，不重复选入） */
+/* 轴级定向限选工具：解析选定键、跨价格档标签稳定匹配、枚举任意轴候选值与体量 */
+function toPickSet(list){
+  if(list instanceof Set) return list.size ? new Set([...list].map(String).filter(Boolean)) : null;
+  if(!Array.isArray(list) || !list.length) return null;
+  const s = new Set(list.map(v => String(v || '').trim()).filter(Boolean));
+  return s.size ? s : null;
+}
+function matchAxisPick(meta, pickSet, axis){
+  if(!pickSet || !pickSet.size) return true;
+  if(!meta) return false;
+  if(axis === 'price') return pickSet.has(meta.label) || pickSet.has(meta.key);
+  return pickSet.has(meta.key) || pickSet.has(meta.label);
+}
+function listAxisValues(allRows, axis, opt){
+  opt = opt || {};
+  const ax = LINEUP_AXIS_IDS.has(axis) ? axis : 'fb_segg';
+  const rows = Array.isArray(allRows) ? allRows : [];
+  const bands = Array.isArray(opt.bands) && opt.bands.length
+    ? opt.bands
+    : getPriceBands(opt.priceConfig || opt.ladder || 'standard', opt.rulesetBands, rows);
+  if(ax === 'price'){
+    const list = bands.map((b, bi) => ({key: b.label, label: b.label, bandIdx: bi, superGroup: '', totalU: 0, totalE: 0, count: 0}));
+    for(const r of rows){
+      const bi = matchPriceBand(r.asp, bands);
+      const hit = list[bi >= 0 ? bi : list.length - 1];
+      if(hit){
+        hit.totalU += r.u || 0;
+        if(Number.isFinite(r.e)) hit.totalE += r.e;
+        hit.count++;
+      }
+    }
+    return list;
+  }
+  const map = new Map();
+  for(const r of rows){
+    const m = axisMetaOf(r, ax, bands);
+    let item = map.get(m.key);
+    if(!item){ item = {...m, totalU: 0, totalE: 0, count: 0}; map.set(m.key, item); }
+    item.totalU += r.u || 0;
+    if(Number.isFinite(r.e)) item.totalE += r.e;
+    item.count++;
+  }
+  const vals = [...map.values()];
+  if(ax === 'fb_segg' || ax === 'fb' || ax === 'segg' || ax === 'eec'){
+    return sortAxisItems(vals, ax, opt.focusValue);
+  }
+  return vals.sort((a, b) => (b.totalU || 0) - (a.totalU || 0));
+}
+
+/* 一键每格自动初选 Top K（支持 2D 任意横纵轴、3D 嵌套复合列均衡配额、全轴定向限选与 Top 1–4） */
 function autoPickTopPerCell(allRows, opt){
   opt = opt || {};
-  const axisMode = opt.axisMode || 'fb_segg';
-  const bands = getPriceBands(opt.priceConfig || opt.ladder || 'standard', opt.rulesetBands, allRows);
-  const perCell = Math.max(1, Math.min(3, Number(opt.perCell) || 1));
+  const colAxis = LINEUP_AXIS_IDS.has(opt.colAxis || opt.axisMode) ? (opt.colAxis || opt.axisMode) : 'fb_segg';
+  let rowAxis = LINEUP_AXIS_IDS.has(opt.rowAxis) ? opt.rowAxis : 'price';
+  if(rowAxis === colAxis) rowAxis = colAxis === 'price' ? 'group' : 'price';
+  let subColAxis = LINEUP_AXIS_IDS.has(opt.subColAxis) ? opt.subColAxis : '';
+  if(subColAxis === colAxis || subColAxis === rowAxis) subColAxis = '';
+  const bands = Array.isArray(opt.bands) && opt.bands.length ? opt.bands : getPriceBands(opt.priceConfig || opt.ladder || 'standard', opt.rulesetBands, allRows);
+  const perCell = Math.max(1, Math.min(4, Number(opt.perCell) || 1));
   const rankBy = opt.rankBy || 'both'; // 'units' | 'eur' | 'both'
-  const maxCols = Number(opt.maxCols) || (axisMode === 'fb_segg' ? 10 : 8);
+  const maxCols = Number(opt.maxCols) || (colAxis === 'price' ? 12 : (colAxis === 'fb_segg' ? 10 : 8));
+  const maxRows = Number(opt.maxRows) || (rowAxis === 'price' ? 30 : 12);
+  const pickColSet = toPickSet(opt.pickColKeys);
+  const pickSubSet = subColAxis ? toPickSet(opt.pickSubKeys) : null;
+  const pickRowSet = toPickSet(opt.pickRowKeys);
 
-  // 先统计每列大盘总量，限制最多列数避免画布过宽
+  // 统计横/纵轴各大盘体量
   const colTotals = new Map();
+  const rowTotals = new Map();
+  const superTotals = new Map();
+  const subBySuper = new Map();
   for(const r of allRows){
-    const cm = colMetaOf(r, axisMode);
+    const cm = compositeColMetaOf(r, colAxis, subColAxis, bands);
     let c = colTotals.get(cm.key);
     if(!c){ c = {...cm, totalU: 0, totalE: 0}; colTotals.set(cm.key, c); }
     c.totalU += r.u || 0;
     if(Number.isFinite(r.e)) c.totalE += r.e;
-  }
-  const keepCols = new Set(sortColumns([...colTotals.values()], axisMode, opt.focusValue).slice(0, maxCols).map(c => c.key));
 
+    if(subColAxis){
+      const sk = cm.superKey;
+      let st = superTotals.get(sk);
+      if(!st){ st = {...cm.superMeta, totalU: 0, totalE: 0}; superTotals.set(sk, st); }
+      st.totalU += r.u || 0;
+      if(Number.isFinite(r.e)) st.totalE += r.e;
+      let sm = subBySuper.get(sk);
+      if(!sm){ sm = new Map(); subBySuper.set(sk, sm); }
+      let sb = sm.get(cm.subMeta.key);
+      if(!sb){ sb = {...cm.subMeta, fullKey: cm.key, totalU: 0, totalE: 0}; sm.set(cm.subMeta.key, sb); }
+      sb.totalU += r.u || 0;
+      if(Number.isFinite(r.e)) sb.totalE += r.e;
+    }
+
+    const rm = axisMetaOf(r, rowAxis, bands);
+    let rw = rowTotals.get(rm.key);
+    if(!rw){ rw = {...rm, totalU: 0, totalE: 0}; rowTotals.set(rm.key, rw); }
+    rw.totalU += r.u || 0;
+    if(Number.isFinite(r.e)) rw.totalE += r.e;
+  }
+
+  let keepCols;
+  if(subColAxis){
+    // 3D 智能均衡配额：若用户指定了列1/列2定向对象，严格按选定项不截断；否则默认 Top 4 × Top 3（关注置顶）
+    const maxSuper = Number(opt.maxSuperCols) || (opt.hasSuperFilter ? 99 : 4);
+    const maxSub = Number(opt.maxSubCols) || (opt.hasSubFilter ? 99 : 3);
+    const keepSupers = pickColSet
+      ? new Set([...superTotals.values()].filter(s => matchAxisPick(s, pickColSet, colAxis)).map(s => s.key))
+      : new Set(sortAxisItems([...superTotals.values()], colAxis, opt.focusValue).slice(0, maxSuper).map(s => s.key));
+    if(opt.includeSuperCols && !pickColSet) opt.includeSuperCols.forEach(k => keepSupers.add(k));
+    keepCols = new Set();
+    for(const sk of keepSupers){
+      const sm = subBySuper.get(sk);
+      if(!sm) continue;
+      const topSubs = pickSubSet
+        ? [...sm.values()].filter(s => matchAxisPick(s, pickSubSet, subColAxis))
+        : sortAxisItems([...sm.values()], subColAxis, opt.focusValue).slice(0, maxSub);
+      topSubs.forEach(s => keepCols.add(s.fullKey));
+    }
+  }else{
+    keepCols = pickColSet
+      ? new Set([...colTotals.values()].filter(c => matchAxisPick(c, pickColSet, colAxis)).map(c => c.key))
+      : new Set(sortAxisItems([...colTotals.values()], colAxis, opt.focusValue).slice(0, maxCols).map(c => c.key));
+  }
+  if(opt.includeCols && !pickColSet && !pickSubSet) opt.includeCols.forEach(k => keepCols.add(k));
+  const keepRows = pickRowSet
+    ? new Set([...rowTotals.values()].filter(r => matchAxisPick(r, pickRowSet, rowAxis)).map(r => r.key))
+    : new Set(sortAxisItems([...rowTotals.values()], rowAxis, opt.focusValue).slice(0, maxRows).map(r => r.key));
+  if(opt.includeRows && !pickRowSet) opt.includeRows.forEach(k => keepRows.add(k));
+
+  const excludeCells = opt.excludeCells instanceof Set ? opt.excludeCells : null;
+  const excludeModels = opt.excludeModels instanceof Set ? opt.excludeModels : null;
   const buckets = new Map();
   for(const r of allRows){
-    const cm = colMetaOf(r, axisMode);
+    if(excludeModels && excludeModels.has(r.model)) continue;
+    const cm = compositeColMetaOf(r, colAxis, subColAxis, bands);
     if(!keepCols.has(cm.key)) continue;
-    const bi = matchPriceBand(r.asp, bands);
-    if(bi < 0) continue;
-    const bk = `${cm.key}@@${bi}`;
+    const rm = axisMetaOf(r, rowAxis, bands);
+    if(!keepRows.has(rm.key)) continue;
+    const bk = `${cm.key}@@${rm.key}`;
+    if(excludeCells && (excludeCells.has(bk) || (rowAxis === 'price' && excludeCells.has(`${cm.key}@@${rm.bandIdx}`)))) continue;
     let arr = buckets.get(bk);
     if(!arr){ arr = []; buckets.set(bk, arr); }
     arr.push(r);
@@ -873,7 +1288,6 @@ function autoPickTopPerCell(allRows, opt){
     }else if(rankBy === 'units'){
       cands.push(...byU.slice(0, perCell));
     }else{
-      // 量额双榜：先取量榜前 perCell，再补额榜第 1（总数不超过 perCell）
       for(let i = 0; i < perCell && i < byU.length; i++){
         if(!cands.includes(byU[i])) cands.push(byU[i]);
         if(cands.length < perCell && byE[i] && !cands.includes(byE[i])) cands.push(byE[i]);
@@ -889,57 +1303,138 @@ function autoPickTopPerCell(allRows, opt){
   return picked;
 }
 
-/* 构建完整的二维对阵矩阵数据模型（同时供 Web 画布渲染、参数 PK 表、Excel 和原生 PPTX 导出消费） */
+/* 构建完整的对阵矩阵数据模型（支持 2D 任意横纵轴、3D 嵌套复合列与可配置行头指标，供 Web/PNG/PPTX/Excel 共用） */
 function buildMatrix(items, allScopeRows, opt){
   opt = opt || {};
-  const axisMode = opt.axisMode || 'fb_segg';
+  const colAxis = LINEUP_AXIS_IDS.has(opt.colAxis || opt.axisMode) ? (opt.colAxis || opt.axisMode) : 'fb_segg';
+  let rowAxis = LINEUP_AXIS_IDS.has(opt.rowAxis) ? opt.rowAxis : 'price';
+  if(rowAxis === colAxis) rowAxis = colAxis === 'price' ? 'group' : 'price';
+  let subColAxis = LINEUP_AXIS_IDS.has(opt.subColAxis) ? opt.subColAxis : '';
+  if(subColAxis === colAxis || subColAxis === rowAxis) subColAxis = '';
+  const bandInfo = normBandInfo(opt.bandInfo);
+  const pickColSet = toPickSet(opt.pickColKeys);
+  const pickSubSet = subColAxis ? toPickSet(opt.pickSubKeys) : null;
+  const pickRowSet = toPickSet(opt.pickRowKeys);
+  const pickDenomMode = opt.pickDenomMode === 'picked' ? 'picked' : 'market';
+  const hasAnyPicks = !!(pickColSet || pickSubSet || pickRowSet);
+  const hasPricePick = !!((colAxis === 'price' && pickColSet) || (subColAxis === 'price' && pickSubSet) || (rowAxis === 'price' && pickRowSet));
   const rowMap = new Map(allScopeRows.map(r => [r.model, r]));
   const pickedRowsForBands = (items || []).flatMap(it => (it.members || [it.model]).map(m => rowMap.get(m)).filter(Boolean));
-  const bands = getPriceBands(opt.priceConfig || opt.ladder || 'standard', opt.rulesetBands, pickedRowsForBands.length ? pickedRowsForBands : allScopeRows);
+  const bands = getPriceBands(opt.priceConfig || opt.ladder || 'standard', opt.rulesetBands, (!hasPricePick && pickedRowsForBands.length) ? pickedRowsForBands : allScopeRows);
   const emptyRowsMode = ['trim', 'hide', 'all'].includes(opt.emptyRowsMode)
     ? opt.emptyRowsMode
     : (opt.hideEmptyRows === false ? 'all' : 'hide');
 
-  // 1. 统计当前范围各列真实大盘（分母）及每个 (列, 价位档) 的全市场大盘量额（用于空白格机会带提示）
+  const rowMatchesPicks = r => {
+    if(pickColSet && !matchAxisPick(axisMetaOf(r, colAxis, bands), pickColSet, colAxis)) return false;
+    if(pickSubSet && !matchAxisPick(axisMetaOf(r, subColAxis, bands), pickSubSet, subColAxis)) return false;
+    if(pickRowSet && !matchAxisPick(axisMetaOf(r, rowAxis, bands), pickRowSet, rowAxis)) return false;
+    return true;
+  };
+  const statsRows = (pickDenomMode === 'picked' && hasAnyPicks) ? allScopeRows.filter(rowMatchesPicks) : allScopeRows;
+
+  // 1. 统计各列/各行及一级分组大盘分母（默认 market 保留全范围大盘；picked 仅算所选对象合计）
   const colMap = new Map();
+  const superMktMap = new Map();
+  const rowAxisMap = new Map();
   const cellMkt = new Map();
-  for(const r of allScopeRows){
-    const cm = colMetaOf(r, axisMode);
+  for(const r of statsRows){
+    const cm = compositeColMetaOf(r, colAxis, subColAxis, bands);
     let c = colMap.get(cm.key);
     if(!c){ c = {...cm, totalU: 0, totalE: 0, shownU: 0, shownE: 0, cards: []}; colMap.set(cm.key, c); }
     c.totalU += r.u || 0;
     if(Number.isFinite(r.e)) c.totalE += r.e;
-    const bi = matchPriceBand(r.asp, bands);
-    if(bi >= 0){
-      const ck = `${cm.key}@@${bi}`;
-      let cmk = cellMkt.get(ck);
-      if(!cmk){ cmk = {u: 0, e: 0}; cellMkt.set(ck, cmk); }
-      cmk.u += r.u || 0;
-      if(Number.isFinite(r.e)) cmk.e += r.e;
+    if(cm.superGroup){
+      const sgKey = cm.superKey || cm.superGroup;
+      superMktMap.set(sgKey, (superMktMap.get(sgKey) || 0) + (r.u || 0));
     }
+
+    const rm = axisMetaOf(r, rowAxis, bands);
+    let rw = rowAxisMap.get(rm.key);
+    if(!rw){ rw = {...rm, totalU: 0, totalE: 0}; rowAxisMap.set(rm.key, rw); }
+    rw.totalU += r.u || 0;
+    if(Number.isFinite(r.e)) rw.totalE += r.e;
+
+    const ck = `${cm.key}@@${rm.key}`;
+    let cmk = cellMkt.get(ck);
+    if(!cmk){ cmk = {u: 0, e: 0}; cellMkt.set(ck, cmk); }
+    cmk.u += r.u || 0;
+    if(Number.isFinite(r.e)) cmk.e += r.e;
   }
 
-  // 2. 将选中的型号/系列解析为最新数据卡片，归入对应列与价位行
+  // 2. 将选中的型号/系列解析为最新数据卡片，归入对应横轴列与纵轴行（若轴有限选则只保留命中对象）
   const cards = [];
   const usedCols = new Set();
+  const usedRows = new Set();
   for(const item of (items || [])){
     const card = buildSeriesCard(item, rowMap, opt.enrichFn);
     if(!card) continue;
-    const cm = colMetaOf(card, axisMode);
+    const cm = compositeColMetaOf(card, colAxis, subColAxis, bands);
+    const rm = axisMetaOf(card, rowAxis, bands);
+    if(pickColSet && !matchAxisPick(subColAxis ? cm.superMeta : cm, pickColSet, colAxis)) continue;
+    if(pickSubSet && !matchAxisPick(cm.subMeta, pickSubSet, subColAxis)) continue;
+    if(pickRowSet && !matchAxisPick(rm, pickRowSet, rowAxis)) continue;
     card.colKey = cm.key;
-    card.bandIdx = matchPriceBand(card.asp, bands);
-    if(card.bandIdx < 0) card.bandIdx = bands.length - 1;
+    card.rowKey = rm.key;
+    card.bandIdx = rowAxis === 'price' ? rm.bandIdx : -1;
     let c = colMap.get(cm.key);
     if(!c){ c = {...cm, totalU: card.u, totalE: card.e || 0, shownU: 0, shownE: 0, cards: []}; colMap.set(cm.key, c); }
     c.shownU += card.u || 0;
     if(Number.isFinite(card.e)) c.shownE += card.e;
     c.cards.push(card);
     usedCols.add(cm.key);
+    if(!rowAxisMap.has(rm.key)) rowAxisMap.set(rm.key, {...rm, totalU: card.u, totalE: card.e || 0});
+    usedRows.add(rm.key);
     cards.push(card);
   }
 
-  // 3. 计算每列内「量额双首 / 销量第1 / 销额第1」徽章与覆盖率（并支持用户拖拽后的自定义列序）
-  let activeCols = sortColumns([...colMap.values()].filter(c => usedCols.has(c.key)), axisMode, opt.focusValue);
+  // 3. 计算关注对象与每列内「量额双首 / 销量第1 / 销额第1」徽章与覆盖率
+  const multiBrand = new Set(cards.map(c => String(c.brand || '').trim().toUpperCase()).filter(Boolean)).size > 1;
+  const focusRaw = String(opt.focusValue || '').trim();
+  const hasHaier = cards.some(c => /haier/i.test(c.brand || '') || /haier/i.test(c.group || ''));
+  const focusLabel = focusRaw || (multiBrand && hasHaier ? 'Haier' : '');
+  const fvLower = focusLabel.toLowerCase();
+  const matchFocus = r => {
+    if(!fvLower) return false;
+    const b = String(r.brand || '').toLowerCase();
+    const g = String(r.group || '').toLowerCase();
+    return b === fvLower || g === fvLower || (fvLower === 'haier' && (/haier/i.test(b) || /haier/i.test(g)));
+  };
+  if(fvLower){
+    for(const card of cards) card.isFocus = matchFocus(card);
+  }
+
+  let activeCols;
+  const usedSupers = subColAxis ? new Set([...colMap.values()].filter(c => usedCols.has(c.key)).map(c => c.superKey)) : null;
+  const rawActiveCols = (pickColSet || pickSubSet)
+    ? [...colMap.values()].filter(c => {
+        const okCol = !pickColSet || matchAxisPick(subColAxis ? c.superMeta : c, pickColSet, colAxis);
+        const okSub = !pickSubSet || matchAxisPick(c.subMeta, pickSubSet, subColAxis);
+        if(!okCol || !okSub) return false;
+        if(!subColAxis) return true;
+        if(pickColSet && pickSubSet) return true;
+        if(pickColSet && !pickSubSet) return !usedCols.size || usedCols.has(c.key);
+        return !usedSupers.size || usedSupers.has(c.superKey);
+      })
+    : [...colMap.values()].filter(c => usedCols.has(c.key));
+  if(subColAxis){
+    // 3D 分层排序：先按一级分组（colAxis）排序，再在每个一级组内按二级子列（subColAxis，关注对象置顶）排序
+    const bySuper = new Map();
+    for(const c of rawActiveCols){
+      const sk = c.superKey || c.superGroup || '';
+      let g = bySuper.get(sk);
+      if(!g){ g = {...c.superMeta, totalU: superMktMap.get(sk) || 0, cols: []}; bySuper.set(sk, g); }
+      g.cols.push(c);
+    }
+    const orderedSupers = sortAxisItems([...bySuper.values()], colAxis, focusLabel);
+    activeCols = [];
+    for(const g of orderedSupers){
+      const subSorted = sortAxisItems(g.cols.map(c => ({...c.subMeta, _col: c, totalU: c.totalU})), subColAxis, focusLabel);
+      subSorted.forEach(s => activeCols.push(s._col));
+    }
+  }else{
+    activeCols = sortAxisItems(rawActiveCols, colAxis, focusLabel);
+  }
   if(Array.isArray(opt.colOrder) && opt.colOrder.length){
     const idxMap = new Map(opt.colOrder.map((k, i) => [k, i]));
     const baseIdx = new Map(activeCols.map((c, i) => [c.key, i]));
@@ -964,77 +1459,127 @@ function buildMatrix(items, allScopeRows, opt){
     }
   }
 
-  // 4. 组装双层表头分组（如 自由式[5列] | 嵌入式[3列]）
+  // 4. 组装双层表头分组（2D fb_segg/seg 或 3D 一级列 × 二级子列），标注分组起点分隔线与柔色序号
   const superGroups = [];
-  for(const c of activeCols){
+  activeCols.forEach((c, ci) => {
     const sg = c.superGroup || '';
+    const sgKey = c.superKey || sg;
     const last = superGroups[superGroups.length - 1];
-    if(last && last.label === sg) last.span++;
-    else superGroups.push({label: sg, span: 1});
-  }
+    if(last && last.label === sg){
+      last.span++;
+      c.groupStart = false;
+      c.sgTone = last.toneIdx;
+    }else{
+      const toneIdx = superGroups.length % 4;
+      superGroups.push({label: sg, superKey: sgKey, span: 1, totalU: superMktMap.get(sgKey) || 0, shareU: 0, toneIdx});
+      c.groupStart = ci > 0 && !!sg;
+      c.sgTone = toneIdx;
+    }
+  });
   const hasSuperGroups = superGroups.some(g => g.label);
 
-  // 5. 组装纵轴价位行与单元格，计算多品牌关注站位（我方高亮）与机会带大盘量额
-  const multiBrand = new Set(cards.map(c => String(c.brand || '').trim().toUpperCase()).filter(Boolean)).size > 1;
-  const focusRaw = String(opt.focusValue || '').trim();
-  const hasHaier = cards.some(c => /haier/i.test(c.brand || '') || /haier/i.test(c.group || ''));
-  const focusLabel = focusRaw || (multiBrand && hasHaier ? 'Haier' : '');
-  const fvLower = focusLabel.toLowerCase();
-  const matchFocus = r => {
-    if(!fvLower) return false;
-    const b = String(r.brand || '').toLowerCase();
-    const g = String(r.group || '').toLowerCase();
-    return b === fvLower || g === fvLower || (fvLower === 'haier' && (/haier/i.test(b) || /haier/i.test(g)));
-  };
-  if(fvLower){
-    for(const card of cards){
-      card.isFocus = matchFocus(card);
-    }
+  // 5. 组装纵轴行列表（价格档或任意分类轴）并计算全套大盘量/额/同比/均价/款数/覆盖率指标
+  let rowDefs;
+  if(rowAxis === 'price'){
+    rowDefs = bands
+      .map((b, bi) => ({rowKey: 'p_' + bi, bandIdx: bi, band: b}))
+      .filter(rd => !pickRowSet || matchAxisPick({key: rd.rowKey, label: rd.band.label}, pickRowSet, 'price'));
+  }else{
+    const allRowVals = [...rowAxisMap.values()];
+    const pool = pickRowSet
+      ? sortAxisItems(allRowVals.filter(rw => matchAxisPick(rw, pickRowSet, rowAxis)), rowAxis, focusLabel)
+      : (emptyRowsMode === 'all'
+          ? sortAxisItems(allRowVals, rowAxis, focusLabel).slice(0, 24)
+          : sortAxisItems(allRowVals.filter(rw => usedRows.has(rw.key)), rowAxis, focusLabel));
+    rowDefs = pool.map((rw, ri) => ({
+      rowKey: rw.key,
+      bandIdx: ri,
+      band: {key: rw.key, label: rw.label, superGroup: rw.superGroup || '', lo: null, hi: null},
+    }));
+  }
+  const rowIdxByKey = new Map(rowDefs.map((rd, i) => [rd.rowKey, i]));
+  for(const card of cards){
+    if(rowIdxByKey.has(card.rowKey)) card.bandIdx = rowIdxByKey.get(card.rowKey);
   }
 
   let totalScopeU = 0, totalScopeE = 0;
-  const bandTotals = bands.map(() => ({u: 0, e: 0, focusU: 0}));
-  for(const r of allScopeRows){
+  const rowTotalsMap = new Map();
+  rowDefs.forEach(rd => rowTotalsMap.set(rd.rowKey, {u: 0, e: 0, pu: 0, pe: 0, hasPu: false, hasPe: false, focusU: 0, focusE: 0, models: 0}));
+  for(const r of statsRows){
     const ru = Number.isFinite(r.u) ? r.u : 0;
     const re = Number.isFinite(r.e) ? r.e : 0;
     totalScopeU += ru;
     totalScopeE += re;
-    const bi = matchPriceBand(r.asp, bands);
-    if(bi >= 0){
-      bandTotals[bi].u += ru;
-      bandTotals[bi].e += re;
-      if(fvLower && matchFocus(r)) bandTotals[bi].focusU += ru;
+    const rm = axisMetaOf(r, rowAxis, bands);
+    const bt = rowTotalsMap.get(rm.key);
+    if(bt){
+      bt.u += ru;
+      bt.e += re;
+      bt.models++;
+      if(Number.isFinite(r.pu)){ bt.pu += r.pu; bt.hasPu = true; }
+      if(Number.isFinite(r.pe)){ bt.pe += r.pe; bt.hasPe = true; }
+      if(fvLower && matchFocus(r)){ bt.focusU += ru; bt.focusE += re; }
     }
   }
 
-  const allRows = bands.map((b, bi) => {
+  const allRows = rowDefs.map(rd => {
+    let shownU = 0, shownE = 0;
     const cells = activeCols.map(c => {
-      const list = c.cards.filter(card => card.bandIdx === bi).sort((a, b2) => (b2.u || 0) - (a.u || 0));
-      const cmk = cellMkt.get(`${c.key}@@${bi}`);
-      return {colKey: c.key, cards: list, mktU: cmk ? cmk.u : 0, mktE: cmk ? cmk.e : 0};
+      const list = c.cards.filter(card => card.rowKey === rd.rowKey).sort((a, b2) => (b2.u || 0) - (a.u || 0));
+      list.forEach(card => { shownU += card.u || 0; if(Number.isFinite(card.e)) shownE += card.e; });
+      const cmk = cellMkt.get(`${c.key}@@${rd.rowKey}`);
+      return {colKey: c.key, rowKey: rd.rowKey, cards: list, mktU: cmk ? cmk.u : 0, mktE: cmk ? cmk.e : 0};
     });
     const hasAny = cells.some(cell => cell.cards.length > 0);
-    const bt = bandTotals[bi];
-    const bandMktU = bt ? bt.u : 0;
-    const bandMktE = bt ? bt.e : 0;
+    const bt = rowTotalsMap.get(rd.rowKey) || {u: 0, e: 0, pu: 0, pe: 0, hasPu: false, hasPe: false, focusU: 0, focusE: 0, models: 0};
+    const bandMktU = bt.u, bandMktE = bt.e;
     const bandShareU = totalScopeU > 0 ? bandMktU / totalScopeU : 0;
-    const bandFocusU = bt ? bt.focusU : 0;
+    const bandShareE = totalScopeE > 0 ? bandMktE / totalScopeE : 0;
+    const bandFocusU = bt.focusU, bandFocusE = bt.focusE;
     const bandFocusShareU = (focusLabel && bandMktU > 0) ? (bandFocusU / bandMktU) : null;
-    return {band: b, bandIdx: bi, cells, isEmpty: !hasAny, bandMktU, bandMktE, bandShareU, bandFocusU, bandFocusShareU};
+    const bandFocusShareE = (focusLabel && bandMktE > 0) ? (bandFocusE / bandMktE) : null;
+    const bandYoyU = bt.hasPu && bt.pu > 0 ? (bandMktU / bt.pu - 1) : NaN;
+    const bandYoyE = bt.hasPe && bt.pe > 0 ? (bandMktE / bt.pe - 1) : NaN;
+    const bandAsp = bandMktU > 0 && bandMktE > 0 ? (bandMktE / bandMktU) : NaN;
+    const bandCovU = bandMktU > 0 ? Math.min(1, shownU / bandMktU) : 0;
+    const bandCovE = bandMktE > 0 ? Math.min(1, shownE / bandMktE) : 0;
+    return {
+      rowKey: rd.rowKey, band: rd.band, bandIdx: rd.bandIdx, cells, isEmpty: !hasAny,
+      bandMktU, bandMktE, bandShareU, bandShareE,
+      bandFocusU, bandFocusE, bandFocusShareU, bandFocusShareE,
+      bandYoyU, bandYoyE, bandAsp, bandModels: bt.models,
+      bandShownU: shownU, bandShownE: shownE, bandCovU, bandCovE,
+    };
   });
   const maxBandShareU = allRows.reduce((mx, r) => Math.max(mx, r.bandShareU || 0), 0);
-  const rows = filterMatrixRows(allRows, emptyRowsMode);
+  const maxBandShareE = allRows.reduce((mx, r) => Math.max(mx, r.bandShareE || 0), 0);
+  const rows = pickRowSet
+    ? (emptyRowsMode === 'hide' ? allRows.filter(r => !r.isEmpty) : allRows)
+    : (rowAxis === 'price' ? filterMatrixRows(allRows, emptyRowsMode) : (emptyRowsMode === 'all' ? allRows : allRows.filter(r => !r.isEmpty)));
+  if(totalScopeU > 0){
+    superGroups.forEach(g => { g.shareU = g.totalU > 0 ? g.totalU / totalScopeU : 0; });
+  }
 
   const totalMembers = cards.reduce((s, c) => s + c.members.length, 0);
   return {
-    axisMode,
+    axisMode: colAxis,
+    colAxis,
+    subColAxis: subColAxis || '',
+    rowAxis,
+    colAxisLabel: axisLabelOf(colAxis),
+    subColAxisLabel: subColAxis ? axisLabelOf(subColAxis) : '',
+    rowAxisLabel: axisLabelOf(rowAxis),
+    bandInfo,
     ladderId: (opt.priceConfig && opt.priceConfig.mode) || (typeof opt.ladder === 'string' ? opt.ladder : 'standard'),
     emptyRowsMode,
+    pickDenomMode,
+    hasAxisPicks: hasAnyPicks,
     multiBrand,
     focusLabel,
     totalScopeU,
     totalScopeE,
     maxBandShareU,
+    maxBandShareE,
     bands,
     cols: activeCols,
     superGroups: hasSuperGroups ? superGroups : [],
@@ -1141,6 +1686,19 @@ function buildPkTable(matrix, opt){
 
 const api = {
   PRICE_LADDERS,
+  LINEUP_AXES,
+  LINEUP_3D_PRESETS,
+  BAND_INFO_FIELDS,
+  BAND_INFO_PRESETS,
+  DEFAULT_BAND_INFO,
+  normBandInfo,
+  bandInfoSubtitle,
+  buildRowHeaderLines,
+  axisLabelOf,
+  axisMetaOf,
+  compositeColMetaOf,
+  listAxisValues,
+  sortAxisItems,
   CARD_TONES,
   CARD_FIELD_MAX,
   CARD_FIELDS,
@@ -1149,6 +1707,7 @@ const api = {
   normCardPrefs,
   cardShowBrand,
   buildCardLines,
+  compactCardLines,
   buildWireframeSpec,
   computeWireframeBox,
   filterMatrixRows,
@@ -1158,6 +1717,7 @@ const api = {
   bandsFromStep,
   getPriceBands,
   matchPriceBand,
+  colMetaOf,
   abbrevSeriesName,
   formatDimsMm,
   formatDimsCompact,

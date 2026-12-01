@@ -172,7 +172,8 @@ function qualityNotes(q,ds){
   if(ds&&RULESET){ const ag=pbandAgreement(ds,RULESET); if(ag&&ag.rate<0.995) L.push(`按口径算的价位段和导入表里的价位段（${ag.from} 年起）按销量 ${pct(ag.rate)} 一致；不一致最多的：${ag.top.map(x=>`导入「${x.imported}」→ 算出「${x.computed}」（${pct(x.share)}）`).join('、')}。如果是分档定义不同：口径 → 复制并修改 → 价位段`); }
   return L;
 }
-function closeModal(){ $('#modal').hidden=true;delete $('#modalBody').dataset.web; $('#modal .modal-box').classList.remove('xl','card-sheet'); disposeCharts($('#modalBody')); }
+let MODAL_ON_CLOSE=null;
+function closeModal(){ $('#modal').hidden=true;delete $('#modalBody').dataset.web; $('#modal .modal-box').classList.remove('xl','card-sheet'); disposeCharts($('#modalBody')); const cb=MODAL_ON_CLOSE; MODAL_ON_CLOSE=null; if(typeof cb==='function'){ try{ cb(); }catch{} } }
 /* 4.0.0：国家 × 月份 行数表（月份从新到旧） */
 function marketMonthGrid(ds){
   const MC=ds.cols.COUNTRY; if(!MC||ds.source.type==='sample') return null;
@@ -243,7 +244,24 @@ function rerenderAll(){ if(chart){ chart.dispose(); chart=null; } render(); if(!
 const safeName=s=>String(s||'chart').replace(/[\\/:*?"<>|]/g,'_').slice(0,80);
 function download(url,name){ const a=document.createElement('a'); a.href=url; a.download=name; document.body.appendChild(a); a.click(); a.remove(); }
 let toastT=null;
-function toast(msg){ const t=$('#toast'); t.textContent=msg; t.hidden=false; clearTimeout(toastT); toastT=setTimeout(()=>t.hidden=true,3200); }
+function toast(msg,opt){
+  const t=$('#toast'); if(!t) return;
+  clearTimeout(toastT);
+  if(opt&&opt.action&&typeof opt.action.fn==='function'){
+    t.innerHTML='';
+    t.classList.add('has-act');
+    t.append(
+      h('span',null,String(msg)),
+      h('button',{type:'button',class:'toast-act',onclick:()=>{ clearTimeout(toastT); t.hidden=true; opt.action.fn(); }},opt.action.label||'撤销'));
+    t.hidden=false;
+    toastT=setTimeout(()=>t.hidden=true,opt.ms||5500);
+  }else{
+    t.classList.remove('has-act');
+    t.textContent=msg;
+    t.hidden=false;
+    toastT=setTimeout(()=>t.hidden=true,(opt&&opt.ms)||3200);
+  }
+}
 function setLayout(l){
   if(window.GFK_LAYOUT) l=window.GFK_LAYOUT;   // 句式版 / 拖拽版各自固定布局
   LAYOUT=l==='C'?'C':'B'; ls.set('layout',LAYOUT); $('#explore').dataset.layout=LAYOUT;
