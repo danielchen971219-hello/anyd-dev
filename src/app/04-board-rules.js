@@ -230,6 +230,7 @@ function setTab(t){
   if(typeof APP_ZOOM!=='undefined'&&APP_ZOOM.mode==='auto'&&typeof applyAppZoom==='function'){
     requestAnimationFrame(()=>applyAppZoom(APP_ZOOM,{skipSave:true,announce:false}));
   }
+  if(typeof syncGlobalUndoBar==='function') syncGlobalUndoBar();
 }
 /* 看板与报告各自记住侧栏状态，只属于浏览器界面偏好。 */
 const NAV_VIEW={board:{root:'#board',side:'#boardNavigation',button:'#btnBoardImmersive',key:'boardNavCollapsed'},report:{root:'#reportView',side:'#reportNavigation',button:'#btnReportImmersive',key:'reportNavCollapsed'}};

@@ -5,6 +5,60 @@ const OV = { market:'ALL', period:null, compare:'yoy', metric:'units', shareMode
 const OV_CHARTS = [];
 let OV_MAP_CHART = null;
 let OV_LAST_DATA = null;
+const OV_UNDO = [], OV_REDO = [];
+
+function ovSnap(){
+  return {
+    market: OV.market,
+    period: OV.period ? clone(OV.period) : null,
+    compare: OV.compare,
+    metric: OV.metric,
+    shareMode: ovShareMode(),
+    mapStyle: OV.mapStyle,
+    focus: OV.focus,
+    pins: clone(ovPinsMap()),
+    notes: clone(ovNotesMap()),
+  };
+}
+function ovPushUndo(label){
+  OV_UNDO.push({snap: ovSnap(), label: String(label || '上一步操作')});
+  if(OV_UNDO.length > 20) OV_UNDO.shift();
+  OV_REDO.length = 0;
+  if(typeof syncGlobalUndoBar === 'function') syncGlobalUndoBar();
+}
+function ovApplySnap(snap){
+  if(!snap) return;
+  OV.market = snap.market || 'ALL';
+  OV.period = snap.period ? clone(snap.period) : null;
+  OV.compare = snap.compare || 'yoy';
+  OV.metric = snap.metric || 'units';
+  OV.shareMode = snap.shareMode === 'eur' && DS && DS.cols.EUR ? 'eur' : 'units';
+  ls.set('overviewShareMode', OV.shareMode);
+  OV.mapStyle = snap.mapStyle || 'political';
+  OV.focus = snap.focus || '';
+  saveOvPins(snap.pins || {});
+  saveOvNotes(snap.notes || {});
+  renderOverviewTab();
+  if(typeof syncGlobalUndoBar === 'function') syncGlobalUndoBar();
+}
+function ovUndo(){
+  const item = OV_UNDO.pop();
+  if(!item){ toast('暂无可撤销的操作'); return false; }
+  OV_REDO.push({snap: ovSnap(), label: item.label});
+  if(OV_REDO.length > 20) OV_REDO.shift();
+  ovApplySnap(item.snap);
+  toast('已撤销：' + item.label);
+  return true;
+}
+function ovRedo(){
+  const item = OV_REDO.pop();
+  if(!item){ toast('暂无可重做的操作'); return false; }
+  OV_UNDO.push({snap: ovSnap(), label: item.label});
+  if(OV_UNDO.length > 20) OV_UNDO.shift();
+  ovApplySnap(item.snap);
+  toast('已重做：' + item.label);
+  return true;
+}
 
 const OV_SHARE_MODES = [
   ['units','量份额'],
@@ -333,6 +387,7 @@ function detectPinTarget(){
 function pinChartToOverview(targetMkt, name, cfg, opt){
   opt = opt || {};
   const mkt = targetMkt || 'ALL';
+  if(!opt.skipUndo) ovPushUndo('插入分析图「' + String(name || '自定义分析图').trim() + '」');
   const map = clone(ovPinsMap());
   if(!Array.isArray(map[mkt])) map[mkt] = [];
   const id = 'ovp_' + uid();
@@ -369,7 +424,8 @@ function pinCurrentToOverview(anchor){
 }
 function ovRemovePin(targetMkt, pinId){
   const map = clone(ovPinsMap());
-  if(!Array.isArray(map[targetMkt])) return;
+  if(!Array.isArray(map[targetMkt]) || !map[targetMkt].some(x => x.id === pinId)) return;
+  ovPushUndo('移除已插入图表');
   map[targetMkt] = map[targetMkt].filter(x => x.id !== pinId);
   saveOvPins(map);
   renderOverviewTab();
@@ -378,6 +434,7 @@ function ovTogglePinWide(targetMkt, pinId){
   const map = clone(ovPinsMap());
   const item = (map[targetMkt] || []).find(x => x.id === pinId);
   if(!item) return;
+  ovPushUndo('切换图表宽度');
   item.wide = !item.wide;
   saveOvPins(map);
   renderOverviewTab();
@@ -388,6 +445,7 @@ function ovMovePin(targetMkt, pinId, dir){
   if(!Array.isArray(arr)) return;
   const i = arr.findIndex(x => x.id === pinId), j = i + dir;
   if(i < 0 || j < 0 || j >= arr.length) return;
+  ovPushUndo('调整图表顺序');
   [arr[i], arr[j]] = [arr[j], arr[i]];
   saveOvPins(map);
   renderOverviewTab();
@@ -1141,7 +1199,7 @@ function ovRenderCountryTable(data){
     })));
     const tbody = h('tbody', null, ...rows.map(c => h('tr', {
       title: `点击进入「${c.market}」单国大盘`,
-      onclick: () => { OV.market = c.market; renderOverviewTab(); },
+      onclick: () => { if(OV.market !== c.market){ ovPushUndo(`切换到 ${c.market}`); OV.market = c.market; renderOverviewTab(); } },
     }, ...cols.map(col => {
       const extraCls = col.cls ? col.cls(c) : '';
       return h('td', {class: [col.align === 'l' ? 'l' : '', extraCls].filter(Boolean).join(' ') || null},
@@ -1187,7 +1245,7 @@ function renderOverviewTab(){
     mktPills.append(h('button', {
       type:'button',
       class:'ov-pill' + (data.targetMkt === val ? ' on' : ''),
-      onclick: () => { OV.market = val; renderOverviewTab(); },
+      onclick: () => { if(OV.market !== val){ ovPushUndo(`切换到 ${val === 'ALL' ? '全部区域' : val}`); OV.market = val; renderOverviewTab(); } },
     }, label, cnt ? h('em', {class:'ov-pill-cnt'}, String(cnt)) : null));
   };
   addPill('ALL', '全部区域');
@@ -1197,24 +1255,24 @@ function renderOverviewTab(){
     ...OV_SHARE_MODES.map(([k, lb]) => h('button', {
       type:'button',
       class:'ov-seg-btn' + (data.shareMode === k ? ' on' : ''),
-      onclick: () => { if(data.shareMode !== k){ ovSetShareMode(k); renderOverviewTab(); } },
+      onclick: () => { if(data.shareMode !== k){ ovPushUndo(`切换为${k === 'eur' ? '额份额' : '量份额'}`); ovSetShareMode(k); renderOverviewTab(); } },
     }, lb))) : null;
 
-  const perSel = h('select', {class:'inp sm', title:'大盘统计期间', onchange: e => { OV.period = {k: e.target.value}; renderOverviewTab(); }});
+  const perSel = h('select', {class:'inp sm', title:'大盘统计期间', onchange: e => { ovPushUndo('切换统计期间'); OV.period = {k: e.target.value}; renderOverviewTab(); }});
   const curPerK = data.per.k;
   OV_PERIODS.forEach(([v, l]) => perSel.append(h('option', {value: v, selected: curPerK === v}, l)));
   if(!OV_PERIODS.some(([v]) => v === curPerK)){
     perSel.append(h('option', {value: curPerK, selected: true}, data.periodLabel));
   }
 
-  const metSel = h('select', {class:'inp sm', title:'地图着色指标', onchange: e => { OV.metric = e.target.value; renderOverviewTab(); }});
+  const metSel = h('select', {class:'inp sm', title:'地图着色指标', onchange: e => { ovPushUndo('切换地图指标'); OV.metric = e.target.value; renderOverviewTab(); }});
   OV_METRICS.forEach(([v]) => {
     if((v === 'eur' || v === 'asp') && !DS.cols.EUR) return;
     if(v === 'yoy' && !data.hasPrev) return;
     metSel.append(h('option', {value: v, selected: OV.metric === v}, '地图：' + ovMetricMeta(v, data.shareMode)[1]));
   });
 
-  const focusSel = data.focusList.length ? h('select', {class:'inp sm', title:'关注集团 / 品牌', onchange: e => { OV.focus = e.target.value; renderOverviewTab(); }}) : null;
+  const focusSel = data.focusList.length ? h('select', {class:'inp sm', title:'关注集团 / 品牌', onchange: e => { ovPushUndo('切换关注对象'); OV.focus = e.target.value; renderOverviewTab(); }}) : null;
   if(focusSel){
     data.focusList.slice(0, 60).forEach(g => focusSel.append(h('option', {value: g, selected: g === data.focusVal}, '关注：' + g)));
   }
@@ -1239,7 +1297,7 @@ function renderOverviewTab(){
     ...OV_MAP_STYLES.map(([k, lb]) => h('button', {
       type:'button',
       class:'ov-seg-btn' + (OV.mapStyle === k ? ' on' : ''),
-      onclick: () => { if(OV.mapStyle !== k){ OV.mapStyle = k; renderOverviewTab(); } },
+      onclick: () => { if(OV.mapStyle !== k){ ovPushUndo('切换地图样式'); OV.mapStyle = k; renderOverviewTab(); } },
     }, lb)));
   const mapHead = h('div', {class:'ov-map-head'},
     h('div', null,
@@ -1250,7 +1308,7 @@ function renderOverviewTab(){
     h('div', {class:'ov-map-ctrls'},
       mapStyleSeg,
       data.targetMkt !== 'ALL'
-        ? h('button', {class:'btn sm', onclick: () => { OV.market = 'ALL'; renderOverviewTab(); }}, '← 区域总览')
+        ? h('button', {class:'btn sm', onclick: () => { ovPushUndo('返回区域总览'); OV.market = 'ALL'; renderOverviewTab(); }}, '← 区域总览')
         : null));
   const mapBox = h('div', {class:'ov-map-box'});
   mapCard.append(mapHead, mapBox);
@@ -1273,20 +1331,30 @@ function renderOverviewTab(){
 
   const bulletList = h('ul', {class:'ov-bullets'}, ...data.bullets.map(t => h('li', null, t)));
 
-  let noteSaveT = null;
+  let noteSaveT = null, notePushed = false;
+  const commitNote = val => {
+    const cur = ovNotesMap()[data.targetMkt] || '';
+    if(val === cur) return;
+    if(!notePushed){ ovPushUndo('编辑汇报备注'); notePushed = true; }
+    const nm = clone(ovNotesMap());
+    nm[data.targetMkt] = val;
+    saveOvNotes(nm);
+    if(OV_LAST_DATA && OV_LAST_DATA.targetMkt === data.targetMkt) OV_LAST_DATA.note = val;
+  };
   const noteArea = h('textarea', {
     class:'ov-note-inp',
     rows: 2,
     placeholder: `填写「${data.targetMkt === 'ALL' ? '全部区域' : data.targetMkt}」的补充汇报备注或核心判断（自动保存，导出 PNG / PPT 时一并带上）…`,
+    onfocus: () => { notePushed = false; },
     oninput: e => {
       const val = e.target.value;
       clearTimeout(noteSaveT);
-      noteSaveT = setTimeout(() => {
-        const nm = clone(ovNotesMap());
-        nm[data.targetMkt] = val;
-        saveOvNotes(nm);
-        if(OV_LAST_DATA && OV_LAST_DATA.targetMkt === data.targetMkt) OV_LAST_DATA.note = val;
-      }, 280);
+      noteSaveT = setTimeout(() => commitNote(val), 280);
+    },
+    onblur: e => {
+      clearTimeout(noteSaveT);
+      commitNote(e.target.value);
+      notePushed = false;
     },
   });
   noteArea.value = data.note || '';
@@ -1378,7 +1446,9 @@ function renderOverviewTab(){
     ec.on('click', p => {
       const m = p && p.data && p.data._market;
       if(!m) return;
-      OV.market = OV.market === m ? 'ALL' : m;
+      const next = OV.market === m ? 'ALL' : m;
+      ovPushUndo(`切换到 ${next === 'ALL' ? '全部区域' : next}`);
+      OV.market = next;
       renderOverviewTab();
     });
   });

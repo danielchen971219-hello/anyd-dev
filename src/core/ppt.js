@@ -1764,8 +1764,8 @@ function buildLineupSlideRenderers(mediaList, matrix, opt, appVer){
           const hasPhoto = allowPhoto && !!decodeDataUrl(card.image) && slotW >= 0.44 && cardH >= 0.22;
           const hasWf = !hasPhoto && allowWf && cp.canWf;
           const visualW = hasPhoto
-            ? (prefs.photoSize === 'lg' ? Math.min(0.56, Math.max(0.14, slotW * 0.31)) : Math.min(0.48, Math.max(0.13, slotW * 0.26)))
-            : (hasWf ? Math.min(0.44, Math.max(0.14, slotW * 0.23)) : 0);
+            ? (prefs.photoSize === 'lg' ? Math.min(0.68, Math.max(0.18, slotW * 0.34)) : Math.min(0.58, Math.max(0.16, slotW * 0.29)))
+            : (hasWf ? Math.min(0.54, Math.max(0.16, slotW * 0.27)) : 0);
           const cornerAdj = Math.max(1500, Math.min(6000, Math.round((0.045 / Math.max(0.22, Math.min(slotW, cardH))) * 100000)));
 
           // 原生 OOXML 组合对象 (<p:grpSp>)：无外框极简卡片，在 PowerPoint / WPS 里仍可单击整块拖动
@@ -1781,12 +1781,12 @@ function buildLineupSlideRenderers(mediaList, matrix, opt, appVer){
 
             if(hasPhoto){
               g.addImage(`LuImg_${ri}_${ci}_${ki}`, card.image, {
-                x: inEmu(sx + 0.015), y: inEmu(sy + 0.015), w: inEmu(Math.max(0.06, visualW - 0.02)), h: inEmu(Math.max(0.06, cardH - 0.03)),
+                x: inEmu(sx + 0.008), y: inEmu(sy + 0.008), w: inEmu(Math.max(0.06, visualW - 0.014)), h: inEmu(Math.max(0.06, cardH - 0.016)),
                 dedup: true,
               });
             }else if(hasWf){
               const wfSpec = card.wireframe || (LU ? LU.buildWireframeSpec(card) : null);
-              drawWireframePpt(g, `LuWf_${ri}_${ci}_${ki}`, wfSpec, sx + 0.018, sy + 0.025, Math.max(0.06, visualW - 0.02), Math.max(0.08, cardH - 0.05), !!prefs.wfTrueScale);
+              drawWireframePpt(g, `LuWf_${ri}_${ci}_${ki}`, wfSpec, sx + 0.008, sy + 0.008, Math.max(0.06, visualW - 0.014), Math.max(0.08, cardH - 0.016), !!prefs.wfTrueScale);
             }
 
             // 嵌入式卡片右上角紫灰 BI 微标

@@ -787,7 +787,7 @@ const reportBrief=rp=>({sourceToken:rp.sourceToken,hasSummary:!!rp.summary,prove
    每次打开都按当前数据现算，图可以悬停、点「在分析页打开」回到分析；解读可以直接在页面上改。
    导出 HTML / Word / PDF 时才固化成图片。「导出带数据的工作台」会把报告一起带上。 */
 let REPORTS=[], REPORT_SEL=null, REPORT_LIVE=null, REPORT_BUILDING=false;
-const REPORT_CHARTS=[];
+const REPORT_CHARTS=[], REPORT_UNDO=[], REPORT_REDO=[];
 let REPORT_NAV_CLEANUP=null;
 const RTYPE={full:'全面诊断',folder:'主题',custom:'专题'};
 function loadReports(){const v=ls.get('reports',[]);REPORTS=Array.isArray(v)?v.filter(r=>r&&r.id&&r.opts):[];}
@@ -867,6 +867,129 @@ function secItemId(r,i){ const s=r.snap&&r.snap[i]; if(!s) return null; if(s.ite
   const fid=r.type==='folder'&&r.opts&&r.opts.folderId; if(fid&&folderOf(fid)){ const it=itemsIn(fid).find(x=>x.name===s.title); if(it) return it.id; } return null; }
 async function staticReport(r){if(!r.frozen)throw new Error('旧报告缺少数字快照，请先生成新版后再导出');return frozenReport(r);}
 function deleteReport(r,ask){ toTrash('report',r.name,{report:r}); REPORTS=REPORTS.filter(x=>x!==r); if(ask) toast(`已删除报告「${r.name}」，可在回收站恢复`); if(REPORT_SEL===r.id){ REPORT_SEL=null; REPORT_LIVE=null; } saveReports(); if(curTab()==='report') renderReportTab(); return true; }
+/* 报告节/章级撤销与重做（20 步）及单节 / 整章删除 */
+function reportSnapOf(r){
+  return {
+    reportId: r.id,
+    frozen: clone(r.frozen),
+    snap: clone(r.snap),
+    opts: clone(r.opts),
+    texts: clone(r.texts),
+    staleTexts: r.staleTexts ? clone(r.staleTexts) : undefined,
+    updatedAt: r.updatedAt,
+    liveSections: (REPORT_LIVE && REPORT_LIVE.id === r.id && Array.isArray(REPORT_LIVE.sections)) ? REPORT_LIVE.sections.slice() : null,
+  };
+}
+function reportPushUndo(r, label){
+  if(!r || !r.frozen) return;
+  REPORT_UNDO.push({snap: reportSnapOf(r), label: String(label || '上一步操作')});
+  if(REPORT_UNDO.length > 20) REPORT_UNDO.shift();
+  REPORT_REDO.length = 0;
+  if(typeof syncGlobalUndoBar === 'function') syncGlobalUndoBar();
+}
+function reportApplySnap(snap){
+  const r = REPORTS.find(x => x.id === snap.reportId);
+  if(!r) return false;
+  r.frozen = clone(snap.frozen);
+  r.snap = clone(snap.snap);
+  r.opts = clone(snap.opts);
+  r.texts = clone(snap.texts);
+  if(snap.staleTexts) r.staleTexts = clone(snap.staleTexts); else delete r.staleTexts;
+  r.updatedAt = snap.updatedAt || new Date().toISOString();
+  REPORT_SEL = r.id;
+  ls.set('reportSel', r.id);
+  saveReports();
+  if(REPORT_LIVE && REPORT_LIVE.id === r.id && REPORT_LIVE.sig === liveSig() && Array.isArray(snap.liveSections)){
+    REPORT_LIVE.sections = snap.liveSections.slice();
+    REPORT_LIVE.points = clone(r.frozen.points || []);
+    REPORT_LIVE.autoSummary = clone(r.frozen.autoSummary || null);
+    if(curTab() === 'report') renderReportTab();
+  }else{
+    REPORT_LIVE = null;
+    if(curTab() === 'report') openReportById(r.id);
+  }
+  if(typeof syncGlobalUndoBar === 'function') syncGlobalUndoBar();
+  return true;
+}
+function reportUndo(){
+  while(REPORT_UNDO.length){
+    const item = REPORT_UNDO.pop();
+    const r = REPORTS.find(x => x.id === item.snap.reportId);
+    if(!r) continue;
+    REPORT_REDO.push({snap: reportSnapOf(r), label: item.label});
+    if(REPORT_REDO.length > 20) REPORT_REDO.shift();
+    reportApplySnap(item.snap);
+    toast('已撤销：' + item.label);
+    return true;
+  }
+  if(typeof syncGlobalUndoBar === 'function') syncGlobalUndoBar();
+  toast('暂无可撤销的操作');
+  return false;
+}
+function reportRedo(){
+  while(REPORT_REDO.length){
+    const item = REPORT_REDO.pop();
+    const r = REPORTS.find(x => x.id === item.snap.reportId);
+    if(!r) continue;
+    REPORT_UNDO.push({snap: reportSnapOf(r), label: item.label});
+    if(REPORT_UNDO.length > 20) REPORT_UNDO.shift();
+    reportApplySnap(item.snap);
+    toast('已重做：' + item.label);
+    return true;
+  }
+  if(typeof syncGlobalUndoBar === 'function') syncGlobalUndoBar();
+  toast('暂无可重做的操作');
+  return false;
+}
+function removeReportIndices(r, rmSet, label, toastMsg){
+  if(!r || !r.frozen || !Array.isArray(r.frozen.sections)) return false;
+  const prevLen = r.frozen.sections.length;
+  const keep = (_, k) => !rmSet.has(k);
+  reportPushUndo(r, label);
+  r.frozen.sections = r.frozen.sections.filter(keep);
+  if(Array.isArray(r.snap) && r.snap.length === prevLen) r.snap = r.snap.filter(keep);
+  if(r.opts && Array.isArray(r.opts.sections) && r.opts.sections.length === prevLen) r.opts.sections = r.opts.sections.filter(keep);
+  r.frozen.points = r.frozen.sections.filter(s => s.facts && s.facts.length).slice(0, 8).map(s => `${s.title}：${s.facts[0]}`);
+  r.frozen.autoSummary = buildAutoReportSummary(r.frozen, r.opts && r.opts.focus);
+  r.updatedAt = new Date().toISOString();
+  if(REPORT_LIVE && REPORT_LIVE.id === r.id && Array.isArray(REPORT_LIVE.sections)){
+    if(REPORT_LIVE.sections.length === prevLen) REPORT_LIVE.sections = REPORT_LIVE.sections.filter(keep);
+    REPORT_LIVE.points = clone(r.frozen.points);
+    REPORT_LIVE.autoSummary = clone(r.frozen.autoSummary);
+  }
+  saveReports();
+  if(curTab() === 'report') renderReportTab();
+  if(typeof syncGlobalUndoBar === 'function') syncGlobalUndoBar();
+  toast(toastMsg, {action: {label: '撤销', fn: reportUndo}, ms: 5500});
+  return true;
+}
+function deleteReportSection(r, idx){
+  if(!r || !r.frozen || !Array.isArray(r.frozen.sections)) return false;
+  const secs = r.frozen.sections;
+  if(!Number.isInteger(idx) || idx < 0 || idx >= secs.length) return false;
+  if(secs.length <= 1){
+    toast('至少保留 1 节，若要删除整份报告请点右侧报告旁的 ×');
+    return false;
+  }
+  const title = secs[idx].title || `第 ${idx + 1} 节`;
+  return removeReportIndices(r, new Set([idx]), `删除「${title}」`, `已删除「${title}」`);
+}
+function deleteReportChapter(r, chName, startIdx){
+  if(!r || !r.frozen || !Array.isArray(r.frozen.sections)) return false;
+  const secs = r.frozen.sections;
+  const rm = new Set();
+  if(Number.isInteger(startIdx) && startIdx >= 0 && startIdx < secs.length && secs[startIdx].chapter === chName){
+    for(let k = startIdx; k < secs.length && secs[k].chapter === chName; k++) rm.add(k);
+  }else{
+    secs.forEach((s, k) => { if(s && s.chapter === chName) rm.add(k); });
+  }
+  if(!rm.size) return false;
+  if(rm.size >= secs.length){
+    toast('至少保留 1 个章节，若要删除整份报告请点右侧报告旁的 ×');
+    return false;
+  }
+  return removeReportIndices(r, rm, `删除章节「${chName}」`, `已删除章节「${chName}」（共 ${rm.size} 节）`);
+}
 async function exportReport(r,kind){const popup=kind==='pdf'?window.open('','_blank'):null;if(popup)popup.document.write('<p style="font:14px sans-serif;padding:24px">正在生成报告…</p>');try{return await withOperation('导出报告',['整理报告','保存文件'],()=>exportReportInner(r,kind,popup));}catch(e){if(popup)popup.close();throw e;}}
 async function exportReportInner(r,kind,popup){   // kind：html / doc / pptx / pdf
   if(kind==='pdf'){ const w=popup;operationStage(1,'准备浏览器打印窗口…');
@@ -896,10 +1019,17 @@ function renderReportTab(){
   const stale=r.dataSig&&r.dataSig!==dataSig();
   const outline=reportOutline(lv.sections,'rv-'),parts=[],closeHtml=axClosingHtml(lv.autoSummary,'rv-closing','rv-ch');
   lv.sections.forEach((s,i)=>{
-    const entry=outline[i];if(entry.chapter)parts.push(`<h2 class="rv-ch" id="${entry.chapter.id}">${esc(entry.chapter.label)}</h2>`+axNoteHtml(lv.autoSummary,s.chapter));
+    const entry=outline[i];
+    if(entry.chapter){
+      let chCnt=0; while(i+chCnt<lv.sections.length&&lv.sections[i+chCnt].chapter===s.chapter) chCnt++;
+      const delChBtn=lv.sections.length>chCnt?`<button type="button" class="btn sm ghost rv-del-btn" data-del-ch="${i}" data-ch-name="${esc(s.chapter)}" title="删除整个「${esc(s.chapter)}」章节（共 ${chCnt} 节，可从顶栏撤销）">删除本章</button>`:'';
+      parts.push(`<div class="rv-ch-row"><h2 class="rv-ch" id="${entry.chapter.id}">${esc(entry.chapter.label)}</h2>${delChBtn}</div>`+axNoteHtml(lv.autoSummary,s.chapter));
+    }
     const no=entry.label.split(' ')[0],txt=(r.texts||{})[s.title]||'',oldTxt=txt&&(r.staleTexts||{})[s.title];
     const editBtn=s.cfg||s.live?(stale?`<button class="btn sm" disabled title="历史快照报告不能单独修改一节：先点「按最新数据生成新版」">查看 / 修改</button>`:`<button class="btn sm" data-edit="${i}" title="在分析页查看这张图的完整设置和数据表，也可以修改（维度、指标、条件），保存后回到这一节；来自常用分析的会同步到看板">查看 / 修改</button>`):'';
-    parts.push(`<section class="card rv-sec" id="${outline[i].id}" data-i="${i}"><div class="rv-sh"><div><h3>${no} ${esc(s.title)}</h3><p class="note">${esc(s.period)} · ${esc(s.market)}${s.viewTitle&&s.viewTitle!==s.title?' · '+esc(s.viewTitle):''}</p></div>${editBtn}</div>
+    const delSecBtn=lv.sections.length>1?`<button type="button" class="btn sm ghost rv-del-btn" data-del-sec="${i}" title="从本报告删除这一节（可从顶栏撤销）">删除</button>`:'';
+    const shActs=(editBtn||delSecBtn)?`<div class="rv-sh-acts">${editBtn}${delSecBtn}</div>`:'';
+    parts.push(`<section class="card rv-sec" id="${outline[i].id}" data-i="${i}"><div class="rv-sh"><div><h3>${no} ${esc(s.title)}</h3><p class="note">${esc(s.period)} · ${esc(s.market)}${s.viewTitle&&s.viewTitle!==s.title?' · '+esc(s.viewTitle):''}</p></div>${shActs}</div>
       ${s.why?`<p class="rv-why">${esc(s.why)}</p>`:''}
       ${s.live?`<div class="rv-chart" data-c="${i}"></div>`:s.img?`<img class="rv-frozen-chart" src="${s.img}" alt="${esc(s.title)}">`:s.lineupMatrix?luMatrixHtml(s.lineupMatrix,s.cardPrefs):s.pkTable?luPkHtml(s.pkTable):''}${s.kpis&&!s.models?kpiTable(s.kpis):''}
       ${oldTxt?`<p class="notice rv-old-text">这段解读写于图表修改之前，请核对是否还对得上。 <button class="btn sm" data-clear-text="${i}">清除解读</button> <button class="btn sm" data-keep-text="${i}">已核对，保留</button></p>`:''}
@@ -928,6 +1058,8 @@ function renderReportTab(){
     el.style.height=(sp.tall?tallHeight(sp,el.clientWidth,340,1100):sp.horiz?Math.max(260,Math.min(900,sp.NX*(s.live.cfg.s?24:20)+80)):340)+'px';
     const ec=echarts.init(el,null,{renderer:'canvas'}); const opt=Object.assign({},sp.option,{animation:false}); ec.setOption(opt,true); REPORT_CHARTS.push(watchChart(ec)); });   // 3.4.1：点图只看提示，不再跳到分析页
   $$('[data-edit]',body).forEach(b=>b.onclick=()=>startEdit({from:'report',report:r,index:+b.dataset.edit}));
+  $$('[data-del-sec]',body).forEach(b=>b.onclick=()=>deleteReportSection(r,+b.dataset.delSec));
+  $$('[data-del-ch]',body).forEach(b=>b.onclick=()=>deleteReportChapter(r,b.dataset.chName,+b.dataset.delCh));
   const textMark=(i,clear)=>{ const t=lv.sections[i].title; if(clear&&r.texts) delete r.texts[t]; if(r.staleTexts) delete r.staleTexts[t]; r.updatedAt=new Date().toISOString(); saveReports(); renderReportTab(); };
   $$('[data-clear-text]',body).forEach(b=>b.onclick=()=>textMark(+b.dataset.clearText,true));
   $$('[data-keep-text]',body).forEach(b=>b.onclick=()=>textMark(+b.dataset.keepText,false));

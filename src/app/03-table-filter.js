@@ -410,7 +410,34 @@ function renderModelCard(box,r,st){
   syncLuBtn();
   luBtn.onclick=e=>openLineupAssignMenu(e.currentTarget,r.model,()=>{ syncLuBtn(); if(st.refreshList) st.refreshList(); });
 
+  const photoUrl=typeof luGetModelPhoto==='function'?luGetModelPhoto(r.model):null;
+  const wfSpec=(!photoUrl&&typeof AnyDLineup!=='undefined'&&AnyDLineup.buildWireframeSpec)
+    ?AnyDLineup.buildWireframeSpec({seg:A.SEG||r.seg,segg:A.SEGG||r.segg,fb:A.FB||r.fb,attr:A})
+    :null;
+  let mcVisual=null;
+  if(photoUrl||(wfSpec&&typeof luWireframeSvgHtml==='function')){
+    mcVisual=h('button',{
+      type:'button',
+      class:'mc-visual'+(photoUrl?' has-photo':''),
+      title:photoUrl?'点击替换、粘贴或清除产品实物图':'点击上传或粘贴产品实物图（当前显示结构线框图）',
+      onclick:e=>{
+        e.stopPropagation();
+        if(typeof openLineupCardPhotoPop==='function'){
+          openLineupCardPhotoPop(
+            e.currentTarget,
+            {repModel:r.model,brand:A.BRAND||r.brand||'',wireframe:wfSpec,image:photoUrl},
+            typeof activeLineup==='function'?activeLineup():null,
+            ()=>renderModelCard(box,r,st)
+          );
+        }
+      },
+    },photoUrl
+      ?h('img',{src:photoUrl,alt:r.model,class:'mc-visual-img'})
+      :h('div',{class:'mc-visual-wf',html:luWireframeSvgHtml(wfSpec,1,false)}));
+  }
+
   box.append(h('div',{class:'mc-hero'},
+    mcVisual,
     h('div',{class:'mc-hero-main'},
       h('div',{class:'mc-title-row'},modelEl,luBtn),
       h('div',{class:'mc-meta-row'},

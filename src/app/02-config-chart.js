@@ -13,6 +13,7 @@ function pushExploreHist(){
   EXPLORE_HIST.push({sig,snap});
   if(EXPLORE_HIST.length>25) EXPLORE_HIST.shift();
   EXPLORE_HIST_I=EXPLORE_HIST.length-1;
+  if(typeof syncGlobalUndoBar==='function') syncGlobalUndoBar();
 }
 function applyExploreHistAt(idx){
   if(idx<0||idx>=EXPLORE_HIST.length) return;
@@ -23,7 +24,7 @@ function applyExploreHistAt(idx){
     if(snap.mkt!==CUR_MKT){ CUR_MKT=snap.mkt||'ALL'; ls.set('market',CUR_MKT); RANKS.clear(); }
     STATE=normCfg(clone(snap.st));
     render();
-  }finally{ EXPLORE_HIST_LOCK=false; }
+  }finally{ EXPLORE_HIST_LOCK=false; if(typeof syncGlobalUndoBar==='function') syncGlobalUndoBar(); }
 }
 function exploreUndo(){ if(EXPLORE_HIST_I>0) applyExploreHistAt(EXPLORE_HIST_I-1); }
 function exploreRedo(){ if(EXPLORE_HIST_I<EXPLORE_HIST.length-1) applyExploreHistAt(EXPLORE_HIST_I+1); }
@@ -88,8 +89,6 @@ function tok(label,onClick,o){
 }
 function exploreHistBar(){
   return h('span',{class:'hist-acts'},
-    h('button',{type:'button',class:'btn sm ghost',disabled:EXPLORE_HIST_I<=0,title:'撤销上一步分析操作 (Cmd/Ctrl+Z)','aria-label':'撤销上一步分析操作',onclick:exploreUndo},uiIcEl('undo',14)),
-    h('button',{type:'button',class:'btn sm ghost',disabled:EXPLORE_HIST_I>=EXPLORE_HIST.length-1,title:'重做下一步 (Cmd/Ctrl+Shift+Z)','aria-label':'重做下一步',onclick:exploreRedo},uiIcEl('redo',14)),
     h('button',{type:'button',class:'btn sm ghost',title:'恢复默认分析视图','aria-label':'恢复默认分析视图',onclick:exploreReset},uiIcEl('reset',14)));
 }
 function exploreRecipesBar(){

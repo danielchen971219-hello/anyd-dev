@@ -173,7 +173,7 @@ function qualityNotes(q,ds){
   return L;
 }
 let MODAL_ON_CLOSE=null;
-function closeModal(){ $('#modal').hidden=true;delete $('#modalBody').dataset.web; $('#modal .modal-box').classList.remove('xl','card-sheet'); disposeCharts($('#modalBody')); const cb=MODAL_ON_CLOSE; MODAL_ON_CLOSE=null; if(typeof cb==='function'){ try{ cb(); }catch{} } }
+function closeModal(){ $('#modal').hidden=true;delete $('#modalBody').dataset.web; $('#modal .modal-box').classList.remove('xl','card-sheet','lu-cal-sheet','lu-photo-sheet'); disposeCharts($('#modalBody')); const cb=MODAL_ON_CLOSE; MODAL_ON_CLOSE=null; if(typeof cb==='function'){ try{ cb(); }catch{} } }
 /* 4.0.0：国家 × 月份 行数表（月份从新到旧） */
 function marketMonthGrid(ds){
   const MC=ds.cols.COUNTRY; if(!MC||ds.source.type==='sample') return null;
@@ -382,6 +382,76 @@ function openZoomPop(anchor){
   draw();
 }
 
+/* ---------- 顶栏全局撤销 / 重做分发器（自动联动当前页面） ---------- */
+function curActiveTab(){
+  if(typeof curTab==='function') return curTab();
+  if($('#overviewView')&&!$('#overviewView').hidden) return 'overview';
+  if($('#board')&&!$('#board').hidden) return 'board';
+  if($('#reportView')&&!$('#reportView').hidden) return 'report';
+  if($('#lineupView')&&!$('#lineupView').hidden) return 'lineup';
+  return 'explore';
+}
+function getGlobalHistState(){
+  const tab=curActiveTab();
+  if(tab==='explore'){
+    const u=typeof EXPLORE_HIST_I==='number'&&EXPLORE_HIST_I>0;
+    const r=typeof EXPLORE_HIST_I==='number'&&typeof EXPLORE_HIST!=='undefined'&&EXPLORE_HIST_I<EXPLORE_HIST.length-1;
+    return {
+      canUndo:u, canRedo:r,
+      undoTip:u?'撤销上一步分析操作 (⌘/Ctrl+Z)':'分析页暂无可撤销操作 (⌘/Ctrl+Z)',
+      redoTip:r?'重做下一步分析操作 (⌘/Ctrl+Shift+Z)':'分析页暂无可重做操作 (⌘/Ctrl+Shift+Z)',
+      undo:typeof exploreUndo==='function'?exploreUndo:null,
+      redo:typeof exploreRedo==='function'?exploreRedo:null,
+    };
+  }
+  if(tab==='lineup'){
+    const uArr=typeof LU_UNDO!=='undefined'?LU_UNDO:[], rArr=typeof LU_REDO!=='undefined'?LU_REDO:[];
+    const u=uArr.length>0, r=rArr.length>0;
+    return {
+      canUndo:u, canRedo:r,
+      undoTip:u?`撤销：${uArr[uArr.length-1].label} (⌘/Ctrl+Z)`:'对阵页暂无可撤销操作 (⌘/Ctrl+Z)',
+      redoTip:r?`重做：${rArr[rArr.length-1].label} (⌘/Ctrl+Shift+Z)`:'对阵页暂无可重做操作 (⌘/Ctrl+Shift+Z)',
+      undo:typeof luUndo==='function'?luUndo:null,
+      redo:typeof luRedo==='function'?luRedo:null,
+    };
+  }
+  if(tab==='overview'){
+    const uArr=typeof OV_UNDO!=='undefined'?OV_UNDO:[], rArr=typeof OV_REDO!=='undefined'?OV_REDO:[];
+    const u=uArr.length>0, r=rArr.length>0;
+    return {
+      canUndo:u, canRedo:r,
+      undoTip:u?`撤销：${uArr[uArr.length-1].label} (⌘/Ctrl+Z)`:'大盘页暂无可撤销操作 (⌘/Ctrl+Z)',
+      redoTip:r?`重做：${rArr[rArr.length-1].label} (⌘/Ctrl+Shift+Z)`:'大盘页暂无可重做操作 (⌘/Ctrl+Shift+Z)',
+      undo:typeof ovUndo==='function'?ovUndo:null,
+      redo:typeof ovRedo==='function'?ovRedo:null,
+    };
+  }
+  if(tab==='report'){
+    const uArr=typeof REPORT_UNDO!=='undefined'?REPORT_UNDO:[], rArr=typeof REPORT_REDO!=='undefined'?REPORT_REDO:[];
+    const u=uArr.length>0, r=rArr.length>0;
+    return {
+      canUndo:u, canRedo:r,
+      undoTip:u?`撤销：${uArr[uArr.length-1].label} (⌘/Ctrl+Z)`:'报告页暂无可撤销操作 (⌘/Ctrl+Z)',
+      redoTip:r?`重做：${rArr[rArr.length-1].label} (⌘/Ctrl+Shift+Z)`:'报告页暂无可重做操作 (⌘/Ctrl+Shift+Z)',
+      undo:typeof reportUndo==='function'?reportUndo:null,
+      redo:typeof reportRedo==='function'?reportRedo:null,
+    };
+  }
+  return {
+    canUndo:false, canRedo:false,
+    undoTip:'看板页删除可在「回收站」恢复',
+    redoTip:'看板页暂无可重做操作',
+    undo:null, redo:null,
+  };
+}
+function syncGlobalUndoBar(){
+  const bu=$('#btnUndo'), br=$('#btnRedo');
+  if(!bu&&!br) return;
+  const s=getGlobalHistState();
+  if(bu){ bu.disabled=!s.canUndo; bu.dataset.tip=s.undoTip; bu.setAttribute('aria-label',s.undoTip); }
+  if(br){ br.disabled=!s.canRedo; br.dataset.tip=s.redoTip; br.setAttribute('aria-label',s.redoTip); }
+}
+
 function wire(){
   const verEl=$('#appVer'); if(verEl&&window.AnyDVersion) verEl.textContent='v'+AnyDVersion.app;
   document.addEventListener('keydown',e=>{if(!$('#loading').hidden&&['Tab','Escape'].includes(e.key)){e.preventDefault();e.stopImmediatePropagation();}},true);
@@ -428,6 +498,9 @@ function wire(){
     }catch(e){ toast('无法切换全屏：'+(e?.message||'请点击页面后再试')); }
     syncFsBtn();
   };
+  if($('#btnUndo')) $('#btnUndo').onclick=()=>{ const s=getGlobalHistState(); if(s.canUndo&&s.undo) s.undo(); };
+  if($('#btnRedo')) $('#btnRedo').onclick=()=>{ const s=getGlobalHistState(); if(s.canRedo&&s.redo) s.redo(); };
+  syncGlobalUndoBar();
   if($('#btnZoom')) $('#btnZoom').onclick=e=>openZoomPop(e.currentTarget);
   if($('#btnFull')) $('#btnFull').onclick=toggleAppFs;
   const onFsChange=()=>{ syncFsBtn(); setTimeout(()=>{ if(APP_ZOOM.mode==='auto') applyAppZoom(APP_ZOOM,{skipSave:true,announce:false}); else resizeVisibleCharts(); },120); };
@@ -452,9 +525,10 @@ function wire(){
         return;
       }
     }
-    if((e.metaKey||e.ctrlKey)&&!e.altKey&&!editing&&!$('#explore').hidden&&$('#modal').hidden){
-      if((e.key==='z'||e.key==='Z')&&!e.shiftKey){ e.preventDefault(); if(typeof exploreUndo==='function') exploreUndo(); return; }
-      if(((e.key==='z'||e.key==='Z')&&e.shiftKey)||(e.key==='y'||e.key==='Y')){ e.preventDefault(); if(typeof exploreRedo==='function') exploreRedo(); return; }
+    if((e.metaKey||e.ctrlKey)&&!e.altKey&&!editing&&$('#modal').hidden){
+      const k=String(e.key||'').toLowerCase();
+      if(k==='z'&&!e.shiftKey){ const s=getGlobalHistState(); if(s.canUndo&&s.undo){ e.preventDefault(); s.undo(); return; } }
+      if((k==='z'&&e.shiftKey)||k==='y'){ const s=getGlobalHistState(); if(s.canRedo&&s.redo){ e.preventDefault(); s.redo(); return; } }
     }
     if((e.key==='f'||e.key==='F')&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&!e.repeat){
       if(editing||!$('#loading').hidden||!$('#intro').hidden) return;

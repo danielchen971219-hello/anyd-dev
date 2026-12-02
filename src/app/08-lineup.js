@@ -33,7 +33,7 @@ function disposeLineupMatrixObservers(){
   LINEUP_MX_SYNC_XBAR=null;
 }
 const LU_INFO_CACHE={sig:'',map:new Map()};
-const LU_UNDO=[];
+const LU_UNDO=[], LU_REDO=[];
 const LU_PHOTO_IDB_KEY='anyd_model_photos_v1';
 const LU_PHOTO_FOLDER='AnyD数据/产品图库';
 let MODEL_PHOTOS={};
@@ -339,10 +339,14 @@ function luCopyMissingPhotosJson(lu,matrix){
 function luPushUndo(label){
   LU_UNDO.push({lineups:clone(LINEUPS), activeId:LINEUP_ACTIVE, label:String(label||'上一步操作')});
   if(LU_UNDO.length>20) LU_UNDO.shift();
+  LU_REDO.length=0;
+  if(typeof syncGlobalUndoBar==='function') syncGlobalUndoBar();
 }
 function luUndo(){
   const snap=LU_UNDO.pop();
   if(!snap){ toast('暂无可撤销的操作'); return false; }
+  LU_REDO.push({lineups:clone(LINEUPS), activeId:LINEUP_ACTIVE, label:snap.label});
+  if(LU_REDO.length>20) LU_REDO.shift();
   LINEUPS=snap.lineups;
   LINEUP_ACTIVE=snap.activeId;
   LINEUP_SEL.clear();
@@ -351,7 +355,25 @@ function luUndo(){
   LINEUP_STALE_BANNER=null;
   saveLineups();
   renderLineupTab();
+  if(typeof syncGlobalUndoBar==='function') syncGlobalUndoBar();
   toast('已撤销：'+snap.label);
+  return true;
+}
+function luRedo(){
+  const snap=LU_REDO.pop();
+  if(!snap){ toast('暂无可重做的操作'); return false; }
+  LU_UNDO.push({lineups:clone(LINEUPS), activeId:LINEUP_ACTIVE, label:snap.label});
+  if(LU_UNDO.length>20) LU_UNDO.shift();
+  LINEUPS=snap.lineups;
+  LINEUP_ACTIVE=snap.activeId;
+  LINEUP_SEL.clear();
+  LINEUP_PK_ORDER=[];
+  LINEUP_PK_HIDDEN.clear();
+  LINEUP_STALE_BANNER=null;
+  saveLineups();
+  renderLineupTab();
+  if(typeof syncGlobalUndoBar==='function') syncGlobalUndoBar();
+  toast('已重做：'+snap.label);
   return true;
 }
 function luToastUndo(msg){
@@ -519,8 +541,8 @@ function luWireframeSvgHtml(spec,scale,trueScale){
   const sc=Number(scale)||0.54;
   if(trueScale){
     // 真实物理等比缩放（统一标尺 980×2050 mm，固定画布同底对齐，高矮宽窄一目了然）
-    const vw=52, vh=98, pad=4;
-    const box=AnyDLineup.computeWireframeBox(s,pad,pad,vw-pad*2,vh-pad*2-2,true);
+    const vw=52, vh=98, pad=2;
+    const box=AnyDLineup.computeWireframeBox(s,pad,pad,vw-pad*2,vh-pad*2-1,true);
     const {ox,oy,ow,oh,topH,fx,fy,fw,fh,floorY}=box;
     const x=u=>(fx+u*fw).toFixed(1), y=v=>(fy+v*fh).toFixed(1);
     const sw=Math.max(1.2,Math.min(1.85,fw*0.068));
@@ -531,24 +553,24 @@ function luWireframeSvgHtml(spec,scale,trueScale){
         `<rect x="${(ox+0.8).toFixed(1)}" y="${(oy+0.8).toFixed(1)}" width="${Math.max(4,ow-1.6).toFixed(1)}" height="${Math.max(3,topH).toFixed(1)}" rx="1.2" fill="var(--lu-wf-cab-top,#cbd5e1)"/>`
       : '';
     const floorHtml=`<line x1="${pad}" y1="${floorY.toFixed(1)}" x2="${vw-pad}" y2="${floorY.toFixed(1)}" stroke="var(--lu-wf-floor,#cbd5e1)" stroke-width="1.1" stroke-linecap="round"/>`;
-    return `<svg class="lu-wf-svg is-scaled${isBi?' is-bi':''}" viewBox="0 0 ${vw} ${vh}" width="${Math.round(vw*sc)}" height="${Math.round(vh*sc)}" aria-hidden="true">`+
+    return `<svg class="lu-wf-svg is-scaled${isBi?' is-bi':''}" viewBox="0 0 ${vw} ${vh}" preserveAspectRatio="xMidYMax meet" width="${Math.round(vw*sc)}" height="${Math.round(vh*sc)}" aria-hidden="true">`+
       floorHtml+cabHtml+
       `<rect x="${fx.toFixed(1)}" y="${fy.toFixed(1)}" width="${fw.toFixed(1)}" height="${fh.toFixed(1)}" rx="1.8" fill="var(--lu-wf-fill,#fff)" stroke="currentColor" stroke-width="${sw.toFixed(2)}"/>`+
       lnHtml+rcHtml+`</svg>`;
   }
-  const H=84, W=Math.max(28,Math.round(H*(s.aspect||0.42))), pad=4;
+  const H=84, W=Math.max(28,Math.round(H*(s.aspect||0.42))), pad=1.5;
   if(isBi){
     // 方案 A：外围浅灰橱柜套框 + 顶部柜板 + 内部完整实线冰箱
-    const cPadX=6, cTop=10, cBot=5;
+    const cPadX=5.5, cTop=9, cBot=4.5;
     const ow=W+cPadX*2, oh=H+cTop+cBot;
     const vw=ow+pad*2, vh=oh+pad*2;
     const fx=pad+cPadX, fy=pad+cTop;
     const x=u=>(fx+u*W).toFixed(1), y=v=>(fy+v*H).toFixed(1);
     const lnHtml=(s.lines||[]).map(l=>`<line x1="${x(l.x1)}" y1="${y(l.y1)}" x2="${x(l.x2)}" y2="${y(l.y2)}" stroke="currentColor" stroke-width="${((l.w||1)*1.75).toFixed(2)}" stroke-linecap="round"/>`).join('');
     const rcHtml=(s.rects||[]).map(r=>`<rect x="${x(r.x)}" y="${y(r.y)}" width="${(r.w*W).toFixed(1)}" height="${(r.h*H).toFixed(1)}" rx="1.2" fill="var(--lu-wf-sub,#f8fafc)" stroke="currentColor" stroke-width="1.2"${r.dashed?' stroke-dasharray="2.4 1.8"':''}/>`).join('');
-    return `<svg class="lu-wf-svg is-bi" viewBox="0 0 ${vw} ${vh}" width="${Math.round(vw*sc)}" height="${Math.round(vh*sc)}" aria-hidden="true">`+
+    return `<svg class="lu-wf-svg is-bi" viewBox="0 0 ${vw} ${vh}" preserveAspectRatio="xMidYMid meet" width="${Math.round(vw*sc)}" height="${Math.round(vh*sc)}" aria-hidden="true">`+
       `<rect x="${pad}" y="${pad}" width="${ow}" height="${oh}" rx="3" fill="var(--lu-wf-cab,#e2e8f0)" stroke="var(--lu-wf-cab-bd,#94a3b8)" stroke-width="1.3"/>`+
-      `<rect x="${pad+1}" y="${pad+1}" width="${ow-2}" height="7" rx="1.5" fill="var(--lu-wf-cab-top,#cbd5e1)"/>`+
+      `<rect x="${pad+1}" y="${pad+1}" width="${ow-2}" height="6.5" rx="1.5" fill="var(--lu-wf-cab-top,#cbd5e1)"/>`+
       `<rect x="${fx}" y="${fy}" width="${W}" height="${H}" rx="1.8" fill="var(--lu-wf-fill,#fff)" stroke="currentColor" stroke-width="2"/>`+
       lnHtml+rcHtml+`</svg>`;
   }
@@ -556,7 +578,7 @@ function luWireframeSvgHtml(spec,scale,trueScale){
   const x=u=>(pad+u*W).toFixed(1), y=v=>(pad+v*H).toFixed(1);
   const lnHtml=(s.lines||[]).map(l=>`<line x1="${x(l.x1)}" y1="${y(l.y1)}" x2="${x(l.x2)}" y2="${y(l.y2)}" stroke="currentColor" stroke-width="${((l.w||1)*1.75).toFixed(2)}" stroke-linecap="round"/>`).join('');
   const rcHtml=(s.rects||[]).map(r=>`<rect x="${x(r.x)}" y="${y(r.y)}" width="${(r.w*W).toFixed(1)}" height="${(r.h*H).toFixed(1)}" rx="1.2" fill="var(--lu-wf-sub,#f8fafc)" stroke="currentColor" stroke-width="1.2"${r.dashed?' stroke-dasharray="2.4 1.8"':''}/>`).join('');
-  return `<svg class="lu-wf-svg" viewBox="0 0 ${vw} ${vh}" width="${Math.round(vw*sc)}" height="${Math.round(vh*sc)}" aria-hidden="true">`+
+  return `<svg class="lu-wf-svg" viewBox="0 0 ${vw} ${vh}" preserveAspectRatio="xMidYMid meet" width="${Math.round(vw*sc)}" height="${Math.round(vh*sc)}" aria-hidden="true">`+
     `<rect x="${pad}" y="${pad}" width="${W}" height="${H}" rx="2.2" fill="var(--lu-wf-fill,#fff)" stroke="currentColor" stroke-width="2"/>`+
     lnHtml+rcHtml+`</svg>`;
 }
@@ -1336,7 +1358,7 @@ function openLineupPicker(){
 }
 
 /* ---------- 单卡快捷配图浮层（支持 ⌘/Ctrl+V 直接贴图、拖图、选图、一键去搜图） ---------- */
-function openLineupCardPhotoPop(anchor,card,lu){
+function openLineupCardPhotoPop(anchor,card,lu,onChanged){
   lu=lu||activeLineup();
   const model=card.repModel;
   const brand=card.brand||'';
@@ -1354,7 +1376,8 @@ function openLineupCardPhotoPop(anchor,card,lu){
       const comp=await luCompressImageBlob(blob,{maxSide:480,trimWhite:LU_PHOTO_TRIM_WHITE});
       await luSetModelPhoto(model,brand,comp,{source:'card'});
       toast(`已为「${model}」设置产品实物图`);
-      renderLineupTab();
+      if(!$('#lineupView')?.hidden) renderLineupTab();
+      if(typeof onChanged==='function') onChanged();
       draw();
     }catch(err){
       toast('图片处理失败：'+(err&&err.message||err));
@@ -1416,7 +1439,8 @@ function openLineupCardPhotoPop(anchor,card,lu){
           curImg?h('button',{type:'button',class:'btn sm danger-ghost',onclick:async()=>{
             await luDeleteModelPhoto(model);
             toast(`已清除「${model}」实物图（回退线框图）`);
-            renderLineupTab();
+            if(!$('#lineupView')?.hidden) renderLineupTab();
+            if(typeof onChanged==='function') onChanged();
             draw();
           }},'清除实物图'):null)));
     placePop(p,anchor);
@@ -1654,13 +1678,13 @@ function openLineupCardModal(card,mr,lu){
       const comp=await luCompressImageBlob(b,{maxSide:480,trimWhite:LU_PHOTO_TRIM_WHITE});
       await luSetModelPhoto(activeModel,brand,comp,{source:'cardModal'});
       toast(`已为「${activeModel}」更新实物图`);
-      drawPhotoBar();
+      showMember(activeModel);
       if(!$('#lineupView')?.hidden) renderLineupTab();
     };
     fInp.onchange=()=>{ if(fInp.files&&fInp.files[0]) setBlob(fInp.files[0]); fInp.value=''; };
     photoBar.append(
       fInp,
-      curImg?h('img',{src:curImg,alt:activeModel,class:'lu-cpb-thumb'}):h('span',{class:'lu-cpb-none'},'暂无实物图'),
+      h('span',{class:'lu-cpb-none'+(curImg?' ok':'')},curImg?'已配实物图':'线框图'),
       h('span',{class:'lu-cpb-hint'},`型号 ${activeModel} · 可直接 ⌘/Ctrl+V 粘贴已复制的产品图`),
       h('span',{class:'sp'}),
       h('a',{class:'btn sm ghost',href:luSearchPhotoUrl(brand,activeModel),target:'_blank',rel:'noopener noreferrer'},'去搜图 ↗'),
@@ -1668,7 +1692,7 @@ function openLineupCardModal(card,mr,lu){
       curImg?h('button',{type:'button',class:'btn sm danger-ghost',onclick:async()=>{
         await luDeleteModelPhoto(activeModel);
         toast(`已清除「${activeModel}」实物图`);
-        drawPhotoBar();
+        showMember(activeModel);
         if(!$('#lineupView')?.hidden) renderLineupTab();
       }},'清除'):null);
   };
@@ -1686,7 +1710,7 @@ function openLineupCardModal(card,mr,lu){
           const comp=await luCompressImageBlob(f,{maxSide:480,trimWhite:LU_PHOTO_TRIM_WHITE});
           await luSetModelPhoto(activeModel,(row&&row.brand)||card.brand||'',comp,{source:'paste'});
           toast(`已为「${activeModel}」粘贴产品实物图`);
-          drawPhotoBar();
+          showMember(activeModel);
           if(!$('#lineupView')?.hidden) renderLineupTab();
           return;
         }
@@ -2001,16 +2025,16 @@ async function renderLineupPngBlob(lu,matrix,overridePrefs,overrideEm){
           const hasPhoto=!!(photoImg&&slotW>=0.44&&slotH>=0.22);
           const hasWf=!hasPhoto&&allowWf&&!!cp.canWf;
           const visualW=hasPhoto
-            ?(prefs.photoSize==='lg'?Math.min(0.56,Math.max(0.18,slotW*0.31)):Math.min(0.48,Math.max(0.16,slotW*0.26)))
-            :(hasWf?Math.min(0.44,Math.max(0.14,slotW*0.23)):0);
+            ?(prefs.photoSize==='lg'?Math.min(0.68,Math.max(0.18,slotW*0.34)):Math.min(0.58,Math.max(0.16,slotW*0.29)))
+            :(hasWf?Math.min(0.54,Math.max(0.16,slotW*0.27)):0);
           if(hasPhoto){
-            const bx=px(sx+0.018), by=py(sy+0.02), bw=px(Math.max(0.06,visualW-0.02)), bh=px(Math.max(0.08,slotH-0.04));
+            const bx=px(sx+0.008), by=py(sy+0.008), bw=px(Math.max(0.06,visualW-0.014)), bh=px(Math.max(0.08,slotH-0.016));
             const iw=photoImg.naturalWidth||photoImg.width||1, ih=photoImg.naturalHeight||photoImg.height||1;
             const sc=Math.min(bw/iw,bh/ih);
             const dw=iw*sc, dh=ih*sc;
             ctx.drawImage(photoImg,bx+(bw-dw)/2,by+(bh-dh)/2,dw,dh);
           }else if(hasWf){
-            drawWf(card.wireframe||AnyDLineup.buildWireframeSpec(card),px(sx+0.018),py(sy+0.025),px(Math.max(0.06,visualW-0.02)),px(Math.max(0.08,slotH-0.05)),!!prefs.wfTrueScale);
+            drawWf(card.wireframe||AnyDLineup.buildWireframeSpec(card),px(sx+0.008),py(sy+0.008),px(Math.max(0.06,visualW-0.014)),px(Math.max(0.08,slotH-0.016)),!!prefs.wfTrueScale);
           }
 
           const isBi=String(card.fb||'').toUpperCase()==='BI'||!!(card.wireframe&&card.wireframe.builtIn);
@@ -2320,15 +2344,16 @@ function luMatrixHtml(matrix,cardPrefs){
       const vm=prefs.visualMode||(prefs.wireframe?'photo_wf':'none');
       const allowPhoto=vm==='photo_wf'||vm==='photo';
       const allowWf=vm==='photo_wf'||vm==='wf';
-      const phW=prefs.photoSize==='lg'?56:42, phH=prefs.photoSize==='lg'?82:66;
+      const phW=prefs.photoSize==='lg'?70:54, phH=prefs.photoSize==='lg'?96:80;
+      const wfScaleRep=prefs.photoSize==='lg'?0.86:0.72;
       const wfHtml=(allowPhoto&&c.image)
-        ?`<div style="flex:none;width:${phW}px;display:flex;align-items:center;justify-content:center"><img src="${c.image}" alt="${esc(c.displayName)}" style="max-width:${phW}px;max-height:${phH}px;object-fit:contain;border-radius:4px"></div>`
-        :(allowWf?`<div style="flex:none;color:#1e293b;display:flex;align-items:${prefs.wfTrueScale?'flex-end':'center'}">${luWireframeSvgHtml(c.wireframe||AnyDLineup.buildWireframeSpec(c),0.54,!!prefs.wfTrueScale)}</div>`:'');
+        ?`<div style="flex:none;width:${phW}px;display:flex;align-items:center;justify-content:center"><img src="${c.image}" alt="${esc(c.displayName)}" style="width:100%;height:100%;max-height:${phH}px;object-fit:contain;border-radius:4px"></div>`
+        :(allowWf?`<div style="flex:none;width:${phW}px;color:#1e293b;display:flex;align-items:${prefs.wfTrueScale?'flex-end':'center'};justify-content:center">${luWireframeSvgHtml(c.wireframe||AnyDLineup.buildWireframeSpec(c),wfScaleRep,!!prefs.wfTrueScale)}</div>`:'');
       const dltClr=d=>d==='up'?'#15803d':d==='down'?'#dc2626':d==='new'?'#2563eb':'#64748b';
       const linesHtml=lines.map(ln=>`<div style="font-size:${ln.id==='model'?'11.5px':ln.small?'9.5px':'10.5px'};font-weight:${ln.bold?'700':'500'};color:#${ln.hex};line-height:1.28">${esc(ln.text)}${ln.delta?` <span style="font-size:9.5px;font-weight:700;color:${dltClr(ln.deltaDir)}">(${esc(ln.delta)})</span>`:''}</div>`).join('');
       return `<div style="border:1px solid ${isFocus?clr:'#cbd5e1'};border-radius:7px;padding:5px 7px;margin:2px 0;background:${isFocus?'#f0f7ff':'#fff'};text-align:left">
         ${showBrand||c.badge||isBi?`<div style="display:flex;align-items:center;justify-content:space-between;gap:4px;font-size:9.5px;font-weight:700;color:${clr};margin-bottom:2px"><span>${showBrand?esc(c.brand):''}${c.badge?`${showBrand?' ':''}<span style="color:#9a6200">★${esc(c.badge)}</span>`:''}</span>${isBi?'<span style="font-size:8.5px;padding:1px 4px;border-radius:3px;background:#efebf9;color:#4f4698;border:1px solid #d8cff2">BI</span>':''}</div>`:''}
-        <div style="display:flex;gap:6px;align-items:center">${wfHtml}<div style="min-width:0;flex:1">${linesHtml}</div></div>
+        <div style="display:flex;gap:6px;align-items:stretch">${wfHtml}<div style="min-width:0;flex:1">${linesHtml}</div></div>
       </div>`;
     }).join('');
     return `<td style="${sepStyle}vertical-align:top;padding:3px">${items}</td>`;
@@ -2385,6 +2410,7 @@ function luInsertIntoReport(lu,mode,reportId){
   if(!r){ toast('请先在顶部「报告」页生成一份报告'); return; }
   if(!r.frozen){ toast('该历史报告不支持插入，请先按最新数据生成新版'); return; }
   let secs; try{ secs=luBuildReportSections(lu,mode); }catch(e){ toast(e.message); return; }
+  if(typeof reportPushUndo==='function') reportPushUndo(r,'插入对阵章节');
   r.frozen.sections=r.frozen.sections||[];
   r.snap=r.snap||[];
   secs.forEach(s=>{
@@ -3379,9 +3405,9 @@ function renderLineupMatrix(host,lu,mr,matrix,hiddenCount,hiddenModels){
   const hasAnyVisual=allowWf||(allowPhoto&&matrix.cards.some(c=>c.image));
   const showBrand=AnyDLineup.cardShowBrand(prefs,{multiBrand:matrix.multiBrand});
   const extraFields=Math.max(0,prefs.fields.length-6);
-  const lgBump=(allowPhoto&&prefs.photoSize==='lg'&&matrix.cards.some(c=>c.image))?18:0;
+  const lgBump=(hasAnyVisual&&prefs.photoSize==='lg')?18:0;
   const cardW=(hasAnyVisual
-    ? (prefs.showYoy?258:(extraFields>0?242:224))
+    ? (prefs.showYoy?272:(extraFields>0?256:238))
     : (prefs.showYoy?224:(extraFields>0?204:188)))+lgBump;
   const wfScale=extraFields>=3?0.64:extraFields>=1?0.58:0.54;
   const bandInfo=luBandInfo(lu);
@@ -3569,7 +3595,7 @@ function renderLineupMatrix(host,lu,mr,matrix,hiddenCount,hiddenModels){
               title:'点击替换、粘贴或清除产品实物图',
               onclick:e=>{ e.stopPropagation(); openLineupCardPhotoPop(e.currentTarget,card,lu); },
             },h('img',{src:card.image,alt:card.displayName}))
-            :(allowWf?h('div',{class:'lu-wf-wrap'+(prefs.wfTrueScale?' is-scaled':''),html:luWireframeSvgHtml(card.wireframe||AnyDLineup.buildWireframeSpec(card),wfScale,!!prefs.wfTrueScale)}):null);
+            :(allowWf?h('div',{class:'lu-wf-wrap'+(prefs.photoSize==='lg'?' lg':'')+(prefs.wfTrueScale?' is-scaled':''),html:luWireframeSvgHtml(card.wireframe||AnyDLineup.buildWireframeSpec(card),wfScale,!!prefs.wfTrueScale)}):null);
           const infoNodes=lines.map(ln=>{
             if(ln.id==='model'){
               return h('button',{type:'button',class:'lu-model',onclick:e=>{e.stopPropagation();openLineupCardModal(card,mr,lu);}},ln.text);
@@ -4051,15 +4077,6 @@ function setLineupPresent(on){
 }
 window.addEventListener('keydown',e=>{
   if(e.key==='Escape'&&LINEUP_PRESENT){ setLineupPresent(false); return; }
-  if((e.metaKey||e.ctrlKey)&&!e.shiftKey&&!e.altKey&&String(e.key||'').toLowerCase()==='z'){
-    const lv=$('#lineupView');
-    if(!lv||lv.hidden) return;
-    const ae=document.activeElement;
-    if(ae&&(/^(INPUT|TEXTAREA|SELECT)$/i.test(ae.tagName)||ae.isContentEditable)) return;
-    if(!LU_UNDO.length) return;
-    e.preventDefault();
-    luUndo();
-  }
 });
 
 /* 对阵专属独立「市场与日期」弹出浮层（与分析页完全解耦） */
@@ -4767,13 +4784,6 @@ function renderLineupTab(){
     onclick:e=>openLineupFilterPop(e.currentTarget,lu),
   },fCnt?`筛选分类 (${fCnt}) ▾`:(focVal?`筛选 · 关注 ${focVal} ▾`:'筛选分类 ▾'));
 
-  const undoBtn=LU_UNDO.length?h('button',{
-    type:'button',
-    class:'btn sm ghost lu-undo-btn',
-    title:`撤销「${LU_UNDO[LU_UNDO.length-1].label}」(⌘/Ctrl+Z)`,
-    onclick:luUndo,
-  },'↶ 撤销'):null;
-
   // 行 2：根据当前视图（矩阵 vs 参数 PK）自适应呈现上下文操作
   const subRow=LINEUP_VIEW==='pk'
     ? h('div',{class:'lu-row lu-row-sub'},
@@ -4861,7 +4871,7 @@ function renderLineupTab(){
 
   const toolbar=h('div',{class:'lu-toolbar'},
     h('div',{class:'lu-row'},
-      presetSel, presetBtn, scopeBtn, filterBtn, h('span',{class:'sp'}), undoBtn, viewSw,
+      presetSel, presetBtn, scopeBtn, filterBtn, h('span',{class:'sp'}), viewSw,
       h('button',{class:'btn sm',title:'全屏演示（Esc 退出）',disabled:!matrix.cards.length,onclick:()=>setLineupPresent(true)},uiIcEl('present',14),'演示'),
       expBtn),
     subRow,
