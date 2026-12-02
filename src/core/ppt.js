@@ -397,13 +397,31 @@ function makeSlideBuilder(mediaList){
     addImage(name, dataUrl, box){
       const img = decodeDataUrl(dataUrl);
       if(!img) return false;
-      const idx = mediaList.length + 1;
-      const fname = `image${idx}.${img.ext}`;
-      mediaList.push({name: `ppt/media/${fname}`, ext: img.ext, bytes: img.bytes});
-      const rId = `rId${rels.length + 2}`; // rId1 固定给 slideLayout1
-      rels.push({id: rId, type: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/image', target: `../media/${fname}`});
-      const fitted = fitContain(box.x, box.y, box.w, box.h, img.w, img.h);
-      target.push(picShape(nextId++, name, rId, {...fitted, stroke: box.stroke, strokeW: box.strokeW}));
+      let entry = null;
+      if(box && box.dedup){
+        const cache = mediaList._cache || (mediaList._cache = new Map());
+        entry = cache.get(dataUrl) || null;
+        if(!entry){
+          const idx = mediaList.length + 1;
+          const fname = `image${idx}.${img.ext}`;
+          mediaList.push({name: `ppt/media/${fname}`, ext: img.ext, bytes: img.bytes});
+          entry = {fname, w: img.w, h: img.h};
+          cache.set(dataUrl, entry);
+        }
+      }else{
+        const idx = mediaList.length + 1;
+        const fname = `image${idx}.${img.ext}`;
+        mediaList.push({name: `ppt/media/${fname}`, ext: img.ext, bytes: img.bytes});
+        entry = {fname, w: img.w, h: img.h};
+      }
+      const targetPath = `../media/${entry.fname}`;
+      let rel = (box && box.dedup) ? rels.find(r => r.target === targetPath) : null;
+      if(!rel){
+        rel = {id: `rId${rels.length + 2}`, type: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/image', target: targetPath}; // rId1 固定给 slideLayout1
+        rels.push(rel);
+      }
+      const fitted = fitContain(box.x, box.y, box.w, box.h, entry.w, entry.h);
+      target.push(picShape(nextId++, name, rel.id, {...fitted, stroke: box.stroke, strokeW: box.strokeW}));
       return true;
     },
     addGroup(name, box, fn){
@@ -1394,12 +1412,15 @@ function planLineupSlides(matrix, opt){
         overflowCards += folded.length;
         pageOverflowCards += folded.length;
       }
+      const vm = prefs.visualMode || (prefs.wireframe ? 'photo_wf' : 'none');
+      const allowPhoto = vm === 'photo_wf' || vm === 'photo';
+      const allowWf = vm === 'photo_wf' || vm === 'wf';
       const wfMinW = density === 'ultra' ? 0.78 : density === 'dense' ? 0.62 : 0.54;
-      const canWf = !!(prefs.wireframe && slotW >= wfMinW && slotH >= 0.34);
-      if(prefs.wireframe){
+      const canWf = !!(allowWf && slotW >= wfMinW && slotH >= 0.34);
+      if(allowWf || allowPhoto){
         for(const card of visible){
-          const hasPhoto = !!decodeDataUrl(card.image) && slotW >= 0.60 && slotH >= 0.34;
-          if(!hasPhoto && !canWf){ hiddenWfCards++; pageHiddenWf++; }
+          const hasPhoto = allowPhoto && !!decodeDataUrl(card.image) && slotW >= 0.44 && slotH >= 0.22;
+          if(!hasPhoto && allowWf && !canWf){ hiddenWfCards++; pageHiddenWf++; }
         }
       }
       const availPt = Math.max(10, (slotH - 0.02) * 72);
@@ -1589,14 +1610,22 @@ function buildLineupSlideRenderers(mediaList, matrix, opt, appVer){
       });
     }
 
-    // 列标题（窄列自动紧凑字号与简写统计，防止换行溢出）
+    // 列标题（明确标清占盘/占选份额与展出覆盖率，窄列自动简写，防止歧义和换行溢出）
     pageCols.forEach((c, ci) => {
       const cx = colXs[ci], cw = colWs[ci];
       const covPct = Math.max(0, Math.min(100, (c.coverageU || 0) * 100));
+      const sharePct = Math.max(0, Math.min(100, (c.shareU || 0) * 100));
+      const isPickedDenom = !!(matrix && matrix.pickDenomMode === 'picked' && matrix.hasAxisPicks);
       const slimCol = cw < 1.05;
-      const covTxt = slimCol
-        ? `${fmtCompactUnits(c.totalU)}·${Math.round(covPct)}%`
-        : `${fmtCompactUnits(c.totalU)} · ${covPct.toFixed(1)}%`;
+      const shareTag = isPickedDenom ? '占选' : '占盘';
+      const shareShort = isPickedDenom ? '选' : '份';
+      const covTxt = (LU && LU.formatColStatLabel)
+        ? LU.formatColStatLabel(c, matrix, {mode: 'export', colWidthIn: cw})
+        : (cw >= 1.32
+            ? `${fmtCompactUnits(c.totalU)} · ${shareTag}${sharePct.toFixed(0)}% · 覆${covPct.toFixed(0)}%`
+            : (cw >= 0.98
+                ? `${fmtCompactUnits(c.totalU)}·${shareShort}${Math.round(sharePct)}%·覆${Math.round(covPct)}%`
+                : `${fmtCompactUnits(c.totalU)}·覆${Math.round(covPct)}%`));
       const lblFs = cw < 0.85 ? 6.6 : cw < 1.10 ? 7.2 : cw < 1.45 ? 8.0 : 8.8;
       const statFs = cw < 0.85 ? 5.1 : cw < 1.10 ? 5.6 : cw < 1.45 ? 6.2 : 6.8;
       const maxLblCh = Math.max(6, Math.floor((cw - 0.06) * 72 / (lblFs * 0.65)));
@@ -1729,10 +1758,13 @@ function buildLineupSlideRenderers(mediaList, matrix, opt, appVer){
 
           const bClr = brandHex(card.brand);
           const isFocusCard = !!(prefs.focusHighlight && multiBrand && card.isFocus);
-          const hasPhoto = !!decodeDataUrl(card.image) && slotW >= 0.60 && cardH >= 0.34;
-          const hasWf = !hasPhoto && cp.canWf;
+          const vm = prefs.visualMode || (prefs.wireframe ? 'photo_wf' : 'none');
+          const allowPhoto = vm === 'photo_wf' || vm === 'photo';
+          const allowWf = vm === 'photo_wf' || vm === 'wf';
+          const hasPhoto = allowPhoto && !!decodeDataUrl(card.image) && slotW >= 0.44 && cardH >= 0.22;
+          const hasWf = !hasPhoto && allowWf && cp.canWf;
           const visualW = hasPhoto
-            ? Math.min(0.48, Math.max(0.16, slotW * 0.26))
+            ? (prefs.photoSize === 'lg' ? Math.min(0.56, Math.max(0.14, slotW * 0.31)) : Math.min(0.48, Math.max(0.13, slotW * 0.26)))
             : (hasWf ? Math.min(0.44, Math.max(0.14, slotW * 0.23)) : 0);
           const cornerAdj = Math.max(1500, Math.min(6000, Math.round((0.045 / Math.max(0.22, Math.min(slotW, cardH))) * 100000)));
 
@@ -1749,7 +1781,8 @@ function buildLineupSlideRenderers(mediaList, matrix, opt, appVer){
 
             if(hasPhoto){
               g.addImage(`LuImg_${ri}_${ci}_${ki}`, card.image, {
-                x: inEmu(sx + 0.02), y: inEmu(sy + 0.02), w: inEmu(Math.max(0.06, visualW - 0.02)), h: inEmu(Math.max(0.06, cardH - 0.04)),
+                x: inEmu(sx + 0.015), y: inEmu(sy + 0.015), w: inEmu(Math.max(0.06, visualW - 0.02)), h: inEmu(Math.max(0.06, cardH - 0.03)),
+                dedup: true,
               });
             }else if(hasWf){
               const wfSpec = card.wireframe || (LU ? LU.buildWireframeSpec(card) : null);

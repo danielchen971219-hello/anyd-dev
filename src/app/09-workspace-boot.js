@@ -491,7 +491,9 @@ async function init(){
   const initialTheme=ls.get('theme',null);if(initialTheme)document.documentElement.dataset.theme=initialTheme;playIntro();
   if(EMB&&ls.get('seeded',null)==null){ ls.set('lib',EMB.lib||{folders:[],items:[]}); ls.set('rulesets',EMB.rulesets||[]); if(EMB.ruleset) ls.set('ruleset',EMB.ruleset); if(EMB.reports) ls.set('reports',EMB.reports); if(EMB.hideBuiltin) ls.set('hideBuiltin',true); ls.set('market',EMB.market||'ALL'); if(EMB.state) ls.set('last',EMB.state); if(EMB.rulePolicy)ls.set('rulePolicy',EMB.rulePolicy); ls.set('seeded',1); }
   const th=ls.get('theme',null); if(th) document.documentElement.dataset.theme=th;
+  if(typeof loadAppZoom==='function') loadAppZoom();
   loadLib(); loadReports(); updateReportCount(); loadTrash(); loadLineups();
+  if(typeof loadModelPhotos==='function') loadModelPhotos().catch(()=>{});
   RULESETS=(v=>Array.isArray(v)?v.filter(rulesetValid):[])(ls.get('rulesets',[]));
   CUR_MKT=(v=>typeof v==='string'&&v?v:'ALL')(ls.get('market','ALL'));
   UNIT=ls.get('unit','auto')==='M'?'M':'auto';

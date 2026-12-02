@@ -574,6 +574,8 @@ const CARD_PRESETS = {
 };
 const DEFAULT_CARD_PREFS = {
   wireframe: true,
+  visualMode: 'photo_wf',
+  photoSize: 'md',
   wfTrueScale: false,
   brandMode: 'auto',
   fields: ['model', 'eecVol', 'dims', 'asp', 'units', 'launch'],
@@ -598,8 +600,14 @@ function normCardPrefs(raw){
   }
   const fields = ['model', ...rest].slice(0, CARD_FIELD_MAX);
   const pptFitMode = ['single', 'multi'].includes(r.pptFitMode) ? r.pptFitMode : 'single';
+  const hasExplicitVm = ['photo_wf', 'photo', 'wf', 'none'].includes(r.visualMode);
+  const visualMode = hasExplicitVm ? r.visualMode : (r.wireframe === false ? 'none' : 'photo_wf');
+  const wireframe = hasExplicitVm ? (visualMode === 'photo_wf' || visualMode === 'wf') : (r.wireframe !== false);
+  const photoSize = r.photoSize === 'lg' ? 'lg' : 'md';
   return {
-    wireframe: r.wireframe !== false,
+    wireframe,
+    visualMode,
+    photoSize,
     wfTrueScale: !!r.wfTrueScale,
     brandMode: ['auto', 'show', 'hide'].includes(r.brandMode) ? r.brandMode : 'auto',
     fields: fields.length ? fields : DEFAULT_CARD_PREFS.fields.slice(),
@@ -1077,7 +1085,81 @@ function sortAxisItems(items, axis, focusValue){
 function sortColumns(cols, axisMode, focusValue){ return sortAxisItems(cols, axisMode, focusValue); }
 
 /* 合并同一系列的多款成员型号（计算总销量/总销额/加权均价，保留主销代表机规格） */
-function buildSeriesCard(item, rowMap, enrichFn){
+/* 产品实物图文件名清洗与三级型号自动匹配（精确 -> 含完整型号码 -> 唯一前缀） */
+function normModelKey(s){
+  return String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+}
+function stripPhotoFilename(filename){
+  let s = String(filename || '').replace(/^.*[\\/]/, '').replace(/\.[^.]+$/, '').trim();
+  const suffixRe = /(?:[\s._-]*(?:front|main|hero|packshot|product|open|closed|side|view|img|image|photo|pic|white|bg|hd|hr|lr|thumb|orig|original|正视图|正面图|正面|主图|白底图|白底|实物图|产品图|\(\d+\)|\[\d+\]|_\d{1,2}|-\d{1,2}))+$/i;
+  let prev = '';
+  while(s && s !== prev){
+    prev = s;
+    s = s.replace(suffixRe, '').trim();
+  }
+  return s;
+}
+function matchPhotoFilename(filename, candidates){
+  if(!filename || !Array.isArray(candidates) || !candidates.length) return null;
+  const rawStem = String(filename || '').replace(/^.*[\\/]/, '').replace(/\.[^.]+$/, '').trim();
+  const cleanStem = stripPhotoFilename(filename);
+  const baseKey = normModelKey(cleanStem);
+  const rawKey = normModelKey(rawStem);
+  if(baseKey.length < 3 && rawKey.length < 3) return null;
+
+  const list = [];
+  const seen = new Set();
+  for(const item of candidates){
+    const model = typeof item === 'string' ? item : (item && item.model);
+    if(!model) continue;
+    const key = normModelKey(model);
+    if(key.length < 3 || seen.has(key)) continue;
+    seen.add(key);
+    const brand = typeof item === 'object' && item && item.brand ? String(item.brand) : '';
+    list.push({model: String(model), brand, key, brandKey: normModelKey(brand)});
+  }
+  if(!list.length) return null;
+
+  // Tier 1: 精确匹配（含去掉品牌前缀后的精确匹配）
+  for(const c of list){
+    if(baseKey === c.key || rawKey === c.key) return {model: c.model, brand: c.brand, confidence: 'exact'};
+    if(c.brandKey && c.brandKey.length >= 2){
+      if(baseKey.startsWith(c.brandKey) && baseKey.slice(c.brandKey.length) === c.key){
+        return {model: c.model, brand: c.brand, confidence: 'exact'};
+      }
+      if(rawKey.startsWith(c.brandKey) && rawKey.slice(c.brandKey.length) === c.key){
+        return {model: c.model, brand: c.brand, confidence: 'exact'};
+      }
+    }
+  }
+
+  // Tier 2: 文件名包含完整型号码（型号长度 >= 6，优先品牌一致且型号更长者）
+  const containsHits = [];
+  for(const c of list){
+    if(c.key.length < 6) continue;
+    if((baseKey && baseKey.includes(c.key)) || (rawKey && rawKey.includes(c.key))){
+      const brandHit = !!(c.brandKey && c.brandKey.length >= 2 && (rawKey.includes(c.brandKey) || baseKey.includes(c.brandKey)));
+      containsHits.push({c, brandHit});
+    }
+  }
+  if(containsHits.length){
+    containsHits.sort((a, b) => (b.brandHit - a.brandHit) || (b.c.key.length - a.c.key.length));
+    const best = containsHits[0].c;
+    return {model: best.model, brand: best.brand, confidence: 'contains'};
+  }
+
+  // Tier 3: 唯一前缀匹配（允许末尾差 <= 3 位颜色/后缀码）
+  if(baseKey.length >= 6){
+    const prefixHits = list.filter(c => c.key.length >= 6 && Math.abs(c.key.length - baseKey.length) <= 3 && (c.key.startsWith(baseKey) || baseKey.startsWith(c.key)));
+    if(prefixHits.length === 1){
+      const best = prefixHits[0];
+      return {model: best.model, brand: best.brand, confidence: 'prefix'};
+    }
+  }
+  return null;
+}
+
+function buildSeriesCard(item, rowMap, enrichFn, photoFn){
   const memberNames = (item.members && item.members.length ? item.members : [item.model]).filter(Boolean);
   const found = memberNames.map(m => rowMap.get(m)).filter(Boolean);
   if(!found.length) return null;
@@ -1128,7 +1210,17 @@ function buildSeriesCard(item, rowMap, enrichFn){
     wireframe: buildWireframeSpec({seg, segg, fb, attr}),
     features: formatFeatureTags(attr),
     attr,
-    image: item.image || null,
+    image: (() => {
+      if(item.image) return item.image;
+      if(typeof photoFn === 'function'){
+        const b = attr.BRAND || rep.brand || '';
+        for(const m of orderedMembers){
+          const hit = photoFn(m, b);
+          if(hit) return hit;
+        }
+      }
+      return null;
+    })(),
     badge: '',
   };
 }
@@ -1341,9 +1433,10 @@ function buildMatrix(items, allScopeRows, opt){
   for(const r of statsRows){
     const cm = compositeColMetaOf(r, colAxis, subColAxis, bands);
     let c = colMap.get(cm.key);
-    if(!c){ c = {...cm, totalU: 0, totalE: 0, shownU: 0, shownE: 0, cards: []}; colMap.set(cm.key, c); }
+    if(!c){ c = {...cm, totalU: 0, totalE: 0, shownU: 0, shownE: 0, modelCount: 0, cards: []}; colMap.set(cm.key, c); }
     c.totalU += r.u || 0;
     if(Number.isFinite(r.e)) c.totalE += r.e;
+    c.modelCount++;
     if(cm.superGroup){
       const sgKey = cm.superKey || cm.superGroup;
       superMktMap.set(sgKey, (superMktMap.get(sgKey) || 0) + (r.u || 0));
@@ -1367,7 +1460,7 @@ function buildMatrix(items, allScopeRows, opt){
   const usedCols = new Set();
   const usedRows = new Set();
   for(const item of (items || [])){
-    const card = buildSeriesCard(item, rowMap, opt.enrichFn);
+    const card = buildSeriesCard(item, rowMap, opt.enrichFn, opt.photoFn);
     if(!card) continue;
     const cm = compositeColMetaOf(card, colAxis, subColAxis, bands);
     const rm = axisMetaOf(card, rowAxis, bands);
@@ -1378,7 +1471,7 @@ function buildMatrix(items, allScopeRows, opt){
     card.rowKey = rm.key;
     card.bandIdx = rowAxis === 'price' ? rm.bandIdx : -1;
     let c = colMap.get(cm.key);
-    if(!c){ c = {...cm, totalU: card.u, totalE: card.e || 0, shownU: 0, shownE: 0, cards: []}; colMap.set(cm.key, c); }
+    if(!c){ c = {...cm, totalU: card.u, totalE: card.e || 0, shownU: 0, shownE: 0, modelCount: card.members.length, cards: []}; colMap.set(cm.key, c); }
     c.shownU += card.u || 0;
     if(Number.isFinite(card.e)) c.shownE += card.e;
     c.cards.push(card);
@@ -1556,6 +1649,10 @@ function buildMatrix(items, allScopeRows, opt){
   const rows = pickRowSet
     ? (emptyRowsMode === 'hide' ? allRows.filter(r => !r.isEmpty) : allRows)
     : (rowAxis === 'price' ? filterMatrixRows(allRows, emptyRowsMode) : (emptyRowsMode === 'all' ? allRows : allRows.filter(r => !r.isEmpty)));
+  activeCols.forEach(c => {
+    c.shareU = totalScopeU > 0 ? c.totalU / totalScopeU : 0;
+    c.shareE = totalScopeE > 0 ? c.totalE / totalScopeE : 0;
+  });
   if(totalScopeU > 0){
     superGroups.forEach(g => { g.shareU = g.totalU > 0 ? g.totalU / totalScopeU : 0; });
   }
@@ -1578,6 +1675,7 @@ function buildMatrix(items, allScopeRows, opt){
     focusLabel,
     totalScopeU,
     totalScopeE,
+    totalScopeModels: statsRows.length,
     maxBandShareU,
     maxBandShareE,
     bands,
@@ -1684,6 +1782,28 @@ function buildPkTable(matrix, opt){
   };
 }
 
+/* 统一列头指标文案（消除把覆盖率误读为份额的歧义；Web / PNG / PPTX 共用） */
+function formatColStatLabel(col, matrix, opt){
+  opt = opt || {};
+  const isPickedDenom = !!(matrix && matrix.pickDenomMode === 'picked' && matrix.hasAxisPicks);
+  const shareTag = isPickedDenom ? '占选' : '占盘';
+  const shareShort = isPickedDenom ? '选' : '份';
+  const totalU = Number(col && col.totalU) || 0;
+  const sharePct = Math.max(0, Math.min(100, ((col && col.shareU) || 0) * 100));
+  const covPct = Math.max(0, Math.min(100, ((col && col.coverageU) || 0) * 100));
+  if(opt.mode === 'export'){
+    const cw = Number(opt.colWidthIn) || 1.4;
+    const uStr = formatUnitsShort(totalU);
+    if(cw >= 1.32) return `${uStr} · ${shareTag}${sharePct.toFixed(0)}% · 覆${covPct.toFixed(0)}%`;
+    if(cw >= 0.98) return `${uStr}·${shareShort}${Math.round(sharePct)}%·覆${Math.round(covPct)}%`;
+    return `${uStr}·覆${Math.round(covPct)}%`;
+  }
+  if(opt.compact){
+    return `${formatUnitsShort(totalU)} · ${shareShort}${sharePct.toFixed(0)}% · 覆${covPct.toFixed(0)}%`;
+  }
+  return `${Math.round(totalU).toLocaleString('en-US')} 台 · ${shareTag} ${sharePct.toFixed(1)}% · 覆盖 ${covPct.toFixed(1)}%`;
+}
+
 const api = {
   PRICE_LADDERS,
   LINEUP_AXES,
@@ -1728,7 +1848,11 @@ const api = {
   summarizeSpotlightLenses,
   formatUnitsShort,
   formatEurShort,
+  formatColStatLabel,
   formatFeatureTags,
+  normModelKey,
+  stripPhotoFilename,
+  matchPhotoFilename,
   autoPickTopPerCell,
   buildMatrix,
   buildPkTable,

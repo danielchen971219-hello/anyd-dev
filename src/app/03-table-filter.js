@@ -759,12 +759,26 @@ let POP_ANCHOR=null;
 function openPop(anchor,cls){ const p=$('#pop'); p.className='pop'+(cls?' '+cls:''); p.innerHTML=''; p.hidden=false; POP_ANCHOR=anchor&&anchor.nodeType?anchor:null; return p; }
 function closePop(){ const p=$('#pop'); p.hidden=true; p.innerHTML=''; p.className='pop'; POP_ANCHOR=null; }
 function placePop(p,anchor){
-  p.hidden=false; const r=anchor.getBoundingClientRect?anchor.getBoundingClientRect():{left:anchor.x,top:anchor.y,bottom:anchor.y,width:0};
-  const w=p.offsetWidth, ht=p.offsetHeight; let x=r.left, y=r.bottom+6;
-  if(x+w>innerWidth-12) x=innerWidth-w-12; if(x<12) x=12;
-  if(y+ht>innerHeight-12) y=Math.max(12,(r.top||y)-ht-6);
+  p.hidden=false;
+  const z=(typeof getAppZoomFactor==='function'&&getAppZoomFactor())||1;
+  const r=anchor.getBoundingClientRect?anchor.getBoundingClientRect():{left:anchor.x,top:anchor.y,bottom:anchor.y,width:0};
+  const vw=innerWidth/z, vh=innerHeight/z;
+  const w=p.offsetWidth, ht=p.offsetHeight;
+  let x=(r.left||0)/z, y=(r.bottom||0)/z+6;
+  if(x+w>vw-12) x=vw-w-12; if(x<12) x=12;
+  if(y+ht>vh-12) y=Math.max(12,((r.top!=null?r.top:r.bottom)||0)/z-ht-6);
   p.style.left=x+'px'; p.style.top=y+'px';
 }
-function showTip(el){ const t=$('#tip'); t.textContent=el.dataset.tip; t.style.whiteSpace='pre-line'; t.hidden=false; const r=el.getBoundingClientRect(); const w=t.offsetWidth, ht=t.offsetHeight; let x=r.left+r.width/2-w/2, y=r.bottom+8; if(x+w>innerWidth-8) x=innerWidth-w-8; if(x<8) x=8; if(y+ht>innerHeight-8) y=r.top-ht-8; t.style.left=x+'px'; t.style.top=y+'px'; }
+function showTip(el){
+  const t=$('#tip'); t.textContent=el.dataset.tip; t.style.whiteSpace='pre-line'; t.hidden=false;
+  const z=(typeof getAppZoomFactor==='function'&&getAppZoomFactor())||1;
+  const r=el.getBoundingClientRect();
+  const vw=innerWidth/z, vh=innerHeight/z;
+  const w=t.offsetWidth, ht=t.offsetHeight;
+  let x=(r.left+(r.width||0)/2)/z-w/2, y=r.bottom/z+8;
+  if(x+w>vw-8) x=vw-w-8; if(x<8) x=8;
+  if(y+ht>vh-8) y=r.top/z-ht-8;
+  t.style.left=x+'px'; t.style.top=y+'px';
+}
 const hideTip=()=>{ $('#tip').hidden=true; };
 /* ===== END 03-table-filter.js ===== */

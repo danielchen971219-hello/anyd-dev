@@ -227,6 +227,9 @@ function setTab(t){
   $$('.tab').forEach(b=>b.classList.toggle('on',b.dataset.tab===t));
   $('#explore').hidden=t!=='explore'; $('#board').hidden=t!=='board'; $('#reportView').hidden=t!=='report'; $('#lineupView').hidden=t!=='lineup'; $('#overviewView').hidden=t!=='overview';
   if(t==='board') renderBoard(); else if(t==='report') renderReportTab(); else if(t==='lineup') renderLineupTab(); else if(t==='overview') renderOverviewTab(); else setTimeout(()=>chart&&chart.resize(),0);
+  if(typeof APP_ZOOM!=='undefined'&&APP_ZOOM.mode==='auto'&&typeof applyAppZoom==='function'){
+    requestAnimationFrame(()=>applyAppZoom(APP_ZOOM,{skipSave:true,announce:false}));
+  }
 }
 /* 看板与报告各自记住侧栏状态，只属于浏览器界面偏好。 */
 const NAV_VIEW={board:{root:'#board',side:'#boardNavigation',button:'#btnBoardImmersive',key:'boardNavCollapsed'},report:{root:'#reportView',side:'#reportNavigation',button:'#btnReportImmersive',key:'reportNavCollapsed'}};

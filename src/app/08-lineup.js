@@ -24,9 +24,317 @@ const LINEUP_LENSES=new Set();
 const LINEUP_PK_HIDDEN=new Set();
 let LINEUP_PK_ORDER=[], LINEUP_PK_SCROLL_X=0, LINEUP_MX_SCROLL_X=0;
 let LINEUP_PK_CHART=null, LINEUP_PK_RO=null;
+let LINEUP_MX_RO=null, LINEUP_MX_SYNC_XBAR=null;
+let LINEUP_STALE_BANNER=null;
 const LINEUP_SEL=new Set();
+function syncLineupXBar(){ if(typeof LINEUP_MX_SYNC_XBAR==='function') LINEUP_MX_SYNC_XBAR(); }
+function disposeLineupMatrixObservers(){
+  if(LINEUP_MX_RO){ try{ LINEUP_MX_RO.disconnect(); }catch{} LINEUP_MX_RO=null; }
+  LINEUP_MX_SYNC_XBAR=null;
+}
 const LU_INFO_CACHE={sig:'',map:new Map()};
 const LU_UNDO=[];
+const LU_PHOTO_IDB_KEY='anyd_model_photos_v1';
+const LU_PHOTO_FOLDER='AnyD数据/产品图库';
+let MODEL_PHOTOS={};
+let MODEL_PHOTOS_LOADED=false;
+let LU_PHOTO_TRIM_WHITE=false;
+
+function luGetModelPhoto(model){
+  const k=AnyDLineup.normModelKey(model);
+  const hit=k&&MODEL_PHOTOS[k];
+  return hit&&hit.dataUrl?hit.dataUrl:null;
+}
+function luSafePhotoFileStem(model){
+  return String(model||'model').trim().replace(/[\\/:*?"<>|\s]+/g,'_').slice(0,80)||'model';
+}
+function luSearchPhotoUrl(brand,model){
+  const q=[brand,model,'refrigerator'].map(x=>String(x||'').trim()).filter(Boolean).join(' ');
+  return 'https://www.bing.com/images/search?q='+encodeURIComponent(q);
+}
+function luDataUrlToBytes(dataUrl){
+  const m=/^data:image\/(png|jpeg|jpg|webp);base64,(.+)$/i.exec(String(dataUrl||'').trim());
+  if(!m) return null;
+  const ext=m[1].toLowerCase()==='png'?'png':(m[1].toLowerCase()==='webp'?'webp':'jpg');
+  const bin=atob(m[2]);
+  const out=new Uint8Array(bin.length);
+  for(let i=0;i<bin.length;i++) out[i]=bin.charCodeAt(i);
+  return {ext, bytes:out};
+}
+function luBytesToDataUrl(bytes,ext){
+  const mime=ext==='png'?'image/png':(ext==='webp'?'image/webp':'image/jpeg');
+  let bin='';
+  for(let i=0;i<bytes.length;i+=32768) bin+=String.fromCharCode(...bytes.subarray(i,i+32768));
+  return `data:${mime};base64,${btoa(bin)}`;
+}
+async function saveModelPhotos(){
+  if(typeof indexedDB==='undefined'||typeof idb==='undefined') return;
+  try{ await idb.set(LU_PHOTO_IDB_KEY, MODEL_PHOTOS); }catch(e){ console.warn('保存型号图库失败',e); }
+}
+async function loadModelPhotos(){
+  MODEL_PHOTOS_LOADED=true;
+  if(typeof indexedDB!=='undefined'&&typeof idb!=='undefined'){
+    try{
+      const saved=await idb.get(LU_PHOTO_IDB_KEY);
+      if(saved&&typeof saved==='object') MODEL_PHOTOS=Object.assign({},saved,MODEL_PHOTOS);
+    }catch(e){ console.warn('读取型号图库失败',e); }
+  }
+  if(typeof WEB!=='undefined'&&WEB&&WEB.fs){
+    try{ await luSyncPhotosFromFolder({silent:true}); }catch{}
+  }
+  if(!$('#lineupView')?.hidden) renderLineupTab();
+}
+function luAllModelCandidates(lu){
+  const out=[];
+  const seen=new Set();
+  const push=(model,brand)=>{
+    const k=AnyDLineup.normModelKey(model);
+    if(!k||seen.has(k)) return;
+    seen.add(k);
+    out.push({model:String(model),brand:String(brand||'')});
+  };
+  try{
+    if(lu){
+      const {matrix}=luBuildCurrentMatrix(lu);
+      if(matrix&&matrix.cards){
+        matrix.cards.forEach(c=>c.members.forEach(m=>push(m,c.brand)));
+      }
+    }
+  }catch{}
+  if(DS&&DS.cols&&DS.cols.MODEL){
+    const MC=DS.cols.MODEL, BC=DS.cols.BRAND;
+    if(BC){
+      const mBrand=new Map();
+      for(let i=0;i<DS.n;i++){
+        const mc=MC.codes[i];
+        if(mBrand.has(mc)) continue;
+        const m=MC.labels[mc];
+        if(!m||m===EMPTY) continue;
+        const b=BC.labels[BC.codes[i]];
+        mBrand.set(mc, b&&b!==EMPTY?b:'');
+      }
+      mBrand.forEach((b,mc)=>push(MC.labels[mc],b));
+    }else{
+      MC.labels.forEach(m=>{ if(m&&m!==EMPTY) push(m,''); });
+    }
+  }
+  return out;
+}
+function luCompressImageBlob(blob,opt){
+  opt=opt||{};
+  const maxSide=Math.max(120,Number(opt.maxSide)||480);
+  const trimWhite=!!opt.trimWhite;
+  return new Promise((resolve,reject)=>{
+    if(typeof FileReader==='undefined'){ reject(new Error('当前环境不支持读取图片')); return; }
+    const fr=new FileReader();
+    fr.onerror=()=>reject(new Error('图片读取失败'));
+    fr.onload=()=>{
+      const rawUrl=String(fr.result||'');
+      if(typeof Image==='undefined'||typeof document==='undefined'){
+        resolve({dataUrl:rawUrl, w:400, h:400});
+        return;
+      }
+      const img=new Image();
+      img.onerror=()=>resolve({dataUrl:rawUrl, w:400, h:400});
+      img.onload=()=>{
+        try{
+          const sw=img.naturalWidth||img.width||400;
+          const sh=img.naturalHeight||img.height||400;
+          const c0=document.createElement('canvas');
+          const s0=Math.min(1, Math.max(maxSide*1.5, 720)/Math.max(sw,sh));
+          c0.width=Math.max(1,Math.round(sw*s0));
+          c0.height=Math.max(1,Math.round(sh*s0));
+          const g0=c0.getContext('2d');
+          if(!g0){ resolve({dataUrl:rawUrl,w:sw,h:sh}); return; }
+          g0.drawImage(img,0,0,c0.width,c0.height);
+          let sx=0, sy=0, cw=c0.width, ch=c0.height, hasAlpha=false;
+          try{
+            const data=g0.getImageData(0,0,c0.width,c0.height).data;
+            let minX=c0.width, minY=c0.height, maxX=-1, maxY=-1;
+            for(let y=0;y<c0.height;y++){
+              for(let x=0;x<c0.width;x++){
+                const idx=(y*c0.width+x)*4;
+                const a=data[idx+3];
+                if(a<250) hasAlpha=true;
+                if(trimWhite){
+                  const isBg=a<18||(data[idx]>245&&data[idx+1]>245&&data[idx+2]>245);
+                  if(!isBg){
+                    if(x<minX) minX=x;
+                    if(x>maxX) maxX=x;
+                    if(y<minY) minY=y;
+                    if(y>maxY) maxY=y;
+                  }
+                }
+              }
+            }
+            if(trimWhite&&maxX>minX+8&&maxY>minY+8){
+              const pad=Math.max(2,Math.round(Math.max(maxX-minX,maxY-minY)*0.02));
+              sx=Math.max(0,minX-pad);
+              sy=Math.max(0,minY-pad);
+              cw=Math.min(c0.width-sx,maxX-minX+1+pad*2);
+              ch=Math.min(c0.height-sy,maxY-minY+1+pad*2);
+            }
+          }catch{}
+          const sc=Math.min(1, maxSide/Math.max(cw,ch));
+          const tw=Math.max(1,Math.round(cw*sc));
+          const th=Math.max(1,Math.round(ch*sc));
+          const c1=document.createElement('canvas');
+          c1.width=tw; c1.height=th;
+          const g1=c1.getContext('2d');
+          if(!hasAlpha){ g1.fillStyle='#ffffff'; g1.fillRect(0,0,tw,th); }
+          g1.drawImage(c0,sx,sy,cw,ch,0,0,tw,th);
+          const dataUrl=hasAlpha?c1.toDataURL('image/png'):c1.toDataURL('image/jpeg',0.86);
+          resolve({dataUrl, w:tw, h:th});
+        }catch{
+          resolve({dataUrl:rawUrl, w:400, h:400});
+        }
+      };
+      img.src=rawUrl;
+    };
+    fr.readAsDataURL(blob);
+  });
+}
+async function luSetModelPhoto(model,brand,photo,opt){
+  opt=opt||{};
+  const key=AnyDLineup.normModelKey(model);
+  if(!key||!photo||!photo.dataUrl) return false;
+  MODEL_PHOTOS[key]={
+    model:String(model),
+    brand:String(brand||''),
+    dataUrl:photo.dataUrl,
+    w:Number(photo.w)||0,
+    h:Number(photo.h)||0,
+    source:opt.source||'manual',
+    updatedAt:new Date().toISOString(),
+  };
+  if(!opt.skipSave) await saveModelPhotos();
+  if(!opt.skipFs&&typeof WEB!=='undefined'&&WEB&&WEB.fs){
+    const bin=luDataUrlToBytes(photo.dataUrl);
+    if(bin){
+      const fname=`${LU_PHOTO_FOLDER}/${luSafePhotoFileStem(model)}.${bin.ext}`;
+      WEB.fs.write(fname,bin.bytes).catch(()=>{});
+    }
+  }
+  return true;
+}
+async function luDeleteModelPhoto(model,opt){
+  opt=opt||{};
+  const key=AnyDLineup.normModelKey(model);
+  if(!key||!MODEL_PHOTOS[key]) return false;
+  delete MODEL_PHOTOS[key];
+  if(!opt.skipSave) await saveModelPhotos();
+  if(!opt.skipFs&&typeof WEB!=='undefined'&&WEB&&WEB.fs){
+    const stem=luSafePhotoFileStem(model);
+    for(const ext of ['png','jpg','jpeg','webp']){
+      WEB.fs.remove(`${LU_PHOTO_FOLDER}/${stem}.${ext}`).catch(()=>{});
+    }
+  }
+  return true;
+}
+async function luImportPhotoFiles(fileList,lu,opt){
+  opt=opt||{};
+  const files=[...(fileList||[])].filter(f=>f&&(/\.(png|jpe?g|webp|gif|bmp|avif|jfif)$/i.test(f.name||'')||String(f.type||'').startsWith('image/')));
+  const cands=luAllModelCandidates(lu);
+  const matched=[], unmatched=[];
+  for(const f of files){
+    const hit=AnyDLineup.matchPhotoFilename(f.name,cands);
+    const compressed=await luCompressImageBlob(f,{maxSide:480,trimWhite:!!opt.trimWhite});
+    if(hit){
+      await luSetModelPhoto(hit.model,hit.brand,compressed,{skipSave:true,source:'batch',skipFs:!!opt.skipFs});
+      matched.push({file:f.name, model:hit.model, brand:hit.brand, confidence:hit.confidence, dataUrl:compressed.dataUrl});
+    }else{
+      unmatched.push({file:f.name, dataUrl:compressed.dataUrl, w:compressed.w, h:compressed.h});
+    }
+  }
+  if(matched.length) await saveModelPhotos();
+  return {total:files.length, matched, unmatched};
+}
+async function luSyncPhotosFromFolder(opt){
+  opt=opt||{};
+  if(typeof WEB==='undefined'||!WEB||!WEB.fs) return {scanned:0,matched:0,added:0};
+  const folder=opt.folder||LU_PHOTO_FOLDER;
+  let names=[];
+  try{ names=await WEB.fs.list(folder); }catch{ return {scanned:0,matched:0,added:0}; }
+  const imgNames=names.filter(n=>/\.(png|jpe?g|webp)$/i.test(n));
+  if(!imgNames.length) return {scanned:0,matched:0,added:0};
+  const cands=luAllModelCandidates(activeLineup());
+  let matched=0, added=0;
+  for(const name of imgNames){
+    const hit=AnyDLineup.matchPhotoFilename(name,cands);
+    if(!hit) continue;
+    matched++;
+    const key=AnyDLineup.normModelKey(hit.model);
+    if(MODEL_PHOTOS[key]&&!opt.overwrite) continue;
+    try{
+      const bytes=await WEB.fs.bytes(`${folder}/${name}`);
+      const ext=(name.split('.').pop()||'jpg').toLowerCase();
+      const rawUrl=luBytesToDataUrl(bytes,ext==='png'?'png':(ext==='webp'?'webp':'jpg'));
+      let entry={dataUrl:rawUrl,w:0,h:0};
+      if(typeof Blob!=='undefined'&&typeof Image!=='undefined'&&ext==='webp'){
+        const mime='image/webp';
+        entry=await luCompressImageBlob(new Blob([bytes],{type:mime}),{maxSide:480});
+      }
+      await luSetModelPhoto(hit.model,hit.brand,entry,{skipSave:true,skipFs:true,source:'folder'});
+      added++;
+    }catch{}
+  }
+  if(added) await saveModelPhotos();
+  if(!opt.silent&&added) toast(`已从工作文件夹同步 ${added} 张产品实物图`);
+  return {scanned:imgNames.length, matched, added};
+}
+function luPhotoStats(matrix){
+  const totalLib=Object.keys(MODEL_PHOTOS).length;
+  const cards=(matrix&&matrix.cards)||[];
+  let boardMatched=0;
+  const missingCards=[];
+  const seen=new Set();
+  for(const c of cards){
+    if(c.image){ boardMatched++; continue; }
+    const k=AnyDLineup.normModelKey(c.repModel);
+    if(seen.has(k)) continue;
+    seen.add(k);
+    missingCards.push(c);
+  }
+  missingCards.sort((a,b)=>(b.u||0)-(a.u||0));
+  return {totalLib, boardMatched, boardTotal:cards.length, missingCards};
+}
+function luBuildMissingPhotosList(matrix){
+  const {missingCards}=luPhotoStats(matrix);
+  return missingCards.map(c=>({
+    brand:c.brand||'',
+    group:c.group||'',
+    model:c.repModel,
+    seg:c.seg||'',
+    asp:Number.isFinite(c.asp)?Math.round(c.asp):null,
+    u:Math.round(c.u||0),
+    suggestedFile:`${luSafePhotoFileStem(c.repModel)}.jpg`,
+    searchUrl:luSearchPhotoUrl(c.brand,c.repModel),
+  }));
+}
+function luExportMissingPhotosCsv(lu,matrix){
+  const list=luBuildMissingPhotosList(matrix);
+  if(!list.length){ toast('当前画板所有型号均已配齐实物图'); return; }
+  const rows=[['品牌','集团','型号','分类','均价€','销量(台)','建议文件名','搜图链接'],
+    ...list.map(x=>[x.brand,x.group,x.model,x.seg,x.asp??'',x.u,x.suggestedFile,x.searchUrl])];
+  const csv='\uFEFF'+rows.map(r=>r.map(v=>{ const s=String(v); return /[",\n]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s; }).join(',')).join('\r\n');
+  const title=(lu.title.trim()||lu.name||'产品对阵').replace(/[\\/:*?"<>|]/g,'_');
+  exportOut('csv',`${title}_缺图型号清单.csv`,new Blob([csv],{type:'text/csv;charset=utf-8'}),'产品图库');
+}
+function luCopyMissingPhotosJson(lu,matrix){
+  const list=luBuildMissingPhotosList(matrix);
+  if(!list.length){ toast('当前画板所有型号均已配齐实物图'); return; }
+  const payload=JSON.stringify({
+    folder:LU_PHOTO_FOLDER,
+    note:'将正面产品实拍图按 suggestedFile 命名保存到工作文件夹 AnyD数据/产品图库/ 后，在对阵页点「从工作文件夹同步」即可自动上墙。',
+    count:list.length,
+    models:list,
+  },null,2);
+  if(navigator.clipboard&&navigator.clipboard.writeText){
+    navigator.clipboard.writeText(payload).then(()=>toast(`已复制 ${list.length} 款缺图清单 JSON，可直接发给智小能批量找图`)).catch(()=>toast('复制失败'));
+  }else{
+    toast(`当前共 ${list.length} 款缺图型号`);
+  }
+}
 
 function luPushUndo(label){
   LU_UNDO.push({lineups:clone(LINEUPS), activeId:LINEUP_ACTIVE, label:String(label||'上一步操作')});
@@ -40,6 +348,7 @@ function luUndo(){
   LINEUP_SEL.clear();
   LINEUP_PK_ORDER=[];
   LINEUP_PK_HIDDEN.clear();
+  LINEUP_STALE_BANNER=null;
   saveLineups();
   renderLineupTab();
   toast('已撤销：'+snap.label);
@@ -610,6 +919,7 @@ function luBuildCurrentMatrix(lu){
       focusValue:focusVal,
       colOrder:lu.colOrder&&lu.colOrder[luColOrderKey(lu)],
       enrichFn:m=>{ const inf=luInfoCached(m,lu); return inf?inf.attr:{}; },
+      photoFn:(m,b)=>luGetModelPhoto(m,b),
     });
     const shownModels=new Set(matrix.cards.flatMap(c=>c.members));
     const totalSavedModels=new Set(lu.items.flatMap(it=>it.members));
@@ -848,7 +1158,17 @@ function luAutoSeed(perCell,rankBy,opt){
   opt=opt||{};
   const lu=activeLineup();
   const mr=withLineupScope(lu,cfg=>modelRank(cfg,[]));
-  if(!mr||!mr.rows.length){ toast('当前筛选范围没有可用型号'); return; }
+  if(!mr||!mr.rows.length){
+    if(opt.preserveOnEmpty){
+      LINEUP_STALE_BANNER=null;
+      saveLineups();
+      renderLineupTab();
+      toast(opt.emptyText||'当前筛选范围没有可用型号');
+      return;
+    }
+    toast('当前筛选范围没有可用型号');
+    return;
+  }
   const rule=luSeedRule(lu);
   const pcNum=Math.max(1,Math.min(4,Number(perCell!=null?perCell:rule.perCell)||1));
   const rk=['units','eur','both'].includes(rankBy)?rankBy:rule.rankBy;
@@ -881,10 +1201,11 @@ function luAutoSeed(perCell,rankBy,opt){
       hasSuperFilter, hasSubFilter,
       perCell:pcNum, rankBy:rk, focusValue:foc,
     });
+    LINEUP_STALE_BANNER=null;
     if(!picked.length){
       if(opt.skipUndo){
         saveLineups(); renderLineupTab();
-        luToastUndo('已更新定向对阵设置（保留原有阵容）');
+        luToastUndo(opt.toastText||'已更新定向对阵设置（保留原有阵容）');
       }else{
         toast('当前矩阵已无更多可补齐的空缺格');
       }
@@ -894,7 +1215,7 @@ function luAutoSeed(perCell,rankBy,opt){
     picked.forEach(p=>lu.items.push({id:'it_'+uid(), members:p.members, name:''}));
     saveLineups();
     renderLineupTab();
-    luToastUndo(`已保留原有阵容并补齐 ${picked.length} 个空缺格`);
+    luToastUndo(opt.toastText||`已保留原有阵容并补齐 ${picked.length} 个空缺格`);
     return;
   }
   if(!opt.skipUndo){
@@ -907,6 +1228,13 @@ function luAutoSeed(perCell,rankBy,opt){
     hasSuperFilter, hasSubFilter,
     perCell:pcNum, rankBy:rk, focusValue:foc,
   });
+  LINEUP_STALE_BANNER=null;
+  if(opt.preserveOnEmpty&&!picked.length){
+    saveLineups();
+    renderLineupTab();
+    if(!opt.silent) luToastUndo(opt.emptyText||`${opt.toastText||'已更新维度'}（当前限定下暂无可自动选入的型号）`);
+    return;
+  }
   lu.items=picked.map(p=>({id:'it_'+uid(), members:p.members, name:''}));
   LINEUP_SEL.clear();
   LINEUP_LENSES.clear();
@@ -915,9 +1243,45 @@ function luAutoSeed(perCell,rankBy,opt){
   LINEUP_PK_HIDDEN.clear();
   saveLineups();
   renderLineupTab();
-  luToastUndo(subA
-    ?`已按三维（${AnyDLineup.axisLabelOf(colA)}×${AnyDLineup.axisLabelOf(subA)}×${AnyDLineup.axisLabelOf(rowA)}）生成 ${lu.items.length} 个型号（每格 Top ${pcNum} · ${luRankByLabel(rk)}）`
-    :`已按当前规则生成 ${lu.items.length} 个主力型号（每格 Top ${pcNum} · ${luRankByLabel(rk)}）`);
+  if(!opt.silent){
+    luToastUndo(opt.toastText||(subA
+      ?`已按三维（${AnyDLineup.axisLabelOf(colA)}×${AnyDLineup.axisLabelOf(subA)}×${AnyDLineup.axisLabelOf(rowA)}）生成 ${lu.items.length} 个型号（每格 Top ${pcNum} · ${luRankByLabel(rk)}）`
+      :`已按当前规则生成 ${lu.items.length} 个主力型号（每格 Top ${pcNum} · ${luRankByLabel(rk)}）`));
+  }
+}
+
+/* 维度或细分类切换后的智能刷新：无手工合并/改名则自动按现行规则重生成；有手工编辑则保护原卡片并弹出轻横幅 */
+function luAfterDimensionChange(lu,reason,opt){
+  opt=opt||{};
+  LINEUP_SEL.clear();
+  LINEUP_PK_ORDER=[];
+  LINEUP_PK_HIDDEN.clear();
+  const rule=luSeedRule(lu);
+  if(!lu.items.length){
+    if(opt.seedWhenEmpty){
+      luAutoSeed(rule.perCell,rule.rankBy,{skipUndo:true,keepRule:true,preserveOnEmpty:true,toastText:`${reason}，已自动生成每格 Top ${rule.perCell}`});
+    }else{
+      LINEUP_STALE_BANNER=null;
+      saveLineups();
+      renderLineupTab();
+      luToastUndo(reason);
+    }
+    return;
+  }
+  if(!luHasManualEdits(lu)){
+    luAutoSeed(rule.perCell,rule.rankBy,{
+      skipUndo:true,
+      keepRule:true,
+      preserveOnEmpty:true,
+      toastText:`${reason}，已自动刷新为每格 Top ${rule.perCell}`,
+      emptyText:`${reason}（当前范围暂无匹配型号）`,
+    });
+    return;
+  }
+  LINEUP_STALE_BANNER={luId:lu.id, reason:String(reason||'维度或分类已切换')};
+  saveLineups();
+  renderLineupTab();
+  luToastUndo(`${reason}（检测到手工合并/改名，已保留原卡片）`);
 }
 
 function openLineupPicker(){
@@ -971,18 +1335,372 @@ function openLineupPicker(){
   setTimeout(()=>q.focus(),30);
 }
 
+/* ---------- 单卡快捷配图浮层（支持 ⌘/Ctrl+V 直接贴图、拖图、选图、一键去搜图） ---------- */
+function openLineupCardPhotoPop(anchor,card,lu){
+  lu=lu||activeLineup();
+  const model=card.repModel;
+  const brand=card.brand||'';
+  const p=openPop(anchor,'wide lu-ph-pop');
+  let pasteFn=null;
+  const cleanup=()=>{
+    if(pasteFn&&typeof document!=='undefined'&&document.removeEventListener){
+      document.removeEventListener('paste',pasteFn);
+      pasteFn=null;
+    }
+  };
+  const applyBlob=async blob=>{
+    if(!blob) return;
+    try{
+      const comp=await luCompressImageBlob(blob,{maxSide:480,trimWhite:LU_PHOTO_TRIM_WHITE});
+      await luSetModelPhoto(model,brand,comp,{source:'card'});
+      toast(`已为「${model}」设置产品实物图`);
+      renderLineupTab();
+      draw();
+    }catch(err){
+      toast('图片处理失败：'+(err&&err.message||err));
+    }
+  };
+  pasteFn=e=>{
+    const popEl=$('#pop');
+    if(!popEl||popEl.hidden){ cleanup(); return; }
+    const items=e.clipboardData&&e.clipboardData.items;
+    if(!items) return;
+    for(const it of items){
+      if(it.type&&it.type.startsWith('image/')){
+        const f=it.getAsFile&&it.getAsFile();
+        if(f){ e.preventDefault(); applyBlob(f); return; }
+      }
+    }
+  };
+  if(typeof document!=='undefined'&&document.addEventListener) document.addEventListener('paste',pasteFn);
+
+  const draw=()=>{
+    p.innerHTML='';
+    const curImg=luGetModelPhoto(model)||card.image||null;
+    const fInp=h('input',{type:'file',accept:'image/*',hidden:true});
+    fInp.onchange=()=>{ if(fInp.files&&fInp.files[0]) applyBlob(fInp.files[0]); fInp.value=''; };
+
+    const dropBox=h('div',{class:'lu-ph-mini-drop'},
+      curImg
+        ? h('img',{src:curImg,alt:model,class:'lu-ph-prev-img'})
+        : h('div',{class:'lu-wf-wrap',html:luWireframeSvgHtml(card.wireframe||AnyDLineup.buildWireframeSpec(card),0.74,false)}),
+      h('div',{class:'lu-ph-mini-info'},
+        h('b',null,curImg?'已配实物图（可随时替换）':'尚未配置实物图（当前回退线框图）'),
+        h('span',{class:'note'},'把图片拖到这里，或直接按 ⌘/Ctrl + V 粘贴已复制的产品图')));
+    dropBox.ondragover=e=>{ e.preventDefault(); dropBox.classList.add('over'); };
+    dropBox.ondragleave=()=>dropBox.classList.remove('over');
+    dropBox.ondrop=e=>{
+      e.preventDefault(); dropBox.classList.remove('over');
+      const f=e.dataTransfer&&e.dataTransfer.files&&e.dataTransfer.files[0];
+      if(f) applyBlob(f);
+    };
+
+    const trimTog=h('button',{
+      type:'button',
+      class:'lu-exp-chip'+(LU_PHOTO_TRIM_WHITE?' on':''),
+      'aria-pressed':String(LU_PHOTO_TRIM_WHITE),
+      onclick:()=>{ LU_PHOTO_TRIM_WHITE=!LU_PHOTO_TRIM_WHITE; draw(); },
+    },h('i',{class:'lu-tog-st'}),'贴图自动裁白边');
+
+    p.append(
+      h('div',{class:'pop-h lu-pp-hd'},
+        h('span',null,`产品实物图 · ${brand?brand+' ':''}${model}`),
+        h('a',{class:'link lu-ph-search-lnk',href:luSearchPhotoUrl(brand,model),target:'_blank',rel:'noopener noreferrer'},'去搜图 ↗')),
+      h('div',{class:'pop-b lu-ph-pop-body'},
+        fInp,
+        dropBox,
+        h('div',{class:'lu-ph-pop-acts'},
+          h('button',{type:'button',class:'btn sm primary',onclick:()=>fInp.click()},'选择图片…'),
+          trimTog,
+          h('span',{class:'sp'}),
+          curImg?h('button',{type:'button',class:'btn sm danger-ghost',onclick:async()=>{
+            await luDeleteModelPhoto(model);
+            toast(`已清除「${model}」实物图（回退线框图）`);
+            renderLineupTab();
+            draw();
+          }},'清除实物图'):null)));
+    placePop(p,anchor);
+  };
+  draw();
+}
+
+/* ---------- 共享产品实物图库管理弹窗（批量目录匹配 + 缺图清单 + 快捷粘贴） ---------- */
+function openLineupPhotoModal(lu,matrix){
+  lu=lu||activeLineup();
+  const box=$('#modalBody'), shell=$('#modal .modal-box');
+  if(!box||!shell) return;
+  disposeCharts(box);
+  shell.classList.remove('xl','card-sheet','lu-cal-sheet');
+  shell.classList.add('lu-photo-sheet');
+  box.innerHTML='';
+
+  let unmatchedFiles=[];
+  let lastSummary='';
+  let pasteTarget=null; // {model, brand}
+  let showAllLib=false;
+
+  const onPaste=async e=>{
+    if($('#modal').hidden) return;
+    const items=e.clipboardData&&e.clipboardData.items;
+    if(!items) return;
+    let imgFile=null;
+    for(const it of items){
+      if(it.type&&it.type.startsWith('image/')){ imgFile=it.getAsFile&&it.getAsFile(); break; }
+    }
+    if(!imgFile) return;
+    const curMx=luBuildCurrentMatrix(lu).matrix||matrix;
+    const target=pasteTarget||luPhotoStats(curMx).missingCards.map(c=>({model:c.repModel,brand:c.brand}))[0];
+    if(!target){ toast('当前画板所有型号均已有图，请先点选要替换的型号'); return; }
+    e.preventDefault();
+    const comp=await luCompressImageBlob(imgFile,{maxSide:480,trimWhite:LU_PHOTO_TRIM_WHITE});
+    await luSetModelPhoto(target.model,target.brand,comp,{source:'paste'});
+    toast(`已粘贴实物图给「${target.model}」`);
+    pasteTarget=null;
+    renderLineupTab();
+    draw();
+  };
+  if(typeof document!=='undefined'&&document.addEventListener) document.addEventListener('paste',onPaste);
+
+  const handleBatch=async files=>{
+    if(!files||!files.length) return;
+    const res=await luImportPhotoFiles(files,lu,{trimWhite:LU_PHOTO_TRIM_WHITE});
+    unmatchedFiles=res.unmatched;
+    lastSummary=`本次处理 ${res.total} 张：自动匹配 ${res.matched.length} 款${res.unmatched.length?`，待手动指派 ${res.unmatched.length} 张`:''}`;
+    toast(lastSummary);
+    renderLineupTab();
+    draw();
+  };
+
+  const draw=()=>{
+    box.innerHTML='';
+    const curMx=luBuildCurrentMatrix(lu).matrix||matrix;
+    const stats=luPhotoStats(curMx);
+    const boardModels=(curMx&&curMx.cards||[]).map(c=>({model:c.repModel,brand:c.brand||''}));
+
+    const dirInp=h('input',{type:'file',accept:'image/*',multiple:true,hidden:true});
+    dirInp.setAttribute('webkitdirectory','');
+    dirInp.onchange=()=>{ handleBatch(dirInp.files); dirInp.value=''; };
+
+    const filesInp=h('input',{type:'file',accept:'image/*',multiple:true,hidden:true});
+    filesInp.onchange=()=>{ handleBatch(filesInp.files); filesInp.value=''; };
+
+    const dropZone=h('div',{class:'lu-ph-drop'},
+      h('div',{class:'lu-ph-drop-t'},'拖入整个产品图片包，或选择文件夹自动按型号匹配'),
+      h('div',{class:'lu-ph-drop-sub'},'支持 KGN39VLEA.png、Haier_HTW5618DNMG_front.jpg 等命名，自动压缩至 ≤480px 存入本机图库（不占 localStorage）'),
+      h('div',{class:'lu-ph-drop-acts'},
+        h('button',{type:'button',class:'btn sm primary',onclick:()=>dirInp.click()},'📁 选择图片文件夹'),
+        h('button',{type:'button',class:'btn sm',onclick:()=>filesInp.click()},'🖼 批量选择图片'),
+        h('button',{
+          type:'button',
+          class:'lu-exp-chip'+(LU_PHOTO_TRIM_WHITE?' on':''),
+          'aria-pressed':String(LU_PHOTO_TRIM_WHITE),
+          onclick:()=>{ LU_PHOTO_TRIM_WHITE=!LU_PHOTO_TRIM_WHITE; draw(); },
+        },h('i',{class:'lu-tog-st'}),'导入时自动裁白边')));
+    dropZone.ondragover=e=>{ e.preventDefault(); dropZone.classList.add('over'); };
+    dropZone.ondragleave=()=>dropZone.classList.remove('over');
+    dropZone.ondrop=e=>{
+      e.preventDefault(); dropZone.classList.remove('over');
+      if(e.dataTransfer&&e.dataTransfer.files&&e.dataTransfer.files.length) handleBatch(e.dataTransfer.files);
+    };
+
+    const hasFolder=typeof WEB!=='undefined'&&WEB&&WEB.fs;
+    const head=h('div',{class:'lu-cal-hd'},
+      h('div',{class:'lu-cal-ht'},
+        h('h2',null,'产品实物图库（全局共享 · Web / PNG / PPTX / 报告同步）'),
+        h('p',{class:'note'},`本画板已配图 ${stats.boardMatched}/${stats.boardTotal} 款 · 本机图库累计 ${stats.totalLib} 款 · 无图型号自动回退结构线框图`)),
+      h('div',{class:'lu-cal-hacts'},
+        hasFolder?h('button',{type:'button',class:'btn sm',title:`扫描工作文件夹 ${LU_PHOTO_FOLDER}/ 中新放入的图片`,onclick:async()=>{
+          const r=await luSyncPhotosFromFolder({overwrite:true});
+          lastSummary=`工作文件夹扫描 ${r.scanned} 张，匹配 ${r.matched} 款（新增/更新 ${r.added} 款）`;
+          toast(lastSummary);
+          renderLineupTab();
+          draw();
+        }},'🔄 同步工作文件夹'):null,
+        h('button',{type:'button',class:'btn sm primary',onclick:()=>closeModal()},'完成')));
+
+    box.append(head, dirInp, filesInp, dropZone);
+    if(lastSummary) box.append(h('div',{class:'lu-ph-banner'},lastSummary));
+
+    // 未自动识别的文件手动指派区
+    if(unmatchedFiles.length){
+      const unSec=h('section',{class:'lu-cal-sec'},
+        h('h3',null,`待手动指派的 ${unmatchedFiles.length} 张图片（文件名未命中已知型号）`),
+        h('div',{class:'lu-ph-unmatched'},...unmatchedFiles.map((uf,idx)=>{
+          const sel=h('select',{class:'inp sm'},h('option',{value:''},'选择要绑定的本画板型号…'),
+            ...boardModels.map(m=>h('option',{value:m.model},`${m.brand?m.brand+' ':''}${m.model}`)));
+          return h('div',{class:'lu-ph-un-row'},
+            h('img',{src:uf.dataUrl,alt:uf.file,class:'lu-ph-un-thumb'}),
+            h('span',{class:'lu-ph-un-name',title:uf.file},uf.file),
+            sel,
+            h('button',{type:'button',class:'btn sm primary',onclick:async()=>{
+              if(!sel.value){ toast('请先选择一个目标型号'); return; }
+              const bm=boardModels.find(x=>x.model===sel.value)||{model:sel.value,brand:''};
+              await luSetModelPhoto(bm.model,bm.brand,{dataUrl:uf.dataUrl,w:uf.w,h:uf.h},{source:'manual'});
+              unmatchedFiles.splice(idx,1);
+              toast(`已绑定给「${bm.model}」`);
+              renderLineupTab();
+              draw();
+            }},'绑定'));
+        })));
+      box.append(unSec);
+    }
+
+    // 当前画板缺图型号清单（支持一键去搜图 + 选图 + 点选后 Ctrl+V 秒贴 + 导出清单）
+    const missActs=h('div',{class:'lu-ph-miss-acts'},
+      h('button',{type:'button',class:'btn sm',onclick:()=>luExportMissingPhotosCsv(lu,curMx)},'⬇ 导出缺图 CSV'),
+      h('button',{type:'button',class:'btn sm',onclick:()=>luCopyMissingPhotosJson(lu,curMx)},'📋 复制缺图 JSON（给智小能）'));
+    const missSec=h('section',{class:'lu-cal-sec'},
+      h('div',{class:'lu-ph-sec-hd'},
+        h('h3',null,`当前画板待补图型号（${stats.missingCards.length} 款，按销量排序）`),
+        missActs));
+    if(!stats.missingCards.length){
+      missSec.append(h('div',{class:'lu-ph-empty-ok'},'🎉 当前画板所有主力型号均已配齐产品实物图！'));
+    }else{
+      const listEl=h('div',{class:'lu-ph-miss-list'});
+      stats.missingCards.slice(0,40).forEach(c=>{
+        const isPasteOn=pasteTarget&&pasteTarget.model===c.repModel;
+        const singleInp=h('input',{type:'file',accept:'image/*',hidden:true});
+        singleInp.onchange=async()=>{
+          if(!singleInp.files||!singleInp.files[0]) return;
+          const comp=await luCompressImageBlob(singleInp.files[0],{maxSide:480,trimWhite:LU_PHOTO_TRIM_WHITE});
+          await luSetModelPhoto(c.repModel,c.brand,comp,{source:'manual'});
+          toast(`已为「${c.repModel}」上传实物图`);
+          renderLineupTab();
+          draw();
+        };
+        listEl.append(h('div',{class:'lu-ph-miss-row'+(isPasteOn?' armed':'')},
+          singleInp,
+          h('span',{class:'lu-ph-m-brand'},c.brand||'—'),
+          h('b',{class:'lu-ph-m-model'},c.repModel),
+          h('span',{class:'lu-ph-m-u'},`${nf0.format(Math.round(c.u||0))} 台`),
+          h('span',{class:'sp'}),
+          h('a',{class:'btn sm ghost',href:luSearchPhotoUrl(c.brand,c.repModel),target:'_blank',rel:'noopener noreferrer'},'去搜图 ↗'),
+          h('button',{type:'button',class:'btn sm',onclick:()=>singleInp.click()},'选图'),
+          h('button',{type:'button',class:'btn sm'+(isPasteOn?' primary':' ghost'),title:'点一下锁定该型号，然后按 ⌘/Ctrl+V 直接粘贴已复制的图片',onclick:()=>{
+            pasteTarget=isPasteOn?null:{model:c.repModel,brand:c.brand||''};
+            draw();
+            if(pasteTarget) toast(`已锁定「${c.repModel}」，现在按 ⌘/Ctrl+V 粘贴图片即可`);
+          }},isPasteOn?'等待 Ctrl+V…':'粘贴')));
+      });
+      if(stats.missingCards.length>40){
+        listEl.append(h('div',{class:'lu-ph-more-note'},`还有 ${stats.missingCards.length-40} 款未展开，可点右上角「导出缺图 CSV」查看全量`));
+      }
+      missSec.append(listEl);
+    }
+    box.append(missSec);
+
+    // 已配图缩略图网格
+    const entries=showAllLib
+      ? Object.values(MODEL_PHOTOS)
+      : (curMx&&curMx.cards||[]).filter(c=>c.image).map(c=>({model:c.repModel,brand:c.brand||'',dataUrl:c.image}));
+    if(stats.totalLib>0){
+      const galSec=h('section',{class:'lu-cal-sec'},
+        h('div',{class:'lu-ph-sec-hd'},
+          h('h3',null,showAllLib?`本机全部型号图库（${stats.totalLib} 款）`:`本画板已配图（${entries.length} 款）`),
+          h('div',{class:'lu-ph-miss-acts'},
+            h('button',{type:'button',class:'btn sm ghost',onclick:()=>{ showAllLib=!showAllLib; draw(); }},showAllLib?'仅看本画板':`查看全部图库 (${stats.totalLib})`),
+            h('button',{type:'button',class:'btn sm danger-ghost',onclick:async()=>{
+              if(typeof confirm==='function'&&!confirm(`确定清空本机全部 ${stats.totalLib} 张型号实物图吗？`)) return;
+              MODEL_PHOTOS={};
+              await saveModelPhotos();
+              toast('已清空本机型号实物图库');
+              renderLineupTab();
+              draw();
+            }},'清空图库'))));
+      const grid=h('div',{class:'lu-ph-grid'},...entries.map(it=>h('div',{class:'lu-ph-tile'},
+        h('img',{src:it.dataUrl,alt:it.model}),
+        h('div',{class:'lu-ph-tile-m',title:`${it.brand} ${it.model}`},it.model),
+        h('button',{type:'button',class:'lu-ph-tile-del',title:'删除此图',onclick:async()=>{
+          await luDeleteModelPhoto(it.model);
+          renderLineupTab();
+          draw();
+        }},'×'))));
+      galSec.append(grid);
+      box.append(galSec);
+    }
+  };
+
+  MODAL_ON_CLOSE=()=>{
+    if(typeof document!=='undefined'&&document.removeEventListener) document.removeEventListener('paste',onPaste);
+    const s=$('#modal .modal-box');
+    if(s) s.classList.remove('lu-photo-sheet');
+  };
+  draw();
+  $('#modal').hidden=false;
+}
+
 /* ---------- 点击卡片弹出实时型号详情（820px 紧凑两栏档案卡，无双层白框，支持合并系列切换成员） ---------- */
 function openLineupCardModal(card,mr,lu){
   lu=lu||activeLineup();
   const box=$('#modalBody'), shell=$('#modal .modal-box');
   disposeCharts(box);
-  shell.classList.remove('xl');
+  shell.classList.remove('xl','lu-cal-sheet','lu-photo-sheet');
   shell.classList.add('card-sheet');
   box.innerHTML='';
   const rowMap=new Map((mr?.rows||[]).map(r=>[r.model,r]));
   const st={fam:'u',inModal:true,wide:true,period:luEffectivePeriod(lu),cardChart:null,cardRO:null};
   const cardHost=h('div',{class:'mcard lu-modal-card mc-wide'});
+  const photoBar=h('div',{class:'lu-card-photo-bar'});
+  let activeModel=card.repModel;
+
+  const drawPhotoBar=()=>{
+    photoBar.innerHTML='';
+    const row=rowMap.get(activeModel);
+    const brand=(row&&row.brand)||card.brand||'';
+    const curImg=luGetModelPhoto(activeModel);
+    const fInp=h('input',{type:'file',accept:'image/*',hidden:true});
+    const setBlob=async b=>{
+      if(!b) return;
+      const comp=await luCompressImageBlob(b,{maxSide:480,trimWhite:LU_PHOTO_TRIM_WHITE});
+      await luSetModelPhoto(activeModel,brand,comp,{source:'cardModal'});
+      toast(`已为「${activeModel}」更新实物图`);
+      drawPhotoBar();
+      if(!$('#lineupView')?.hidden) renderLineupTab();
+    };
+    fInp.onchange=()=>{ if(fInp.files&&fInp.files[0]) setBlob(fInp.files[0]); fInp.value=''; };
+    photoBar.append(
+      fInp,
+      curImg?h('img',{src:curImg,alt:activeModel,class:'lu-cpb-thumb'}):h('span',{class:'lu-cpb-none'},'暂无实物图'),
+      h('span',{class:'lu-cpb-hint'},`型号 ${activeModel} · 可直接 ⌘/Ctrl+V 粘贴已复制的产品图`),
+      h('span',{class:'sp'}),
+      h('a',{class:'btn sm ghost',href:luSearchPhotoUrl(brand,activeModel),target:'_blank',rel:'noopener noreferrer'},'去搜图 ↗'),
+      h('button',{type:'button',class:'btn sm',onclick:()=>fInp.click()},curImg?'替换实物图':'上传实物图'),
+      curImg?h('button',{type:'button',class:'btn sm danger-ghost',onclick:async()=>{
+        await luDeleteModelPhoto(activeModel);
+        toast(`已清除「${activeModel}」实物图`);
+        drawPhotoBar();
+        if(!$('#lineupView')?.hidden) renderLineupTab();
+      }},'清除'):null);
+  };
+
+  const onModalPaste=async e=>{
+    if($('#modal').hidden) return;
+    const items=e.clipboardData&&e.clipboardData.items;
+    if(!items) return;
+    for(const it of items){
+      if(it.type&&it.type.startsWith('image/')){
+        const f=it.getAsFile&&it.getAsFile();
+        if(f){
+          e.preventDefault();
+          const row=rowMap.get(activeModel);
+          const comp=await luCompressImageBlob(f,{maxSide:480,trimWhite:LU_PHOTO_TRIM_WHITE});
+          await luSetModelPhoto(activeModel,(row&&row.brand)||card.brand||'',comp,{source:'paste'});
+          toast(`已为「${activeModel}」粘贴产品实物图`);
+          drawPhotoBar();
+          if(!$('#lineupView')?.hidden) renderLineupTab();
+          return;
+        }
+      }
+    }
+  };
+  if(typeof document!=='undefined'&&document.addEventListener) document.addEventListener('paste',onModalPaste);
+  MODAL_ON_CLOSE=()=>{
+    if(typeof document!=='undefined'&&document.removeEventListener) document.removeEventListener('paste',onModalPaste);
+  };
+
   const showMember=m=>{
+    activeModel=m;
+    drawPhotoBar();
     const row=rowMap.get(m);
     if(!row){ cardHost.innerHTML='<p class="note">该型号在当前筛选范围暂无数据</p>'; return; }
     withLineupScope(lu,()=>renderModelCard(cardHost,row,st));
@@ -995,7 +1713,7 @@ function openLineupCardModal(card,mr,lu){
     });
     box.append(bar);
   }
-  box.append(cardHost);
+  box.append(photoBar,cardHost);
   showMember(card.repModel);
   $('#modal').hidden=false;
 }
@@ -1014,14 +1732,28 @@ async function exportLineupPptx(lu,matrix,includePk,overridePrefs,overrideEm){
   return exportOut('report',`${title}.pptx`,res.blob,'产品对阵');
 }
 
-/* 零依赖 2x Canvas 渲染高清对阵图（与 PPT 分页规划与 Web 语义色完全一致，适合直接发群讨论） */
-function renderLineupPngBlob(lu,matrix,overridePrefs,overrideEm){
-  if(!window.AnyDPPT||!AnyDPPT.planLineupSlides) return Promise.resolve(null);
+/* 零依赖 2x Canvas 渲染高清对阵图（与 PPT 分页规划与 Web 语义色完全一致，支持实物图与线框图混排） */
+async function renderLineupPngBlob(lu,matrix,overridePrefs,overrideEm){
+  if(!window.AnyDPPT||!AnyDPPT.planLineupSlides) return null;
   const titleBase=lu.title.trim()||luDefaultTitle(lu);
   const prefs=overridePrefs?AnyDLineup.normCardPrefs(overridePrefs):luCardPrefs();
   const em=overrideEm&&['trim','hide','all'].includes(overrideEm)?overrideEm:luEmptyRowsMode(lu);
   const plan=AnyDPPT.planLineupSlides(matrix,{title:titleBase,cardPrefs:prefs,emptyRowsMode:em,bandInfo:luBandInfo(lu)});
-  if(!plan.pages.length) return Promise.resolve(null);
+  if(!plan.pages.length) return null;
+
+  const vm=prefs.visualMode||(prefs.wireframe?'photo_wf':'none');
+  const allowPhoto=vm==='photo_wf'||vm==='photo';
+  const allowWf=vm==='photo_wf'||vm==='wf';
+  const imgMap=new Map();
+  if(allowPhoto&&typeof Image!=='undefined'){
+    const urls=[...new Set((matrix&&matrix.cards||[]).map(c=>c.image).filter(Boolean))];
+    await Promise.all(urls.map(u=>new Promise(res=>{
+      const im=new Image();
+      im.onload=()=>{ imgMap.set(u,im); res(); };
+      im.onerror=()=>res();
+      im.src=u;
+    })));
+  }
 
   const scale=2;
   const pxPerIn=100; // 13.333in -> 1333px (2x = 2666px 高清)
@@ -1034,7 +1766,7 @@ function renderLineupPngBlob(lu,matrix,overridePrefs,overrideEm){
   canvas.width=slideW*scale;
   canvas.height=totalH*scale;
   const ctx=canvas.getContext('2d');
-  if(!ctx) return Promise.resolve(null);
+  if(!ctx) return null;
   ctx.scale(scale,scale);
   ctx.fillStyle='#e2e8f0';
   ctx.fillRect(0,0,slideW,totalH);
@@ -1167,14 +1899,13 @@ function renderLineupPngBlob(lu,matrix,overridePrefs,overrideEm){
       });
     }
 
-    // 列标题 + 覆盖率进度条（窄列自动紧凑字号与简写统计）
+    // 列标题 + 覆盖率进度条（明确标清占盘/占选份额与覆盖率，窄列自动简写）
     pg.cols.forEach((c,ci)=>{
       const cx=pg.colXs[ci], cw=pg.colWs[ci], cy=pg.gridTop+pg.superH;
       const cov=Math.max(0,Math.min(100,(c.coverageU||0)*100));
-      const slimCol=cw<1.05;
       const lblFs=cw<0.85?8.8:cw<1.10?9.8:11.5;
       const statFs=cw<0.85?7.0:cw<1.10?8.0:9.5;
-      const covTxt=slimCol?`${AnyDLineup.formatUnitsShort(c.totalU)}·${Math.round(cov)}%`:`${AnyDLineup.formatUnitsShort(c.totalU)} · ${cov.toFixed(1)}%`;
+      const covTxt=AnyDLineup.formatColStatLabel(c,matrix,{mode:'export',colWidthIn:cw});
       ctx.fillStyle='#f8fafc'; ctx.strokeStyle='#cbd5e1'; ctx.lineWidth=0.8;
       ctx.fillRect(px(cx),py(cy),px(cw),px(pg.colHeadH));
       ctx.strokeRect(px(cx),py(cy),px(cw),px(pg.colHeadH));
@@ -1266,9 +1997,21 @@ function renderLineupPngBlob(lu,matrix,overridePrefs,overrideEm){
             rrect(px(sx),py(sy),px(slotW),px(slotH),3.5); ctx.fill();
           }
 
-          const hasWf=!!cp.canWf;
-          const visualW=hasWf?Math.min(0.44,Math.max(0.14,slotW*0.23)):0;
-          if(hasWf) drawWf(card.wireframe||AnyDLineup.buildWireframeSpec(card),px(sx+0.018),py(sy+0.025),px(Math.max(0.06,visualW-0.02)),px(Math.max(0.08,slotH-0.05)),!!prefs.wfTrueScale);
+          const photoImg=allowPhoto&&card.image?imgMap.get(card.image):null;
+          const hasPhoto=!!(photoImg&&slotW>=0.44&&slotH>=0.22);
+          const hasWf=!hasPhoto&&allowWf&&!!cp.canWf;
+          const visualW=hasPhoto
+            ?(prefs.photoSize==='lg'?Math.min(0.56,Math.max(0.18,slotW*0.31)):Math.min(0.48,Math.max(0.16,slotW*0.26)))
+            :(hasWf?Math.min(0.44,Math.max(0.14,slotW*0.23)):0);
+          if(hasPhoto){
+            const bx=px(sx+0.018), by=py(sy+0.02), bw=px(Math.max(0.06,visualW-0.02)), bh=px(Math.max(0.08,slotH-0.04));
+            const iw=photoImg.naturalWidth||photoImg.width||1, ih=photoImg.naturalHeight||photoImg.height||1;
+            const sc=Math.min(bw/iw,bh/ih);
+            const dw=iw*sc, dh=ih*sc;
+            ctx.drawImage(photoImg,bx+(bw-dw)/2,by+(bh-dh)/2,dw,dh);
+          }else if(hasWf){
+            drawWf(card.wireframe||AnyDLineup.buildWireframeSpec(card),px(sx+0.018),py(sy+0.025),px(Math.max(0.06,visualW-0.02)),px(Math.max(0.08,slotH-0.05)),!!prefs.wfTrueScale);
+          }
 
           const isBi=String(card.fb||'').toUpperCase()==='BI'||!!(card.wireframe&&card.wireframe.builtIn);
           if(isBi&&slotW>=0.64&&slotH>=0.36){
@@ -1558,7 +2301,8 @@ function luMatrixHtml(matrix,cardPrefs){
     const pct=(is3d&&g.shareU>0.004)?` <span style="font-weight:500;opacity:.8">· ${(g.shareU*100).toFixed(0)}%</span>`:'';
     return `<th colspan="${g.span}" style="background:${bg};color:${fg};text-align:center${sep}">${esc(g.label||'其他')}${pct}</th>`;
   }).join('')}</tr>`:'';
-  const colRow=`<tr>${hasSuper?'':`<th style="background:#f1f5f9;text-align:center">${esc(rowHeadLbl)}</th>`}${matrix.cols.map(c=>`<th style="background:#f8fafc;color:#1d1d1f;text-align:center${c.groupStart&&is3d?';border-left:2px solid #94a3b8':''}"><div>${esc(c.label)}</div><div style="font-size:10px;font-weight:400;color:#64748b">${nf0.format(Math.round(c.totalU))}台 · 占${(c.coverageU*100).toFixed(1)}%</div></th>`).join('')}</tr>`;
+  const shareTag=(matrix.pickDenomMode==='picked'&&matrix.hasAxisPicks)?'占选':'占盘';
+  const colRow=`<tr>${hasSuper?'':`<th style="background:#f1f5f9;text-align:center">${esc(rowHeadLbl)}</th>`}${matrix.cols.map(c=>`<th style="background:#f8fafc;color:#1d1d1f;text-align:center${c.groupStart&&is3d?';border-left:2px solid #94a3b8':''}"><div>${esc(c.label)}</div><div style="font-size:10px;font-weight:400;color:#64748b">${nf0.format(Math.round(c.totalU))}台 · ${shareTag}${((c.shareU||0)*100).toFixed(1)}% · 覆盖${((c.coverageU||0)*100).toFixed(1)}%</div></th>`).join('')}</tr>`;
   const bodyRows=matrix.rows.map(r=>{
     const rh=AnyDLineup.buildRowHeaderLines(r,matrix,matrix.bandInfo);
     const rhHtml=rh.lines.map(ln=>`<div style="font-size:9.5px;font-weight:${ln.bold?'700':'400'};color:#${ln.colorHex||'64748b'};margin-top:2px">${esc(ln.text)}</div>`).join('');
@@ -1573,7 +2317,13 @@ function luMatrixHtml(matrix,cardPrefs){
       const isFocus=!!(prefs.focusHighlight&&matrix.multiBrand&&c.isFocus);
       const lines=AnyDLineup.buildCardLines(c,prefs);
       const isBi=String(c.fb||'').toUpperCase()==='BI'||!!(c.wireframe&&c.wireframe.builtIn);
-      const wfHtml=prefs.wireframe?`<div style="flex:none;color:#1e293b;display:flex;align-items:${prefs.wfTrueScale?'flex-end':'center'}">${luWireframeSvgHtml(c.wireframe||AnyDLineup.buildWireframeSpec(c),0.54,!!prefs.wfTrueScale)}</div>`:'';
+      const vm=prefs.visualMode||(prefs.wireframe?'photo_wf':'none');
+      const allowPhoto=vm==='photo_wf'||vm==='photo';
+      const allowWf=vm==='photo_wf'||vm==='wf';
+      const phW=prefs.photoSize==='lg'?56:42, phH=prefs.photoSize==='lg'?82:66;
+      const wfHtml=(allowPhoto&&c.image)
+        ?`<div style="flex:none;width:${phW}px;display:flex;align-items:center;justify-content:center"><img src="${c.image}" alt="${esc(c.displayName)}" style="max-width:${phW}px;max-height:${phH}px;object-fit:contain;border-radius:4px"></div>`
+        :(allowWf?`<div style="flex:none;color:#1e293b;display:flex;align-items:${prefs.wfTrueScale?'flex-end':'center'}">${luWireframeSvgHtml(c.wireframe||AnyDLineup.buildWireframeSpec(c),0.54,!!prefs.wfTrueScale)}</div>`:'');
       const dltClr=d=>d==='up'?'#15803d':d==='down'?'#dc2626':d==='new'?'#2563eb':'#64748b';
       const linesHtml=lines.map(ln=>`<div style="font-size:${ln.id==='model'?'11.5px':ln.small?'9.5px':'10.5px'};font-weight:${ln.bold?'700':'500'};color:#${ln.hex};line-height:1.28">${esc(ln.text)}${ln.delta?` <span style="font-size:9.5px;font-weight:700;color:${dltClr(ln.deltaDir)}">(${esc(ln.delta)})</span>`:''}</div>`).join('');
       return `<div style="border:1px solid ${isFocus?clr:'#cbd5e1'};border-radius:7px;padding:5px 7px;margin:2px 0;background:${isFocus?'#f0f7ff':'#fff'};text-align:left">
@@ -1606,7 +2356,7 @@ function luBuildReportSections(lu,mode){
   const topCard=matrix.cards.slice().sort((a,b)=>(b.u||0)-(a.u||0))[0];
   const facts=[
     `本阵容共覆盖 ${matrix.cols.length} 列、${matrix.seriesCount} 个系列（含 ${matrix.memberCount} 款型号）`,
-    ...(topCol?[`最大体量列为「${topCol.label}」（${nf0.format(Math.round(topCol.totalU))} 台，展出覆盖 ${(topCol.coverageU*100).toFixed(1)}%）`]:[]),
+    ...(topCol?[`最大体量列为「${topCol.label}」（${nf0.format(Math.round(topCol.totalU))} 台，${matrix.pickDenomMode==='picked'&&matrix.hasAxisPicks?'占所选':'占盘'} ${((topCol.shareU||0)*100).toFixed(1)}%，展出覆盖 ${((topCol.coverageU||0)*100).toFixed(1)}%）`]:[]),
     ...(topCard?[`主销代表系列为 ${topCard.brand} ${topCard.displayName}（均价 €${Math.round(topCard.asp||0)}，销量 ${nf0.format(Math.round(topCard.u||0))} 台）`]:[]),
   ];
   const out=[];
@@ -1751,14 +2501,21 @@ function openLineupFilterPop(anchor,lu){
   const baseRows=(baseMr&&baseMr.rows)||[];
 
   const applyFilters=(nextFilters,nextFocus,undoLabel)=>{
+    const prevKey=JSON.stringify(normLineupFilters(lu.filters));
+    const cleanNext=normLineupFilters(nextFilters);
+    const filtersChanged=prevKey!==JSON.stringify(cleanNext);
     luPushUndo(undoLabel||'调整对阵分类筛选');
-    lu.filters=normLineupFilters(nextFilters);
+    lu.filters=cleanNext;
     if(nextFocus!==undefined) lu.focus=String(nextFocus||'').trim();
-    LINEUP_SEL.clear();
-    LINEUP_PK_ORDER=[];
-    LINEUP_PK_HIDDEN.clear();
-    saveLineups();
-    renderLineupTab();
+    if(filtersChanged){
+      luAfterDimensionChange(lu,undoLabel||'已更新分类筛选');
+    }else{
+      LINEUP_SEL.clear();
+      LINEUP_PK_ORDER=[];
+      LINEUP_PK_HIDDEN.clear();
+      saveLineups();
+      renderLineupTab();
+    }
     draw();
     const cur=$('#luFilterBtn')||anchor;
     if(cur&&cur.nodeType) POP_ANCHOR=cur;
@@ -2014,7 +2771,8 @@ function openLineupPricePop(anchor,lu,mr,matrix){
 /* 可视化拖拽卡片工作台（左：元件与未选字段池；右：所见即所得实时模拟卡，支持拖入/拖出/上下排序/一键点选） */
 function luCardBtnLabel(prefs){
   const p=prefs||luCardPrefs();
-  const wfLbl=p.wireframe?(p.wfTrueScale?'等比图':'含图'):'无图';
+  const vm=p.visualMode||(p.wireframe?'photo_wf':'none');
+  const wfLbl=vm==='none'?'无图':(vm==='wf'?(p.wfTrueScale?'等比线框':'仅线框'):(vm==='photo'?'纯实物图':(p.photoSize==='lg'?'大实物图':'含图')));
   return `卡片 · ${p.fields.length}项${wfLbl}${p.showYoy?'·同比':''} ▾`;
 }
 function luBuildPreviewSampleCard(lu){
@@ -2197,10 +2955,32 @@ function openLineupCardPrefsPop(anchor,lu){
       mkMini(prefs.focusHighlight!==false,'我方高亮',v=>({focusHighlight:v})),
       mkMini(prefs.showOppGaps,'机会带',v=>({showOppGaps:v}),'无卡但市场有销量的空白价位格标注大盘体量'));
 
+    const vmCur=prefs.visualMode||(prefs.wireframe?'photo_wf':'none');
+    const vmSeg=h('div',{class:'lu-seg sm lu-vm-seg'},
+      ...[
+        ['photo_wf','实物优先','有实物图展示照片，无图自动回退线框图'],
+        ['photo','仅实物','仅展示已配实物图，无图不画线框'],
+        ['wf','仅线框','全部统一用结构线框图'],
+        ['none','无图','关闭所有左侧产品图'],
+      ].map(([id,lbl,tip])=>h('button',{
+        type:'button',
+        class:'btn sm'+(vmCur===id?' on':''),
+        title:tip,
+        onclick:()=>apply({visualMode:id, wireframe:id==='photo_wf'||id==='wf'}),
+      },lbl)));
+    const phSizeChip=h('button',{
+      type:'button',
+      class:'lu-exp-chip lu-cs-mini'+(prefs.photoSize==='lg'?' on':'')+(vmCur==='wf'||vmCur==='none'?' sub-dim':''),
+      'aria-pressed':String(prefs.photoSize==='lg'),
+      title:'加大实物图展示槽位（64px），更醒目',
+      onclick:()=>apply({photoSize:prefs.photoSize==='lg'?'md':'lg'}),
+    },h('i',{class:'lu-tog-st'}),'实物大图');
+
     pool.append(
       h('div',{class:'lu-cs-sec'},
-        h('div',{class:'lu-cs-sec-h'},'线框图'),
-        h('div',{class:'lu-cs-wf-ctl'},wfChip,scaleChip)),
+        h('div',{class:'lu-cs-sec-h'},'产品图示（实物图 / 线框）'),
+        vmSeg,
+        h('div',{class:'lu-cs-wf-ctl'},wfChip,scaleChip,phSizeChip)),
       h('div',{class:'lu-cs-sec grow'},
         h('div',{class:'lu-cs-sec-h'},'待选字段',h('span',{class:'lu-cs-hint'},unselected.length?`${unselected.length} · 拖入右侧`:'已全选')),
         fieldPoolWrap),
@@ -2455,11 +3235,13 @@ function renderLineupMatrix(host,lu,mr,matrix,hiddenCount,hiddenModels){
     return;
   }
   if(!matrix.cards.length){
+    const rule=luSeedRule(lu);
     host.append(h('div',{class:'lu-empty compact'},
       h('h3',null,'当前范围暂无命中型号'),
-      hiddenModels.length?h('p',{class:'note'},`阵容中已有 ${hiddenModels.length} 款型号在当前市场/日期下无销量记录`):null,
+      hiddenModels.length?h('p',{class:'note'},`阵容中已有 ${hiddenModels.length} 款型号在当前市场/日期/分类下无销量记录`):null,
       h('div',{class:'lu-empty-acts'},
-        h('button',{class:'btn primary',onclick:e=>{ const sb=$('#luScopeBtn'); if(sb) openLineupScopePop(sb,lu); else setTab('explore'); }},'调整市场/日期'),
+        h('button',{class:'btn primary',onclick:()=>luAutoSeed(rule.perCell,rule.rankBy)},`✨ 按新范围重生成（Top ${rule.perCell}）`),
+        h('button',{class:'btn',onclick:e=>{ const sb=$('#luScopeBtn'); if(sb) openLineupScopePop(sb,lu); else setTab('explore'); }},'调整市场/日期'),
         hiddenModels.length?h('button',{class:'btn',onclick:e=>openLineupHiddenPop(e.currentTarget,lu,hiddenModels)},`查看 ${hiddenModels.length} 款隐藏型号`):null,
         h('button',{class:'btn',onclick:openLineupPicker},'＋ 重新选型'))));
     return;
@@ -2580,12 +3362,27 @@ function renderLineupMatrix(host,lu,mr,matrix,hiddenCount,hiddenModels){
       h('b',null,matrix.subColAxis?`${matrix.superGroups.length} 组 · ${matrix.cols.length} 列 · ${matrix.seriesCount} 系列`:`${matrix.cols.length} 列 · ${matrix.seriesCount} 系列`),
       h('span',{class:'lu-meta-sub'},`${matrix.memberCount} 款型号`,hiddenChip))));
 
+  if(LINEUP_STALE_BANNER&&LINEUP_STALE_BANNER.luId===lu.id){
+    const rule=luSeedRule(lu);
+    board.append(h('div',{class:'lu-stale-bar',role:'status'},
+      h('span',{class:'lu-stale-msg'},`⚠ ${LINEUP_STALE_BANNER.reason} — 检测到本阵容含手工合并或重命名，已保留原卡片`),
+      h('div',{class:'lu-stale-acts'},
+        h('button',{type:'button',class:'btn sm primary',onclick:()=>{ LINEUP_STALE_BANNER=null; luAutoSeed(rule.perCell,rule.rankBy); }},`按新维度重生成（Top ${rule.perCell}）`),
+        h('button',{type:'button',class:'btn sm',onclick:()=>{ LINEUP_STALE_BANNER=null; luAutoSeed(rule.perCell,rule.rankBy,{fillOnly:true}); }},'仅补齐空缺'),
+        h('button',{type:'button',class:'btn sm ghost',onclick:()=>{ LINEUP_STALE_BANNER=null; renderLineupTab(); }},'保持现状'))));
+  }
+
   const prefs=luCardPrefs();
+  const vm=prefs.visualMode||(prefs.wireframe?'photo_wf':'none');
+  const allowPhoto=vm==='photo_wf'||vm==='photo';
+  const allowWf=vm==='photo_wf'||vm==='wf';
+  const hasAnyVisual=allowWf||(allowPhoto&&matrix.cards.some(c=>c.image));
   const showBrand=AnyDLineup.cardShowBrand(prefs,{multiBrand:matrix.multiBrand});
   const extraFields=Math.max(0,prefs.fields.length-6);
-  const cardW=prefs.wireframe
+  const lgBump=(allowPhoto&&prefs.photoSize==='lg'&&matrix.cards.some(c=>c.image))?18:0;
+  const cardW=(hasAnyVisual
     ? (prefs.showYoy?258:(extraFields>0?242:224))
-    : (prefs.showYoy?224:(extraFields>0?204:188));
+    : (prefs.showYoy?224:(extraFields>0?204:188)))+lgBump;
   const wfScale=extraFields>=3?0.64:extraFields>=1?0.58:0.54;
   const bandInfo=luBandInfo(lu);
   const tbl=h('table',{class:'lu-table',style:`--lu-cols:${matrix.cols.length};--lu-card-w:${cardW}px`});
@@ -2601,14 +3398,22 @@ function renderLineupMatrix(host,lu,mr,matrix,hiddenCount,hiddenModels){
   },
     h('span',{class:'lu-yhead-t'},yHeadLbl,h('i',{class:'lu-yhead-ic','aria-hidden':'true'},'⚙')),
     h('small',null,yHeadSub));
+  const isPickedDenom=!!(matrix.pickDenomMode==='picked'&&matrix.hasAxisPicks);
+  const shareTag=isPickedDenom?'占选':'占盘';
   if(matrix.superGroups.length){
     const tr0=h('tr',{class:'lu-tr-super'},priceHead('2'));
     matrix.superGroups.forEach((g,gi)=>{
       const cls=g.label==='自由式'?'lu-sg-fs':g.label==='嵌入式'?'lu-sg-bi':(matrix.subColAxis?`lu-sg-${(g.toneIdx!=null?g.toneIdx:gi)%4}`:'lu-sg-ot');
       const gsep=gi>0&&matrix.subColAxis?' lu-gsep':'';
+      const sgPctBtn=(matrix.subColAxis&&g.shareU>0.004)?h('button',{
+        type:'button',
+        class:'lu-sg-pct lu-sg-pct-btn',
+        title:`${g.label||'其他'} 一级分组${shareTag} ${(g.shareU*100).toFixed(1)}%（${nf0.format(Math.round(g.totalU||0))} ÷ ${nf0.format(Math.round(matrix.totalScopeU||0))} 台）\n点击查看计算口径 →`,
+        onclick:e=>{ e.stopPropagation(); openLineupCaliberModal(lu,matrix,{type:'super',superKey:g.superKey||g.label}); },
+      },`· 占 ${(g.shareU*100).toFixed(0)}%`):null;
       tr0.append(h('th',{class:'lu-sg '+cls+gsep,colspan:String(g.span)},
         g.label||'其他',
-        (matrix.subColAxis&&g.shareU>0.004)?h('em',{class:'lu-sg-pct'},` · ${(g.shareU*100).toFixed(0)}%`):null));
+        sgPctBtn));
     });
     thead.append(tr0);
   }
@@ -2620,18 +3425,41 @@ function renderLineupMatrix(host,lu,mr,matrix,hiddenCount,hiddenModels){
     tr1.querySelectorAll('.lu-colhd').forEach(el=>el.classList.remove('dragging','drop-left','drop-right'));
   };
   const colKeys=matrix.cols.map(c=>c.key);
+  const compactColStat=matrix.cols.length>=6||!!matrix.subColAxis;
   matrix.cols.forEach(c=>{
-    const covPct=Math.max(0,Math.min(100,c.coverageU*100));
+    const covPct=Math.max(0,Math.min(100,(c.coverageU||0)*100));
+    const sharePct=Math.max(0,Math.min(100,(c.shareU||0)*100));
+    const colStatText=AnyDLineup.formatColStatLabel(c,matrix,{mode:'web',compact:compactColStat});
+    const colCalTip=[
+      `${c.label}（${matrix.subColAxis?`${matrix.colAxisLabel} › ${matrix.subColAxisLabel}`:matrix.colAxisLabel}）`,
+      `总销量：${nf0.format(Math.round(c.totalU||0))} 台（当前范围共 ${c.modelCount||0} 款）`,
+      `${shareTag}份额：${sharePct.toFixed(1)}%（占当前分母 ${nf0.format(Math.round(matrix.totalScopeU||0))} 台）`,
+      `展出覆盖：${covPct.toFixed(1)}%（本列已摆 ${c.cards.length} 张卡合计 ${nf0.format(Math.round(c.shownU||0))} 台 ÷ 该列总销量）`,
+      '点击查看完整计算口径 →',
+    ].join('\n');
+    const openColCal=e=>{ e.stopPropagation(); openLineupCaliberModal(lu,matrix,{type:'col',colKey:c.key}); };
     const th=h('th',{
       class:'lu-colhd draggable'+(c.groupStart&&matrix.subColAxis?' lu-gsep':''),
       scope:'col',
       draggable:'true',
       'data-col-key':c.key,
-      title:'按住拖动可交换列位置',
+      title:'按住列标题拖动可交换列位置；点击下方数据查看计算口径',
     },
       h('div',{class:'lu-col-name'},h('span',{class:'lu-col-grip','aria-hidden':'true'},'⋮⋮'),h('span',null,c.label)),
-      h('div',{class:'lu-col-stat'},`${nf0.format(Math.round(c.totalU))} 台 · ${covPct.toFixed(1)}%`),
-      h('div',{class:'lu-col-bar',title:`展出系列占该列销量 ${covPct.toFixed(1)}%`},h('i',{style:`width:${covPct.toFixed(1)}%`})));
+      h('button',{
+        type:'button',
+        class:'lu-col-stat lu-cal-link',
+        draggable:'false',
+        title:colCalTip,
+        onmousedown:e=>e.stopPropagation(),
+        onclick:openColCal,
+      },colStatText),
+      h('div',{
+        class:'lu-col-bar lu-cal-bar',
+        title:`展出覆盖率 ${covPct.toFixed(1)}%（已摆卡片销量 ÷ 该列总销量），点击查看计算口径`,
+        onmousedown:e=>e.stopPropagation(),
+        onclick:openColCal,
+      },h('i',{style:`width:${covPct.toFixed(1)}%`})));
     th.ondragstart=e=>{
       dragColKey=c.key;
       th.classList.add('dragging');
@@ -2691,12 +3519,21 @@ function renderLineupMatrix(host,lu,mr,matrix,hiddenCount,hiddenModels){
       tipParts.push(`${matrix.focusLabel}：量份额 ${(row.bandFocusShareU*100).toFixed(1)}%`+(row.bandFocusShareE!=null?` · 额份额 ${(row.bandFocusShareE*100).toFixed(1)}%`:''));
     }
     if(Number.isFinite(row.bandAsp)&&row.bandAsp>0) tipParts.push(`均价：€${Math.round(row.bandAsp)} · 在售 ${row.bandModels||0} 款`);
+    tipParts.push('点击行头指标查看完整计算口径 →');
     const bandTip=tipParts.join('\n');
     let wtNode=null;
     if(rh.lines.length||rh.showBar){
       const relPct=(rh.barRel||0)*100;
       const focPct=(rh.barFocusRatio||0)*100;
-      wtNode=h('div',{class:'lu-band-wt'},
+      const openRowCal=e=>{ e.stopPropagation(); openLineupCaliberModal(lu,matrix,{type:'row',rowKey:row.rowKey}); };
+      wtNode=h('div',{
+        class:'lu-band-wt lu-cal-link',
+        role:'button',
+        tabindex:'0',
+        title:bandTip,
+        onclick:openRowCal,
+        onkeydown:e=>{ if(e.key==='Enter'||e.key===' '){ e.preventDefault(); openRowCal(e); } },
+      },
         ...rh.lines.map(ln=>h('div',{class:`lu-band-line tone-${ln.tone||'muted'}`+(ln.bold?' b':'')},ln.text)),
         rh.showBar?h('div',{class:'lu-band-bar'},
           relPct>0?h('span',{class:'lu-band-bar-m'+(rh.isKey?' key':''),style:`width:${Math.max(3,relPct).toFixed(1)}%`},
@@ -2718,15 +3555,21 @@ function renderLineupMatrix(host,lu,mr,matrix,hiddenCount,hiddenModels){
           cb.onclick=e=>{ e.stopPropagation(); if(cb.checked) LINEUP_SEL.add(card.id); else LINEUP_SEL.delete(card.id); renderLineupTab(); };
 
           const acts=h('span',{class:'lu-cacts'},
+            h('button',{type:'button',class:'lu-cbtn',title:'设置或粘贴产品实物图（支持 ⌘/Ctrl+V）',onclick:e=>{ e.stopPropagation(); openLineupCardPhotoPop(e.currentTarget,card,lu); }},'📷'),
             h('button',{type:'button',class:'lu-cbtn',title:'重命名',onclick:e=>{ e.stopPropagation(); luRenameItem(card,e.currentTarget); }},'✎'),
             card.members.length>1?h('button',{type:'button',class:'lu-cbtn',title:'拆分单机',onclick:e=>{ e.stopPropagation(); luUnmergeItem(card.id); }},'⤢'):null,
             h('button',{type:'button',class:'lu-cbtn del',title:'移出（可撤销）',onclick:e=>{ e.stopPropagation(); luRemoveItem(card.id); }},'×'));
 
           const lines=AnyDLineup.buildCardLines(card,prefs);
           const isBi=String(card.fb||'').toUpperCase()==='BI'||!!(card.wireframe&&card.wireframe.builtIn);
-          const wfNode=card.image
-            ?h('div',{class:'lu-wf-wrap img'},h('img',{src:card.image,alt:card.displayName}))
-            :(prefs.wireframe?h('div',{class:'lu-wf-wrap'+(prefs.wfTrueScale?' is-scaled':''),html:luWireframeSvgHtml(card.wireframe||AnyDLineup.buildWireframeSpec(card),wfScale,!!prefs.wfTrueScale)}):null);
+          const wfNode=(allowPhoto&&card.image)
+            ?h('button',{
+              type:'button',
+              class:'lu-wf-wrap img'+(prefs.photoSize==='lg'?' lg':''),
+              title:'点击替换、粘贴或清除产品实物图',
+              onclick:e=>{ e.stopPropagation(); openLineupCardPhotoPop(e.currentTarget,card,lu); },
+            },h('img',{src:card.image,alt:card.displayName}))
+            :(allowWf?h('div',{class:'lu-wf-wrap'+(prefs.wfTrueScale?' is-scaled':''),html:luWireframeSvgHtml(card.wireframe||AnyDLineup.buildWireframeSpec(card),wfScale,!!prefs.wfTrueScale)}):null);
           const infoNodes=lines.map(ln=>{
             if(ln.id==='model'){
               return h('button',{type:'button',class:'lu-model',onclick:e=>{e.stopPropagation();openLineupCardModal(card,mr,lu);}},ln.text);
@@ -2811,10 +3654,102 @@ function renderLineupMatrix(host,lu,mr,matrix,hiddenCount,hiddenModels){
   tbl.append(tbody);
 
   const scrollWrap=h('div',{class:'lu-scroll'},tbl);
-  scrollWrap.onscroll=()=>{ LINEUP_MX_SCROLL_X=scrollWrap.scrollLeft||0; };
-  board.append(scrollWrap);
+  const stepCols=dir=>{
+    const maxX=Math.max(0,(scrollWrap.scrollWidth||0)-(scrollWrap.clientWidth||0));
+    const step=Math.max(cardW+22,Math.round((scrollWrap.clientWidth||600)*0.45));
+    const target=Math.max(0,Math.min(maxX,(scrollWrap.scrollLeft||0)+dir*step));
+    if(typeof scrollWrap.scrollTo==='function'){
+      try{ scrollWrap.scrollTo({left:target,behavior:'smooth'}); }catch{ scrollWrap.scrollLeft=target; }
+    }else{
+      scrollWrap.scrollLeft=target;
+    }
+    LINEUP_MX_SCROLL_X=target;
+    syncXBar();
+  };
+  const navPrev=h('button',{type:'button',class:'lu-xnav prev',title:'向左翻列（也可按住 Shift + 滚轮横移）','aria-label':'向左翻列',hidden:true,onclick:()=>stepCols(-1)},'‹');
+  const navNext=h('button',{type:'button',class:'lu-xnav next',title:'向右翻列（也可按住 Shift + 滚轮横移）','aria-label':'向右翻列',hidden:true,onclick:()=>stepCols(1)},'›');
+  const navRail=h('div',{class:'lu-xnav-rail'},navPrev,navNext);
+
+  const xSpacer=h('div',{class:'lu-xbar-spacer'});
+  const xTrack=h('div',{class:'lu-xbar-track','aria-label':'对阵矩阵横向滚动条'},xSpacer);
+  const xPosLbl=h('span',{class:'lu-xbar-pos'},'0%');
+  const xPrevBtn=h('button',{type:'button',class:'lu-xbar-btn',title:'向左翻列','aria-label':'向左翻列',onclick:()=>stepCols(-1)},'‹');
+  const xNextBtn=h('button',{type:'button',class:'lu-xbar-btn',title:'向右翻列','aria-label':'向右翻列',onclick:()=>stepCols(1)},'›');
+  const xBar=h('div',{id:'luStickyXBar',class:'lu-xbar',hidden:true},xPrevBtn,xTrack,xNextBtn,xPosLbl);
+
+  let syncingX=false;
+  const syncXBar=()=>{
+    const sw=scrollWrap.scrollWidth||0;
+    const cw=scrollWrap.clientWidth||0;
+    const maxX=Math.max(0,sw-cw);
+    const overflow=maxX>4;
+    xBar.hidden=!overflow;
+    if(!overflow){
+      navPrev.hidden=true;
+      navNext.hidden=true;
+      return;
+    }
+    xSpacer.style.width=sw+'px';
+    const curX=Math.max(0,Math.min(maxX,scrollWrap.scrollLeft||0));
+    if(!syncingX){
+      syncingX=true;
+      xTrack.scrollLeft=curX;
+      syncingX=false;
+    }
+    const atStart=curX<=2;
+    const atEnd=curX>=maxX-2;
+    navPrev.hidden=atStart;
+    navNext.hidden=atEnd;
+    xPrevBtn.disabled=atStart;
+    xNextBtn.disabled=atEnd;
+    xPosLbl.textContent=`${maxX>0?Math.round(curX/maxX*100):0}%`;
+  };
+  LINEUP_MX_SYNC_XBAR=syncXBar;
+  scrollWrap.onscroll=()=>{
+    LINEUP_MX_SCROLL_X=scrollWrap.scrollLeft||0;
+    if(!syncingX){
+      syncingX=true;
+      xTrack.scrollLeft=LINEUP_MX_SCROLL_X;
+      syncingX=false;
+    }
+    syncXBar();
+  };
+  xTrack.onscroll=()=>{
+    if(syncingX) return;
+    syncingX=true;
+    scrollWrap.scrollLeft=xTrack.scrollLeft||0;
+    LINEUP_MX_SCROLL_X=scrollWrap.scrollLeft||0;
+    syncingX=false;
+    syncXBar();
+  };
+  if(typeof scrollWrap.addEventListener==='function'){
+    scrollWrap.addEventListener('wheel',e=>{
+      if(e.shiftKey&&!e.ctrlKey&&!e.metaKey&&(scrollWrap.scrollWidth||0)>(scrollWrap.clientWidth||0)+4){
+        const d=Math.abs(e.deltaY||0)>=Math.abs(e.deltaX||0)?(e.deltaY||0):(e.deltaX||0);
+        if(d){
+          e.preventDefault();
+          const maxX=Math.max(0,(scrollWrap.scrollWidth||0)-(scrollWrap.clientWidth||0));
+          scrollWrap.scrollLeft=Math.max(0,Math.min(maxX,(scrollWrap.scrollLeft||0)+d));
+          LINEUP_MX_SCROLL_X=scrollWrap.scrollLeft||0;
+          syncXBar();
+        }
+      }
+    },{passive:false});
+  }
+  board.append(navRail,scrollWrap,xBar);
   host.append(board);
-  if(LINEUP_MX_SCROLL_X) requestAnimationFrame(()=>{ scrollWrap.scrollLeft=LINEUP_MX_SCROLL_X; });
+  if(typeof ResizeObserver!=='undefined'){
+    LINEUP_MX_RO=new ResizeObserver(()=>syncXBar());
+    LINEUP_MX_RO.observe(scrollWrap);
+    LINEUP_MX_RO.observe(tbl);
+  }
+  requestAnimationFrame(()=>{
+    if(LINEUP_MX_SCROLL_X) scrollWrap.scrollLeft=LINEUP_MX_SCROLL_X;
+    syncXBar();
+    if(typeof APP_ZOOM!=='undefined'&&APP_ZOOM.mode==='auto'&&typeof applyAppZoom==='function'){
+      applyAppZoom(APP_ZOOM,{skipSave:true,announce:false});
+    }
+  });
 
   // 动态悬浮操作栏：仅在勾选卡片时优雅浮现，平时零噪音
   if(LINEUP_SEL.size){
@@ -2964,6 +3899,9 @@ function renderLineupPK(host,lu,mr,matrix){
       h('div',{class:'lu-pk-hd-top'},
         h('span',{class:'lu-pk-hd-l'},h('span',{class:'lu-pk-grip','aria-hidden':'true'},'⋮⋮'),h('span',{class:'lu-brand'},c.brand)),
         h('span',{class:'lu-pk-hd-r'},refCtrl,rmBtn)),
+      (c.image&&luCardPrefs().visualMode!=='wf'&&luCardPrefs().visualMode!=='none')
+        ?h('div',{class:'lu-pk-photo'},h('img',{src:c.image,alt:c.displayName}))
+        :null,
       h('button',{type:'button',class:'lu-pk-hd-name lu-pk-hd-name-btn',title:'点击查看型号完整档案',onclick:e=>{ e.stopPropagation(); openLineupCardModal(c,mr,lu); }},c.displayName),
       c.members.length>1?h('div',{class:'lu-pk-hd-sub'},`${c.members.length} 款合并`):null);
     th.ondragstart=e=>{
@@ -3043,6 +3981,19 @@ function renderLineupPK(host,lu,mr,matrix){
     LINEUP_PK_SCROLL_X=headStick.scrollLeft||0;
     if(syncingX) return; syncingX=true; bodyScroll.scrollLeft=LINEUP_PK_SCROLL_X; syncingX=false;
   };
+  if(typeof bodyScroll.addEventListener==='function'){
+    bodyScroll.addEventListener('wheel',e=>{
+      if(e.shiftKey&&!e.ctrlKey&&!e.metaKey&&(bodyScroll.scrollWidth||0)>(bodyScroll.clientWidth||0)+4){
+        const d=Math.abs(e.deltaY||0)>=Math.abs(e.deltaX||0)?(e.deltaY||0):(e.deltaX||0);
+        if(d){
+          e.preventDefault();
+          bodyScroll.scrollLeft=(bodyScroll.scrollLeft||0)+d;
+          LINEUP_PK_SCROLL_X=bodyScroll.scrollLeft||0;
+          headStick.scrollLeft=LINEUP_PK_SCROLL_X;
+        }
+      }
+    },{passive:false});
+  }
   const pkBox=h('div',{class:'lu-pk-box'},headStick,bodyScroll);
   const topEl=$('header.top');
   if(pkBox.style&&pkBox.style.setProperty&&topEl&&topEl.offsetHeight) pkBox.style.setProperty('--pk-top',topEl.offsetHeight+'px');
@@ -3325,14 +4276,8 @@ function openLineup3dPop(anchor,lu){
   const apply3d=(nextCol,nextSub,nextRow,label)=>{
     luPushUndo(label);
     lu.colAxis=nextCol; lu.axisMode=nextCol; lu.subColAxis=nextSub; lu.rowAxis=nextRow;
-    saveLineups();
     closePop();
-    if(!lu.items.length){
-      luAutoSeed(1,'both');
-    }else{
-      renderLineupTab();
-      luToastUndo(`已切换为三维：${AnyDLineup.axisLabelOf(nextCol)} × ${AnyDLineup.axisLabelOf(nextSub)} × ${AnyDLineup.axisLabelOf(nextRow)}`);
-    }
+    luAfterDimensionChange(lu,`已切换三维：${AnyDLineup.axisLabelOf(nextCol)} × ${AnyDLineup.axisLabelOf(nextSub)} × ${AnyDLineup.axisLabelOf(nextRow)}`,{seedWhenEmpty:true});
   };
   p.innerHTML='';
   const presetCards=AnyDLineup.LINEUP_3D_PRESETS.map(pr=>{
@@ -3373,16 +4318,246 @@ function openLineup3dPop(anchor,lu){
       subA?h('button',{type:'button',class:'btn sm ghost',onclick:()=>{
         luPushUndo('收起第3维');
         lu.subColAxis='';
-        saveLineups(); closePop(); renderLineupTab();
-        luToastUndo('已恢复二维对阵视图');
+        closePop();
+        luAfterDimensionChange(lu,'已恢复二维对阵视图');
       }},'恢复二维'):null));
   placePop(p,anchor);
+}
+
+/* ---------- 活口径卡：实时带入当前对阵画板真实数字的指标计算口径面板 ---------- */
+function buildLineupCaliberModel(lu,matrix,focusTarget){
+  const m=matrix||{cols:[],rows:[],cards:[],superGroups:[],totalScopeU:0,totalScopeE:0,totalScopeModels:0};
+  const isPicked=!!(m.pickDenomMode==='picked'&&m.hasAxisPicks);
+  const denomLbl=isPicked?'仅所选合计（限选对象合计 = 100%）':'真实大盘（当前市场 + 日期 + 细分类筛选全范围 = 100%）';
+  const shareTag=isPicked?'占选':'占盘';
+  const scopeU=Number(m.totalScopeU)||0;
+  const scopeE=Number(m.totalScopeE)||0;
+  const scopeAsp=scopeU>0&&scopeE>0?(scopeE/scopeU):NaN;
+  const fmtU=v=>`${nf0.format(Math.round(Number(v)||0))} 台`;
+  const fmtP=v=>`${((Number(v)||0)*100).toFixed(1)}%`;
+  const fmtE=v=>AnyDLineup.formatEurShort(Number(v)||0);
+
+  let focus=null;
+  if(focusTarget&&focusTarget.type==='col'){
+    const col=(m.cols||[]).find(c=>c.key===focusTarget.colKey);
+    if(col){
+      const remainU=Math.max(0,Math.round((col.totalU||0)-(col.shownU||0)));
+      const axisDesc=m.subColAxis?`${m.colAxisLabel} › ${m.subColAxisLabel}`:(m.colAxisLabel||'横轴');
+      focus={
+        kind:'col',
+        badge:`当前选中列 · ${axisDesc}`,
+        title:`「${col.label}」数字实时算式`,
+        lines:[
+          {name:'列总销量', val:fmtU(col.totalU), expr:`该列在当前统计范围内全部 ${col.modelCount||0} 款型号销量之和（含未摆上画板的型号）`},
+          {name:`${shareTag}份额`, val:fmtP(col.shareU), expr:`${nf0.format(Math.round(col.totalU||0))} ÷ ${nf0.format(Math.round(scopeU))} 台${isPicked?'（所选合计）':'（当前范围总盘）'}`},
+          {name:'展出覆盖率（进度条）', val:fmtP(col.coverageU), expr:`已摆 ${col.cards.length} 张卡合计 ${nf0.format(Math.round(col.shownU||0))} 台 ÷ 该列总销量 ${nf0.format(Math.round(col.totalU||0))} 台（非大盘份额，衡量当前卡片代表性）`},
+          ...(Number.isFinite(col.totalE)&&col.totalE>0&&scopeE>0?[{name:`${shareTag}额份额`, val:fmtP(col.shareE), expr:`${fmtE(col.totalE)} ÷ ${fmtE(scopeE)}`}]:[]),
+        ],
+        note:remainU>0?`提示：该列尚有 ${nf0.format(remainU)} 台销量未选入卡片（多为长尾型号或未入选价位段），所以展出覆盖率小于 100%。`:'当前摆出的卡片已覆盖该列全部统计销量。',
+      };
+    }
+  }else if(focusTarget&&focusTarget.type==='super'){
+    const sg=(m.superGroups||[]).find(g=>(g.superKey||g.label)===focusTarget.superKey);
+    if(sg){
+      focus={
+        kind:'super',
+        badge:`三维一级主组 · ${m.colAxisLabel||'列1'}`,
+        title:`「${sg.label||'其他'}」主组占比实时算式`,
+        lines:[
+          {name:`一级分组${shareTag}`, val:fmtP(sg.shareU), expr:`${nf0.format(Math.round(sg.totalU||0))} ÷ ${nf0.format(Math.round(scopeU))} 台（含该主组下全部二级子列）`},
+          {name:'下辖展示子列', val:`${sg.span} 列`, expr:`横向跨 ${sg.span} 个「${m.subColAxisLabel||'列2'}」子列`},
+        ],
+        note:'三维一级主组头部的百分比为「主组大盘销量占比」，与下方单个子列的「展出覆盖率」含义不同。',
+      };
+    }
+  }else if(focusTarget&&focusTarget.type==='row'){
+    const row=(m.rows||[]).find(r=>r.rowKey===focusTarget.rowKey);
+    if(row){
+      const lines=[
+        {name:`${m.rowAxisLabel||'行'}大盘销量与占比`, val:`${fmtU(row.bandMktU)}（${fmtP(row.bandShareU)}）`, expr:`${nf0.format(Math.round(row.bandMktU||0))} ÷ ${nf0.format(Math.round(scopeU))} 台`},
+      ];
+      if(scopeE>0&&row.bandMktE>0){
+        lines.push({name:'档内销额与额占比', val:`${fmtE(row.bandMktE)}（${fmtP(row.bandShareE)}）`, expr:`${fmtE(row.bandMktE)} ÷ ${fmtE(scopeE)}`});
+      }
+      if(Number.isFinite(row.bandAsp)&&row.bandAsp>0){
+        lines.push({name:'档内加权均价', val:`€${Math.round(row.bandAsp)}`, expr:`档内总销额 ${fmtE(row.bandMktE)} ÷ 档内总销量 ${fmtU(row.bandMktU)}`});
+      }
+      if(m.focusLabel&&row.bandFocusShareU!=null){
+        lines.push({name:`${m.focusLabel} 该档量份额`, val:fmtP(row.bandFocusShareU), expr:`${m.focusLabel} 档内 ${nf0.format(Math.round(row.bandFocusU||0))} ÷ 档内总盘 ${nf0.format(Math.round(row.bandMktU||0))} 台`});
+      }
+      lines.push({name:'在售款数 / 行覆盖率', val:`${row.bandModels||0} 款 · 覆盖 ${fmtP(row.bandCovU)}`, expr:`本行已摆卡片合计 ${nf0.format(Math.round(row.bandShownU||0))} ÷ 档内总销量 ${nf0.format(Math.round(row.bandMktU||0))} 台`});
+      if(Number.isFinite(row.bandYoyU)){
+        lines.push({name:'档位销量同比', val:`${row.bandYoyU>=0?'+':''}${(row.bandYoyU*100).toFixed(1)}%`, expr:'(本期档内销量 ÷ 同期档内销量) - 1'});
+      }
+      focus={
+        kind:'row',
+        badge:`当前选中行 · ${m.rowAxisLabel||'价格档'}`,
+        title:`「${row.band&&row.band.label||''}」行头指标实时算式`,
+        lines,
+        note:'点击左上角「价格档/行头 ⚙」可自由切换最多 4 项行头展示指标，Web / PNG / PPT 同步生效。',
+      };
+    }
+  }
+
+  const egCol=(m.cols&&m.cols[0])||null;
+  const egSg=(m.superGroups&&m.superGroups[0])||null;
+  const egRow=(m.rows||[]).find(r=>!r.isEmpty)||(m.rows&&m.rows[0])||null;
+  const egCard=(m.cards||[]).slice().sort((a,b)=>(b.u||0)-(a.u||0))[0]||null;
+  let egOpp=null;
+  for(const r of (m.rows||[])){
+    for(const cell of (r.cells||[])){
+      if(!cell.cards.length&&cell.mktU>0){ egOpp={row:r.band.label, col:((m.cols||[]).find(c=>c.key===cell.colKey)||{}).label||'', u:cell.mktU}; break; }
+    }
+    if(egOpp) break;
+  }
+
+  const sections=[
+    {
+      id:'col',
+      title:'① 列头与三维主组头指标',
+      active:focus&&(focus.kind==='col'||focus.kind==='super'),
+      rows:[
+        {name:'列总销量（台）', formula:'当前统计范围（市场 + 日期 + 细分类筛选）内，归属该列的全部型号销量之和（含未摆卡片型号）', eg:egCol?`${egCol.label}：${fmtU(egCol.totalU)}（共 ${egCol.modelCount||0} 款）`:'—'},
+        {name:`${shareTag}份额（占盘 / 占选）`, formula:`列总销量 ÷ 当前分母总销量（${isPicked?'仅算限选对象合计':'全范围真实大盘'}）`, eg:egCol?`${egCol.label}：${fmtP(egCol.shareU)} = ${nf0.format(Math.round(egCol.totalU||0))} ÷ ${nf0.format(Math.round(scopeU))}`:'—'},
+        {name:'展出覆盖率 & 进度条', formula:'本列已摆出的所有产品卡销量之和 ÷ 该列总销量（衡量当前选品代表性，不是大盘份额）', eg:egCol?`${egCol.label}：${fmtP(egCol.coverageU)} = 已摆 ${egCol.cards.length} 张卡 ${nf0.format(Math.round(egCol.shownU||0))} ÷ ${nf0.format(Math.round(egCol.totalU||0))}`:'—'},
+        {name:'三维一级主组占比（列1）', formula:'该一级主组在当前分母范围内的总销量 ÷ 当前分母总销量', eg:(m.subColAxis&&egSg)?`${egSg.label||'其他'}：${fmtP(egSg.shareU)} = ${nf0.format(Math.round(egSg.totalU||0))} ÷ ${nf0.format(Math.round(scopeU))}`:'开启「＋ 第3维」后显示'},
+      ],
+    },
+    {
+      id:'row',
+      title:`② 左侧行头（${m.rowAxisLabel||'价格档'}）指标`,
+      active:focus&&focus.kind==='row',
+      rows:[
+        {name:'大盘量/额占比', formula:'该行（档位）全部型号销量/销额 ÷ 当前分母总销量/总销额', eg:egRow?`${egRow.band.label}：量 ${fmtP(egRow.bandShareU)}（${fmtU(egRow.bandMktU)}）`:'—'},
+        {name:'我方份额（关注对象）', formula:'关注品牌/集团在该行内的销量 ÷ 该行大盘总销量', eg:(egRow&&m.focusLabel&&egRow.bandFocusShareU!=null)?`${egRow.band.label} · ${m.focusLabel}：${fmtP(egRow.bandFocusShareU)}`:'在「筛选分类」设定关注对象后显示'},
+        {name:'档内均价 / 在售款数', formula:'档内总销额 ÷ 档内总销量；统计当前范围内该行有销量的型号数量', eg:(egRow&&Number.isFinite(egRow.bandAsp))?`${egRow.band.label}：€${Math.round(egRow.bandAsp)} · ${egRow.bandModels||0} 款`:'—'},
+        {name:'量/额同比与行覆盖率', formula:'同比 = (本期 ÷ 同期) - 1；行覆盖率 = 本行已摆卡片销量之和 ÷ 该行大盘销量', eg:egRow?`${egRow.band.label}：行覆盖 ${fmtP(egRow.bandCovU)}`:'—'},
+        {name:'双色横向占比条', formula:'浅色外条 = 本行占比 ÷ 最大行占比（突出主力档）；深色内条 = 我方在该行的份额占比', eg:egRow?`相对最大行体量直观缩放`:'—'},
+      ],
+    },
+    {
+      id:'card',
+      title:'③ 单张产品卡片指标',
+      active:false,
+      rows:[
+        {name:'均价（ASP）', formula:'单型号取当期均价；多型号合并系列按加权均价 = Σ成员销额 ÷ Σ成员销量', eg:egCard?`${egCard.brand} ${egCard.displayName}：€${Math.round(egCard.asp||0)}${egCard.members.length>1?`（${egCard.members.length} 款加权）`:''}`:'—'},
+        {name:'销量（Units）/ 销额（Sales）', formula:'单型号为当期销量/销额；合并系列为所有成员型号当期销量/销额之和', eg:egCard?`${egCard.displayName}：${fmtU(egCard.u)}${Number.isFinite(egCard.e)?' · '+fmtE(egCard.e):''}`:'—'},
+        {name:'量份额 / 额份额', formula:'型号（或合并系列）销量/销额 ÷ 当前独立市场+日期+细分类筛选全范围的总盘', eg:(egCard&&Number.isFinite(egCard.share))?`${egCard.displayName}：量份额 ${fmtP(egCard.share)}${Number.isFinite(egCard.eshare)?' · 额份额 '+fmtP(egCard.eshare):''}`:'—'},
+        {name:'价格指数（PI）', formula:'代表型号均价 ÷ 当前统计范围市场均价 × 100（100 即市场均价线，>100 高于均价）', eg:(egCard&&Number.isFinite(egCard.pidx))?`${egCard.displayName}：PI ${Math.round(egCard.pidx)}${Number.isFinite(scopeAsp)?`（市场均价约 €${Math.round(scopeAsp)}）`:''}`:'—'},
+        {name:'同比（YoY）/ 份额变动 / 新品', formula:'销量或销额同比 = (本期 ÷ 同期) - 1；份额变动单位为百分点（pp）；同期为 0 且本期 > 0 标为「新品」', eg:egCard?(egCard.isNew?`${egCard.displayName}：新品`:(Number.isFinite(egCard.gr)?`${egCard.displayName}：量同比 ${egCard.gr>=0?'+':''}${(egCard.gr*100).toFixed(1)}%`:'无同期基数时留空')):'—'},
+      ],
+    },
+    {
+      id:'badge',
+      title:'④ 冠军徽章与机会带',
+      active:false,
+      rows:[
+        {name:'量额双首 / 销量第1 / 销额第1', formula:'仅在「当前这一列已摆出的卡片」内部比较销量与销额第一名（非全市场排名）', eg:egCard&&egCard.badge?`${egCard.displayName}：${egCard.badge}`:'按各列内已展卡片自动标注'},
+        {name:'机会带（空格内大盘提示）', formula:'该交叉格在当前统计范围内存在真实市场销量，但当前阵容在该格尚未摆放任何卡片', eg:egOpp?`例如「${egOpp.col} × ${egOpp.row}」：大盘 ${AnyDLineup.formatUnitsShort(egOpp.u)} 台`:'当前未出现空白机会带'},
+      ],
+    },
+  ];
+
+  const scopeSummary=[
+    {k:'统计范围', v:`${luMarketText(lu)} · ${luPeriodText(lu)}`, sub:luScopeText(lu)},
+    {k:'份额分母口径', v:isPicked?'仅所选合计':'真实大盘', sub:denomLbl},
+    {k:'分母总盘体量', v:`${fmtU(scopeU)}${scopeE>0?' / '+fmtE(scopeE):''}`, sub:`共 ${nf0.format(m.totalScopeModels||0)} 款${Number.isFinite(scopeAsp)?` · 范围均价 €${Math.round(scopeAsp)}`:''}`},
+    {k:'当前画板展出', v:`${(m.cols||[]).length} 列 · ${m.seriesCount||0} 张卡`, sub:`合计包含 ${m.memberCount||0} 款型号`},
+  ];
+
+  return {scopeSummary, focus, sections, denomLbl, shareTag};
+}
+
+function buildLineupCaliberText(lu,matrix,focusTarget){
+  const cal=buildLineupCaliberModel(lu,matrix,focusTarget);
+  const out=[
+    `【AnyD 产品对阵 · 数字计算口径说明】`,
+    `阵容：${lu.title.trim()||lu.name||luDefaultTitle(lu)}`,
+    ...cal.scopeSummary.map(x=>`- ${x.k}：${x.v}（${x.sub}）`),
+  ];
+  if(cal.focus){
+    out.push('', `【当前聚焦】${cal.focus.title}`);
+    cal.focus.lines.forEach(l=>out.push(`- ${l.name}：${l.val}  |  ${l.expr}`));
+    if(cal.focus.note) out.push(`  注：${cal.focus.note}`);
+  }
+  cal.sections.forEach(sec=>{
+    out.push('', sec.title);
+    sec.rows.forEach(r=>out.push(`- ${r.name}：${r.formula}（当前例：${r.eg}）`));
+  });
+  return out.join('\n');
+}
+
+function openLineupCaliberModal(lu,matrix,focusTarget){
+  lu=lu||activeLineup();
+  const box=$('#modalBody'), shell=$('#modal .modal-box');
+  if(!box||!shell) return;
+  disposeCharts(box);
+  shell.classList.remove('xl','card-sheet');
+  shell.classList.add('lu-cal-sheet');
+  box.innerHTML='';
+
+  const cal=buildLineupCaliberModel(lu,matrix,focusTarget);
+  const copyText=()=>{
+    const txt=buildLineupCaliberText(lu,matrix,focusTarget);
+    if(navigator.clipboard&&navigator.clipboard.writeText){
+      navigator.clipboard.writeText(txt).then(()=>toast('已复制全部计算口径与当前真实算式')).catch(()=>toast('复制失败，请手动选中复制'));
+    }else{
+      toast('当前环境不支持自动剪贴板写入');
+    }
+  };
+
+  box.append(
+    h('div',{class:'lu-cal-hd'},
+      h('div',{class:'lu-cal-ht'},
+        h('h2',null,'对阵页面数字计算口径'),
+        h('p',{class:'note'},`${luMarketText(lu)} · ${luPeriodText(lu)} · 所有指标均实时联动当前画板数据`)),
+      h('div',{class:'lu-cal-hacts'},
+        h('button',{type:'button',class:'btn sm',onclick:copyText},'📋 复制口径说明'),
+        h('button',{type:'button',class:'btn sm primary',onclick:()=>closeModal()},'知道了'))),
+    h('div',{class:'lu-cal-scope'},
+      ...cal.scopeSummary.map(s=>h('div',{class:'lu-cal-sc-item'},
+        h('span',{class:'lu-cal-sc-k'},s.k),
+        h('b',{class:'lu-cal-sc-v'},s.v),
+        h('small',{class:'lu-cal-sc-sub'},s.sub)))));
+
+  if(cal.focus){
+    box.append(h('section',{class:'lu-cal-focus'},
+      h('div',{class:'lu-cal-fhd'},
+        h('span',{class:'lu-cal-fbadge'},cal.focus.badge),
+        h('h3',null,cal.focus.title)),
+      h('div',{class:'lu-cal-flist'},
+        ...cal.focus.lines.map(ln=>h('div',{class:'lu-cal-frow'},
+          h('span',{class:'lu-cal-fn'},ln.name),
+          h('b',{class:'lu-cal-fv'},ln.val),
+          h('span',{class:'lu-cal-fe'},ln.expr)))),
+      cal.focus.note?h('div',{class:'lu-cal-fnote'},cal.focus.note):null));
+  }
+
+  cal.sections.forEach(sec=>{
+    const tbl=h('table',{class:'lu-cal-tbl'},
+      h('thead',null,h('tr',null,h('th',null,'显示指标'),h('th',null,'计算口径与公式'),h('th',null,'当前画板真实示例'))),
+      h('tbody',null,...sec.rows.map(r=>h('tr',null,
+        h('td',{class:'lu-cal-td-n'},r.name),
+        h('td',{class:'lu-cal-td-f'},r.formula),
+        h('td',{class:'lu-cal-td-e'},r.eg)))));
+    box.append(h('section',{class:'lu-cal-sec'+(sec.active?' active':'')},
+      h('h3',null,sec.title),
+      h('div',{class:'lu-cal-tbl-wrap'},tbl)));
+  });
+
+  MODAL_ON_CLOSE=()=>{
+    const s=$('#modal .modal-box');
+    if(s) s.classList.remove('lu-cal-sheet');
+  };
+  $('#modal').hidden=false;
 }
 
 /* ---------- 主入口：渲染「对阵」工作区 ---------- */
 function renderLineupTab(){
   const root=$('#lineupView'); if(!root) return;
   disposeLineupPkChart();
+  disposeLineupMatrixObservers();
+  if(!MODEL_PHOTOS_LOADED) loadModelPhotos().catch(()=>{});
   root.innerHTML='';
   if(!DS||!DS.cols||!DS.cols.MODEL){
     root.append(h('div',{class:'lu-empty compact'},h('h3',null,'当前数据缺少型号列')));
@@ -3400,7 +4575,7 @@ function renderLineupTab(){
     h('button',{class:'btn sm primary',onclick:()=>setLineupPresent(false)},'退出全屏')));
 
   // 主控制栏（精简两层：行1 阵容+范围+视图+演示导出；行2 按当前视图呈现矩阵或 PK 专属操作）
-  const presetSel=h('select',{class:'inp sm lu-preset-sel',title:'切换阵容',onchange:e=>{ LINEUP_ACTIVE=e.target.value; LINEUP_SEL.clear(); LINEUP_SPOTLIGHT=''; LINEUP_LENSES.clear(); LINEUP_LENS_OPEN=false; LINEUP_PK_ORDER=[]; LINEUP_PK_HIDDEN.clear(); saveLineups(); renderLineupTab(); }});
+  const presetSel=h('select',{class:'inp sm lu-preset-sel',title:'切换阵容',onchange:e=>{ LINEUP_ACTIVE=e.target.value; LINEUP_SEL.clear(); LINEUP_SPOTLIGHT=''; LINEUP_LENSES.clear(); LINEUP_LENS_OPEN=false; LINEUP_PK_ORDER=[]; LINEUP_PK_HIDDEN.clear(); LINEUP_STALE_BANNER=null; saveLineups(); renderLineupTab(); }});
   LINEUPS.forEach(x=>presetSel.append(h('option',{value:x.id,selected:x.id===lu.id},x.name)));
 
   const colOrdKey=luColOrderKey(lu);
@@ -3460,18 +4635,22 @@ function renderLineupTab(){
   const colSel=h('select',{class:'inp sm lu-axis-sel',title:subA?'选择一级列分组维度（列1）':'选择横轴（列）分类维度',onchange:e=>{
     const v=e.target.value;
     if(v===colA) return;
+    const lbl=AnyDLineup.axisLabelOf(v);
+    luPushUndo(`切换${subA?'列1':'横轴'}为${lbl}`);
     if(v===rowA){ lu.rowAxis=colA; }
     else if(subA&&v===subA){ lu.subColAxis=colA; }
     lu.colAxis=v; lu.axisMode=v;
-    saveLineups(); renderLineupTab();
+    luAfterDimensionChange(lu,`${subA?'列1':'横轴'}已切换为「${lbl}」`);
   }});
   const rowSel=h('select',{class:'inp sm lu-axis-sel',title:'选择纵轴（行）分类维度',onchange:e=>{
     const v=e.target.value;
     if(v===rowA) return;
+    const lbl=AnyDLineup.axisLabelOf(v);
+    luPushUndo(`切换纵轴为${lbl}`);
     if(v===colA){ lu.colAxis=rowA; lu.axisMode=rowA; }
     else if(subA&&v===subA){ lu.subColAxis=rowA; }
     lu.rowAxis=v;
-    saveLineups(); renderLineupTab();
+    luAfterDimensionChange(lu,`纵轴已切换为「${lbl}」`);
   }});
   availAxes.forEach(a=>{
     colSel.append(h('option',{value:a.id,selected:a.id===colA},`${subA?'列1':'横'}：${a.label}`));
@@ -3493,10 +4672,12 @@ function renderLineupTab(){
     const subSel=h('select',{id:'luSubColSel',class:'inp sm lu-axis-sel',title:'选择二级子列维度（列2）',onchange:e=>{
       const v=e.target.value;
       if(v===subA) return;
+      const lbl=AnyDLineup.axisLabelOf(v);
+      luPushUndo(`切换列2为${lbl}`);
       if(v===colA){ lu.colAxis=subA; lu.axisMode=subA; }
       else if(v===rowA){ lu.rowAxis=subA; }
       lu.subColAxis=v;
-      saveLineups(); renderLineupTab();
+      luAfterDimensionChange(lu,`列2已切换为「${lbl}」`);
     }});
     availAxes.forEach(a=>subSel.append(h('option',{value:a.id,selected:a.id===subA},`列2：${a.label}`)));
     const pickSubBtn=mkPickBtn('luPickSubBtn','subCol',subPicks,AnyDLineup.axisLabelOf(subA));
@@ -3504,8 +4685,7 @@ function renderLineupTab(){
     const clr3dBtn=h('button',{id:'lu3dClrBtn',type:'button',class:'btn sm ghost lu-3d-clr',title:'收起第3维，返回二维矩阵',onclick:()=>{
       luPushUndo('收起第3维');
       lu.subColAxis='';
-      saveLineups(); renderLineupTab();
-      luToastUndo('已恢复二维对阵视图');
+      luAfterDimensionChange(lu,'已恢复二维对阵视图');
     }},'×');
     subNodes=[sepBtn,subSel,pickSubBtn,clr3dBtn];
   }else{
@@ -3520,8 +4700,9 @@ function renderLineupTab(){
     class:'btn sm ghost lu-axis-swap',
     title:subA?'一键互换列1与纵轴':'一键互换横轴与纵轴',
     onclick:()=>{
+      luPushUndo('互换横纵轴');
       lu.colAxis=rowA; lu.axisMode=rowA; lu.rowAxis=colA;
-      saveLineups(); renderLineupTab();
+      luAfterDimensionChange(lu,'横纵轴已互换');
     },
   },'⇄');
   const axisPair=h('div',{class:'lu-axis-pair'+(subA?' is-3d':''),role:'group','aria-label':subA?'三维对阵轴设置':'横纵轴分类'},colSel,pickColBtn,...subNodes,swapAxisBtn,rowSel,pickRowBtn);
@@ -3530,7 +4711,15 @@ function renderLineupTab(){
   const priceBtn=hasPriceAxis?h('button',{id:'luPriceBtn',type:'button',class:'btn sm lu-price-btn',title:'调整价格步长、自定义分界点与空价位行处理',onclick:e=>openLineupPricePop(e.currentTarget,lu,mr,matrix)},luPriceBtnLabel(lu,matrix)):null;
   const bandInfoBtn=h('button',{id:'luBandInfoBtn',type:'button',class:'btn sm lu-bi-btn',title:'自由选择更换价格档 / 行头展示的指标内容与进度条',onclick:e=>openLineupBandInfoPop(e.currentTarget,lu)},luBandInfoBtnLabel(lu,matrix));
   const curPrefs=luCardPrefs();
-  const cardPrefsBtn=h('button',{id:'luCardPrefsBtn',type:'button',class:'btn sm lu-cp-btn'+(curPrefs.wireframe?'':' off'),title:'拖拽自定义卡片字段、行序、冰箱线框图与同比变化（Web 与 PPT 同步）',onclick:e=>openLineupCardPrefsPop(e.currentTarget,lu)},luCardBtnLabel(curPrefs));
+  const cardPrefsBtn=h('button',{id:'luCardPrefsBtn',type:'button',class:'btn sm lu-cp-btn'+(curPrefs.visualMode==='none'?' off':''),title:'拖拽自定义卡片字段、行序、产品实物图/线框图与同比变化（Web 与 PPT 同步）',onclick:e=>openLineupCardPrefsPop(e.currentTarget,lu)},luCardBtnLabel(curPrefs));
+  const pStats=luPhotoStats(matrix);
+  const photoLibBtn=h('button',{
+    id:'luPhotoLibBtn',
+    type:'button',
+    class:'btn sm lu-photo-btn'+(pStats.boardMatched?' has-photos':''),
+    title:`管理全局型号实物图库（本画板已配 ${pStats.boardMatched}/${pStats.boardTotal}，本机共 ${pStats.totalLib} 款；支持批量文件夹匹配、粘贴与导出缺图清单）`,
+    onclick:()=>openLineupPhotoModal(lu,matrix),
+  },pStats.boardMatched?`📷 实物图 ${pStats.boardMatched}/${pStats.boardTotal}`:'📷 实物图');
 
   const hasItems=lu.items.length>0;
   const seedBtn=h('button',{class:'btn sm',onclick:e=>menu(e.currentTarget,{title:hasItems?'自动选品（可撤销）':'自动初选'},hasItems?[
@@ -3599,6 +4788,7 @@ function renderLineupTab(){
         priceBtn,
         bandInfoBtn,
         cardPrefsBtn,
+        photoLibBtn,
         seedBtn,
         h('button',{type:'button',class:'btn sm',onclick:openLineupPicker},'＋ 添加型号'));
 
@@ -3613,8 +4803,7 @@ function renderLineupTab(){
       h('button',{type:'button',title:`清除${lbl}筛选`,onclick:()=>{
         luPushUndo(`清除${lbl}筛选`);
         lu.filters=normLineupFilters(lu.filters); lu.filters[k]=[];
-        saveLineups(); renderLineupTab();
-        luToastUndo(`已清除${lbl}筛选`);
+        luAfterDimensionChange(lu,`已清除${lbl}筛选`);
       }},'×')));
   }
   const activePickAxes=[
@@ -3632,8 +4821,7 @@ function renderLineupTab(){
         luPushUndo(`取消${axLbl}限选`);
         lu.axisPicks=normAxisPicks(lu.axisPicks);
         delete lu.axisPicks[axId];
-        saveLineups(); renderLineupTab();
-        luToastUndo(`已恢复${axLbl}不限`);
+        luAfterDimensionChange(lu,`已恢复${axLbl}不限`);
       }},'×')));
   });
   if(activePickAxes.length){
@@ -3668,8 +4856,7 @@ function renderLineupTab(){
     h('button',{type:'button',class:'link lu-fbar-clr',onclick:()=>{
       luPushUndo('清空全部筛选与限选');
       lu.filters=normLineupFilters(null); lu.focus=''; lu.axisPicks={}; lu.pickDenomMode='market';
-      saveLineups(); renderLineupTab();
-      luToastUndo('已清空对阵筛选与轴限选');
+      luAfterDimensionChange(lu,'已清空对阵筛选与轴限选');
     }},'清空全部')):null;
 
   const toolbar=h('div',{class:'lu-toolbar'},
@@ -3685,6 +4872,14 @@ function renderLineupTab(){
 
   if(LINEUP_VIEW==='pk') renderLineupPK(stage,lu,mr,matrix);
   else renderLineupMatrix(stage,lu,mr,matrix,hiddenCount,hiddenModels);
+
+  root.append(h('button',{
+    id:'luCaliberFab',
+    type:'button',
+    class:'lu-cal-fab',
+    title:'查看本对阵页面所有显示数字的计算口径与当前真实算式（也可直接点击列头或行头数字）',
+    onclick:()=>openLineupCaliberModal(lu,matrix,null),
+  },h('i',{class:'lu-cal-fab-ic','aria-hidden':'true'},'?'),h('span',null,'口径')));
 }
 
 /* ============================== 智小能联动：对阵指令（buildLineup / listLineups / exportLineup） ============================== */
@@ -3843,5 +5038,25 @@ ACTIONS.exportLineup=async c=>{
   if(formats.includes('png')){ const p=await exportLineupPng(lu,matrix,false); if(p) files.push(p); }
   if(formats.includes('xlsx')){ const p=await exportLineupExcel(lu,matrix); if(p) files.push(p); }
   return {name:lu.name,title:lu.title||lu.name,seriesCount:matrix.seriesCount,files};
+};
+ACTIONS.listMissingPhotos=c=>{
+  const lu=luFindByName(c&&c.name);
+  const {matrix}=luBuildCurrentMatrix(lu);
+  const stats=luPhotoStats(matrix);
+  const missing=luBuildMissingPhotosList(matrix);
+  return {
+    lineup:lu.name,
+    folder:LU_PHOTO_FOLDER,
+    boardTotal:stats.boardTotal,
+    boardMatched:stats.boardMatched,
+    libraryTotal:stats.totalLib,
+    missingCount:missing.length,
+    missing,
+  };
+};
+ACTIONS.importLineupPhotos=async c=>{
+  const res=await luSyncPhotosFromFolder({folder:(c&&c.folder)||LU_PHOTO_FOLDER, overwrite:!!(c&&c.overwrite), silent:true});
+  if(!$('#lineupView')?.hidden) renderLineupTab();
+  return Object.assign({folder:(c&&c.folder)||LU_PHOTO_FOLDER, libraryTotal:Object.keys(MODEL_PHOTOS).length}, res);
 };
 /* ===== END 08-lineup.js ===== */
