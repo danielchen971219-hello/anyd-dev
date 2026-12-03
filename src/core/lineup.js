@@ -585,7 +585,7 @@ const DEFAULT_CARD_PREFS = {
   showOppGaps: false,
   pptMaxPerCell: 3,
   pptWeightedCols: true,
-  pptFitMode: 'single',
+  pptFitMode: 'canvas',
   pptAutoRowPaginate: false,
 };
 
@@ -599,7 +599,7 @@ function normCardPrefs(raw){
     if(k !== 'model' && !rest.includes(k)) rest.push(k);
   }
   const fields = ['model', ...rest].slice(0, CARD_FIELD_MAX);
-  const pptFitMode = ['single', 'multi'].includes(r.pptFitMode) ? r.pptFitMode : 'single';
+  const pptFitMode = ['canvas', 'single', 'multi'].includes(r.pptFitMode) ? r.pptFitMode : 'canvas';
   const hasExplicitVm = ['photo_wf', 'photo', 'wf', 'none'].includes(r.visualMode);
   const visualMode = hasExplicitVm ? r.visualMode : (r.wireframe === false ? 'none' : 'photo_wf');
   const wireframe = hasExplicitVm ? (visualMode === 'photo_wf' || visualMode === 'wf') : (r.wireframe !== false);
@@ -1315,7 +1315,7 @@ function autoPickTopPerCell(allRows, opt){
   const bands = Array.isArray(opt.bands) && opt.bands.length ? opt.bands : getPriceBands(opt.priceConfig || opt.ladder || 'standard', opt.rulesetBands, allRows);
   const perCell = Math.max(1, Math.min(4, Number(opt.perCell) || 1));
   const rankBy = opt.rankBy || 'both'; // 'units' | 'eur' | 'both'
-  const maxCols = Number(opt.maxCols) || (colAxis === 'price' ? 12 : (colAxis === 'fb_segg' ? 10 : 8));
+  const maxCols = opt.unlimitedCols ? Infinity : (Number(opt.maxCols) || (colAxis === 'price' ? 12 : (colAxis === 'fb_segg' ? 10 : 8)));
   const maxRows = Number(opt.maxRows) || (rowAxis === 'price' ? 30 : 12);
   const pickColSet = toPickSet(opt.pickColKeys);
   const pickSubSet = subColAxis ? toPickSet(opt.pickSubKeys) : null;
@@ -1356,9 +1356,9 @@ function autoPickTopPerCell(allRows, opt){
 
   let keepCols;
   if(subColAxis){
-    // 3D 智能均衡配额：若用户指定了列1/列2定向对象，严格按选定项不截断；否则默认 Top 4 × Top 3（关注置顶）
-    const maxSuper = Number(opt.maxSuperCols) || (opt.hasSuperFilter ? 99 : 4);
-    const maxSub = Number(opt.maxSubCols) || (opt.hasSubFilter ? 99 : 3);
+    // 3D 智能均衡配额：若用户指定了列1/列2定向对象或开启无限列，严格按选定/全量项不截断；否则默认 Top 4 × Top 3（关注置顶）
+    const maxSuper = opt.unlimitedCols ? Infinity : (Number(opt.maxSuperCols) || (opt.hasSuperFilter ? 99 : 4));
+    const maxSub = opt.unlimitedCols ? Infinity : (Number(opt.maxSubCols) || (opt.hasSubFilter ? 99 : 3));
     const keepSupers = pickColSet
       ? new Set([...superTotals.values()].filter(s => matchAxisPick(s, pickColSet, colAxis)).map(s => s.key))
       : new Set(sortAxisItems([...superTotals.values()], colAxis, opt.focusValue).slice(0, maxSuper).map(s => s.key));
@@ -1437,6 +1437,7 @@ function buildMatrix(items, allScopeRows, opt){
   const pickColSet = toPickSet(opt.pickColKeys);
   const pickSubSet = subColAxis ? toPickSet(opt.pickSubKeys) : null;
   const pickRowSet = toPickSet(opt.pickRowKeys);
+  const extraColSet = opt.extraColKeys ? new Set([...opt.extraColKeys].map(s => String(s || '').trim()).filter(Boolean)) : null;
   const pickDenomMode = opt.pickDenomMode === 'picked' ? 'picked' : 'market';
   const hasAnyPicks = !!(pickColSet || pickSubSet || pickRowSet);
   const hasPricePick = !!((colAxis === 'price' && pickColSet) || (subColAxis === 'price' && pickSubSet) || (rowAxis === 'price' && pickRowSet));
@@ -1529,8 +1530,10 @@ function buildMatrix(items, allScopeRows, opt){
 
   let activeCols;
   const usedSupers = subColAxis ? new Set([...colMap.values()].filter(c => usedCols.has(c.key)).map(c => c.superKey)) : null;
+  const isExtraCol = c => !!(extraColSet && (extraColSet.has(c.key) || (subColAxis && c.superKey && extraColSet.has(c.superKey))));
   const rawActiveCols = (pickColSet || pickSubSet)
     ? [...colMap.values()].filter(c => {
+        if(isExtraCol(c)) return true;
         const okCol = !pickColSet || matchAxisPick(subColAxis ? c.superMeta : c, pickColSet, colAxis);
         const okSub = !pickSubSet || matchAxisPick(c.subMeta, pickSubSet, subColAxis);
         if(!okCol || !okSub) return false;
@@ -1539,7 +1542,7 @@ function buildMatrix(items, allScopeRows, opt){
         if(pickColSet && !pickSubSet) return !usedCols.size || usedCols.has(c.key);
         return !usedSupers.size || usedSupers.has(c.superKey);
       })
-    : [...colMap.values()].filter(c => usedCols.has(c.key));
+    : [...colMap.values()].filter(c => usedCols.has(c.key) || isExtraCol(c));
   if(subColAxis){
     // 3D 分层排序：先按一级分组（colAxis）排序，再在每个一级组内按二级子列（subColAxis，关注对象置顶）排序
     const bySuper = new Map();

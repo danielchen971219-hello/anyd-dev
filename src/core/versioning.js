@@ -19,6 +19,6 @@ function sha256(input){
 }
 async function digest(bytes){if(globalThis.crypto?.subtle){const b=await crypto.subtle.digest('SHA-256',bytes);return [...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,'0')).join('');}return sha256(bytes);}
 async function data(meta,bytes){return sha256(stable({n:meta.n,ym:meta.ym,cols:meta.cols})+'|'+await digest(bytes));}
-const APP='4.23.0';
+const APP='4.24.0';
 const api={app:APP,stable,sha256,data};if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.AnyDVersion=api;
 })(globalThis);

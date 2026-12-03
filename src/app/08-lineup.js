@@ -36,12 +36,122 @@ const LU_INFO_CACHE={sig:'',map:new Map()};
 const LU_UNDO=[], LU_REDO=[];
 const LU_PHOTO_IDB_KEY='anyd_model_photos_v1';
 const LU_PHOTO_ASSET_PREFIX='anyd_photo_v2:';
+const LU_PHOTO_DIR_KEY='anyd_photo_dir_v1';
 const LU_PHOTO_FOLDER='AnyD数据/产品图库';
 const LU_PHOTO_URL_CACHE=new Map();
 const LU_PHOTO_URL_CAP=16;
 let MODEL_PHOTOS={};
 let MODEL_PHOTOS_LOADED=false;
 let LU_PHOTO_TRIM_WHITE=false;
+let PHOTO_DIR_HANDLE=null;
+let PHOTO_FS=null;
+let PHOTO_DIR_NAME='';
+let PHOTO_DIR_NEEDS_PERM=false;
+
+async function luSavePhotoDirHandle(dir){
+  try{
+    if(typeof window!=='undefined'&&window.__ANYD_DESKTOP__?.saveDirHandle) await window.__ANYD_DESKTOP__.saveDirHandle(LU_PHOTO_DIR_KEY,dir);
+    else if(typeof indexedDB!=='undefined'&&typeof idb!=='undefined') await idb.set(LU_PHOTO_DIR_KEY,dir);
+  }catch{}
+}
+async function luLoadPhotoDirHandle(){
+  try{
+    if(typeof window!=='undefined'&&window.__ANYD_DESKTOP__?.loadDirHandle) return await window.__ANYD_DESKTOP__.loadDirHandle(LU_PHOTO_DIR_KEY);
+    if(typeof indexedDB!=='undefined'&&typeof idb!=='undefined') return await idb.get(LU_PHOTO_DIR_KEY);
+  }catch{}
+  return null;
+}
+async function luClearPhotoDirHandle(){
+  try{
+    if(typeof window!=='undefined'&&window.__ANYD_DESKTOP__?.saveDirHandle) await window.__ANYD_DESKTOP__.saveDirHandle(LU_PHOTO_DIR_KEY,null);
+    else if(typeof indexedDB!=='undefined'&&typeof idb!=='undefined') await idb.del(LU_PHOTO_DIR_KEY);
+  }catch{}
+}
+function luAttachPhotoDirHandle(dir){
+  PHOTO_DIR_HANDLE=dir||null;
+  PHOTO_DIR_NAME=dir&&dir.name?String(dir.name):'';
+  PHOTO_FS=(dir&&typeof AnyDBrowserRuntime!=='undefined'&&AnyDBrowserRuntime.FolderFS)?new AnyDBrowserRuntime.FolderFS(dir):null;
+  PHOTO_DIR_NEEDS_PERM=false;
+  return !!PHOTO_FS;
+}
+async function luRestorePhotoDirSilent(){
+  const dir=await luLoadPhotoDirHandle();
+  if(!dir) return false;
+  let perm='granted';
+  try{ if(typeof dir.queryPermission==='function') perm=await dir.queryPermission({mode:'read'}); }catch{ perm='prompt'; }
+  if(perm==='granted') return luAttachPhotoDirHandle(dir);
+  PHOTO_DIR_HANDLE=dir;
+  PHOTO_DIR_NAME=dir.name?String(dir.name):'本地图库';
+  PHOTO_FS=null;
+  PHOTO_DIR_NEEDS_PERM=true;
+  return false;
+}
+async function luMountPhotoFolder(reuseSaved){
+  let dir=null;
+  if(reuseSaved&&PHOTO_DIR_HANDLE){
+    const perm=typeof PHOTO_DIR_HANDLE.requestPermission==='function'
+      ?await PHOTO_DIR_HANDLE.requestPermission({mode:'read'})
+      :'granted';
+    if(perm!=='granted') throw new Error('未获得该图库文件夹的读取授权');
+    dir=PHOTO_DIR_HANDLE;
+  }else{
+    if(typeof window==='undefined'||typeof window.showDirectoryPicker!=='function'){
+      throw new Error('当前浏览器不支持挂载本地文件夹，请使用拖入或「选择图片文件夹」');
+    }
+    dir=await window.showDirectoryPicker({id:'anyd-photo-library',mode:'read'});
+    await luSavePhotoDirHandle(dir);
+  }
+  luAttachPhotoDirHandle(dir);
+  const res=await luSyncPhotosFromFolder({fs:PHOTO_FS,folder:'',sourceRoot:'photoDir',overwrite:false,silent:true});
+  return Object.assign({name:PHOTO_DIR_NAME},res);
+}
+async function luUnmountPhotoFolder(){
+  PHOTO_DIR_HANDLE=null;
+  PHOTO_FS=null;
+  PHOTO_DIR_NAME='';
+  PHOTO_DIR_NEEDS_PERM=false;
+  await luClearPhotoDirHandle();
+}
+function luAllocPhotoViewSlot(views,desiredId,desiredLabel,filePath,sourceRoot){
+  const rootTag=String(sourceRoot||'');
+  const fp=String(filePath||'');
+  if(fp){
+    const sameFile=views.find(v=>v.file===fp&&String(v.root||'')===rootTag);
+    if(sameFile) return {id:sameFile.id,label:sameFile.label,reused:true};
+  }
+  const baseId=String(desiredId||'closed');
+  if(!views.some(v=>v.id===baseId)) return {id:baseId,label:luPhotoViewLabel(baseId,desiredLabel),reused:false};
+  let n=2;
+  while(views.some(v=>v.id==='view_'+n)) n++;
+  const nextId='view_'+n;
+  return {id:nextId,label:luPhotoViewLabel(nextId),reused:false};
+}
+async function luCollectDroppedFiles(dt){
+  if(!dt) return [];
+  const items=dt.items?[...dt.items]:[];
+  const entries=items.map(it=>typeof it.webkitGetAsEntry==='function'?it.webkitGetAsEntry():null).filter(Boolean);
+  if(!entries.length) return dt.files?[...dt.files]:[];
+  const out=[];
+  const walk=async(ent,depth)=>{
+    if(!ent||depth>32) return;
+    if(ent.isFile){
+      const f=await new Promise(res=>{ try{ ent.file(res,()=>res(null)); }catch{ res(null); } });
+      if(f) out.push(f);
+    }else if(ent.isDirectory){
+      const reader=ent.createReader();
+      while(true){
+        const batch=await new Promise(res=>{ try{ reader.readEntries(res,()=>res([])); }catch{ res([]); } });
+        if(!batch||!batch.length) break;
+        for(const child of batch){
+          if(!child.name||child.name.startsWith('.')) continue;
+          await walk(child,depth+1);
+        }
+      }
+    }
+  };
+  for(const ent of entries) await walk(ent,0);
+  return out;
+}
 
 function luPhotoViewPresets(){
   return (typeof AnyDLineup!=='undefined'&&AnyDLineup.PHOTO_VIEW_PRESETS)||[
@@ -69,6 +179,7 @@ function luNormPhotoEntry(entry){
     id:String(v.id),
     label:luPhotoViewLabel(v.id,v.label),
     file:String(v.file||''),
+    root:String(v.root||''),
     w:Number(v.w)||0,
     h:Number(v.h)||0,
     updatedAt:v.updatedAt||entry.updatedAt||'',
@@ -265,15 +376,20 @@ async function luGetPhotoViewBlobOrUrl(model,viewId){
     }catch{}
   }
   const vMeta=entry&&entry.views.find(v=>v.id===vid);
-  if(vMeta&&vMeta.file&&typeof WEB!=='undefined'&&WEB&&WEB.fs){
-    try{
-      const bytes=await WEB.fs.bytes(`${LU_PHOTO_FOLDER}/${vMeta.file}`);
-      const ext=(vMeta.file.split('.').pop()||'jpg').toLowerCase();
-      const mime=ext==='png'?'image/png':(ext==='webp'?'image/webp':'image/jpeg');
-      const val=typeof Blob!=='undefined'?new Blob([bytes],{type:mime}):luBytesToDataUrl(bytes,ext==='png'?'png':(ext==='webp'?'webp':'jpg'));
-      await luPutPhotoAsset(key,vid,val);
-      return val;
-    }catch{}
+  if(vMeta&&vMeta.file){
+    const useExt=vMeta.root==='photoDir';
+    const fs=useExt?PHOTO_FS:(typeof WEB!=='undefined'&&WEB&&WEB.fs?WEB.fs:null);
+    const relPath=useExt?vMeta.file:`${LU_PHOTO_FOLDER}/${vMeta.file}`;
+    if(fs){
+      try{
+        const bytes=await fs.bytes(relPath);
+        const ext=(vMeta.file.split('.').pop()||'jpg').toLowerCase();
+        const mime=ext==='png'?'image/png':(ext==='webp'?'image/webp':'image/jpeg');
+        const val=typeof Blob!=='undefined'?new Blob([bytes],{type:mime}):luBytesToDataUrl(bytes,ext==='png'?'png':(ext==='webp'?'webp':'jpg'));
+        await luPutPhotoAsset(key,vid,val);
+        return val;
+      }catch{}
+    }
   }
   if(entry&&entry.dataUrl&&vid===entry.coverViewId) return entry.dataUrl;
   return null;
@@ -343,7 +459,8 @@ async function loadModelPhotos(){
       if(saved&&typeof saved==='object') MODEL_PHOTOS=Object.assign({},saved,MODEL_PHOTOS);
     }catch(e){ console.warn('读取型号图库失败',e); }
   }
-  if(typeof WEB!=='undefined'&&WEB&&WEB.fs){
+  await luRestorePhotoDirSilent();
+  if((typeof WEB!=='undefined'&&WEB&&WEB.fs)||PHOTO_FS){
     try{ await luSyncPhotosFromFolder({silent:true}); }catch{}
   }
   if(!$('#lineupView')?.hidden) renderLineupTab();
@@ -506,6 +623,7 @@ async function luSetModelPhotoView(model,brand,viewId,viewLabel,photo,opt){
     id:vid,
     label:lbl,
     file:diskFile||(idx>=0?views[idx].file:''),
+    root:String(opt.sourceRoot||(idx>=0?views[idx].root:'')||''),
     w:Number(photo.hiW||photo.w)||0,
     h:Number(photo.hiH||photo.h)||0,
     updatedAt:now,
@@ -577,7 +695,7 @@ async function luDeleteModelPhotoView(model,viewId,opt){
   const hit=entry.views.find(v=>v.id===vid);
   if(!hit) return false;
   await luDelPhotoAsset(key,vid);
-  if(!opt.skipFs&&typeof WEB!=='undefined'&&WEB&&WEB.fs){
+  if(!opt.skipFs&&hit.root!=='photoDir'&&typeof WEB!=='undefined'&&WEB&&WEB.fs){
     const stem=luSafePhotoFileStem(entry.model||model);
     const toRm=new Set();
     if(hit.file) toRm.add(hit.file);
@@ -625,12 +743,12 @@ async function luDeleteModelPhoto(model,opt){
   for(const [ak,av] of Object.entries(MODEL_PHOTOS)){ if(av&&av.aliasOf===key) delete MODEL_PHOTOS[ak]; }
   for(const v of entry.views){
     await luDelPhotoAsset(key,v.id);
-    if(!opt.skipFs&&typeof WEB!=='undefined'&&WEB&&WEB.fs&&v.file){
+    if(!opt.skipFs&&v.root!=='photoDir'&&typeof WEB!=='undefined'&&WEB&&WEB.fs&&v.file){
       WEB.fs.remove(`${LU_PHOTO_FOLDER}/${v.file}`).catch(()=>{});
     }
   }
   if(!opt.skipSave) await saveModelPhotos();
-  if(!opt.skipFs&&typeof WEB!=='undefined'&&WEB&&WEB.fs){
+  if(!opt.skipFs&&entry.views.some(v=>v.root!=='photoDir')&&typeof WEB!=='undefined'&&WEB&&WEB.fs){
     const stem=luSafePhotoFileStem(entry.model||model);
     for(const ext of ['png','jpg','jpeg','webp']){
       WEB.fs.remove(`${LU_PHOTO_FOLDER}/${stem}.${ext}`).catch(()=>{});
@@ -660,8 +778,10 @@ async function luImportPhotoFiles(fileList,lu,opt){
     const hit=AnyDLineup.matchPhotoFilename(f.name,cands);
     const compressed=await luCompressImageBlob(f,{maxSide:480,hiResMaxSide:1280,trimWhite:!!opt.trimWhite});
     if(hit){
-      await luSetModelPhotoView(hit.model,hit.brand,hit.viewId||'closed',hit.viewLabel||'',compressed,{skipSave:true,source:'batch',skipFs:!!opt.skipFs});
-      matched.push({file:f.name, model:hit.model, brand:hit.brand, viewId:hit.viewId||'closed', viewLabel:hit.viewLabel||'关门正面', confidence:hit.confidence, dataUrl:compressed.dataUrl});
+      const existing=luGetModelPhotoEntry(hit.model);
+      const slot=luAllocPhotoViewSlot(existing?existing.views:[],hit.viewId||'closed',hit.viewLabel||'',f.name,'');
+      await luSetModelPhotoView(hit.model,hit.brand,slot.id,slot.label,compressed,{skipSave:true,source:'batch',skipFs:!!opt.skipFs});
+      matched.push({file:f.name, model:hit.model, brand:hit.brand, viewId:slot.id, viewLabel:slot.label, confidence:hit.confidence, dataUrl:compressed.dataUrl});
     }else{
       unmatched.push({file:f.name, dataUrl:compressed.dataUrl, hiResBlob:compressed.hiResBlob, hiResDataUrl:compressed.hiResDataUrl, w:compressed.w, h:compressed.h, hiW:compressed.hiW, hiH:compressed.hiH});
     }
@@ -671,15 +791,32 @@ async function luImportPhotoFiles(fileList,lu,opt){
 }
 async function luSyncPhotosFromFolder(opt){
   opt=opt||{};
-  if(typeof WEB==='undefined'||!WEB||!WEB.fs) return {scanned:0,matched:0,added:0};
-  const folder=opt.folder||LU_PHOTO_FOLDER;
+  // 未指定 fs 时：依次同步工作文件夹与已关联的外部本地图库文件夹
+  if(!opt.fs){
+    let scanned=0, matched=0, added=0;
+    const hasWs=typeof WEB!=='undefined'&&WEB&&WEB.fs;
+    if(hasWs){
+      const r1=await luSyncPhotosFromFolder(Object.assign({},opt,{fs:WEB.fs,folder:opt.folder!=null?opt.folder:LU_PHOTO_FOLDER,sourceRoot:'',silent:true}));
+      scanned+=r1.scanned; matched+=r1.matched; added+=r1.added;
+    }
+    if(!opt.onlyWorkspace&&opt.folder==null&&PHOTO_FS){
+      const r2=await luSyncPhotosFromFolder(Object.assign({},opt,{fs:PHOTO_FS,folder:'',sourceRoot:'photoDir',silent:true}));
+      scanned+=r2.scanned; matched+=r2.matched; added+=r2.added;
+    }
+    if(!opt.silent&&added) toast(`已同步 ${added} 款产品实物图`);
+    return {scanned, matched, added};
+  }
+  const fs=opt.fs;
+  const folder=opt.folder!=null?String(opt.folder):'';
+  const sourceRoot=String(opt.sourceRoot||'');
+  const relPath=n=>folder?`${folder}/${n}`:n;
   let names=[];
   try{
-    names=typeof WEB.fs.listFilesRecursive==='function'
-      ?await WEB.fs.listFilesRecursive(folder)
-      :await WEB.fs.list(folder);
+    names=typeof fs.listFilesRecursive==='function'
+      ?await fs.listFilesRecursive(folder,32)
+      :await fs.list(folder);
   }catch{ return {scanned:0,matched:0,added:0}; }
-  const imgNames=names.filter(n=>/\.(png|jpe?g|webp)$/i.test(n));
+  const imgNames=names.filter(n=>/\.(png|jpe?g|webp|gif|bmp|avif|jfif)$/i.test(n));
   if(!imgNames.length) return {scanned:0,matched:0,added:0};
   const cands=luAllModelCandidates(activeLineup());
   const byModel=new Map();
@@ -694,32 +831,34 @@ async function luSyncPhotosFromFolder(opt){
   }
   const vOrd={closed:0,open:1,side:2,detail:3};
   for(const [key,grp] of byModel){
-    grp.items.sort((a,b)=>(a.viewId in vOrd?vOrd[a.viewId]:99)-(b.viewId in vOrd?vOrd[b.viewId]:99));
+    grp.items.sort((a,b)=>((a.viewId in vOrd?vOrd[a.viewId]:99)-(b.viewId in vOrd?vOrd[b.viewId]:99))||a.name.localeCompare(b.name));
     const prevRaw=MODEL_PHOTOS[key];
     const prev=prevRaw&&!prevRaw.aliasOf?luNormPhotoEntry(prevRaw):null;
     const views=prev?prev.views.slice():[];
     const now=new Date().toISOString();
     let newViewMeta=false;
     for(const it of grp.items){
-      const ex=views.find(v=>v.id===it.viewId);
-      if(!ex){
-        views.push({id:it.viewId,label:it.viewLabel,file:it.name,w:0,h:0,updatedAt:now});
-        newViewMeta=true;
-      }else if(ex.file!==it.name){
-        ex.file=it.name;
+      const slot=luAllocPhotoViewSlot(views,it.viewId,it.viewLabel,it.name,sourceRoot);
+      it.assignedViewId=slot.id;
+      it.assignedViewLabel=slot.label;
+      if(slot.reused){
+        const ex=views.find(v=>v.id===slot.id);
+        if(ex&&(ex.file!==it.name||String(ex.root||'')!==sourceRoot)){ ex.file=it.name; ex.root=sourceRoot; newViewMeta=true; }
+      }else{
+        views.push({id:slot.id,label:slot.label,file:it.name,root:sourceRoot,w:0,h:0,updatedAt:now});
         newViewMeta=true;
       }
-      if(opt.overwrite) await luDelPhotoAsset(key,it.viewId);
+      if(opt.overwrite) await luDelPhotoAsset(key,slot.id);
     }
     const sortedViews=luSortPhotoViews(views);
     const coverVid=(prev&&prev.coverViewId&&sortedViews.some(v=>v.id===prev.coverViewId))
       ?prev.coverViewId
       :(sortedViews.find(v=>v.id==='closed')||sortedViews[0]).id;
-    const coverItem=grp.items.find(it=>it.viewId===coverVid)||grp.items[0];
+    const coverItem=grp.items.find(it=>it.assignedViewId===coverVid)||grp.items[0];
     const needCoverRead=!prev||!prev.dataUrl||!!opt.overwrite;
     if(needCoverRead&&coverItem){
       try{
-        const bytes=await WEB.fs.bytes(`${folder}/${coverItem.name}`);
+        const bytes=await fs.bytes(relPath(coverItem.name));
         const ext=(coverItem.name.split('.').pop()||'jpg').toLowerCase();
         const mime=ext==='png'?'image/png':(ext==='webp'?'image/webp':'image/jpeg');
         const rawUrl=luBytesToDataUrl(bytes,ext==='png'?'png':(ext==='webp'?'webp':'jpg'));
@@ -728,16 +867,16 @@ async function luSyncPhotosFromFolder(opt){
           thumb=await luCompressImageBlob(new Blob([bytes],{type:mime}),{maxSide:480});
         }
         const hiVal=typeof Blob!=='undefined'?new Blob([bytes],{type:mime}):rawUrl;
-        await luPutPhotoAsset(key,coverItem.viewId,hiVal);
+        await luPutPhotoAsset(key,coverItem.assignedViewId,hiVal);
         MODEL_PHOTOS[key]={
           model:grp.model,
           brand:grp.brand||(prev&&prev.brand)||'',
           dataUrl:thumb.dataUrl,
-          coverViewId:coverItem.viewId,
+          coverViewId:coverItem.assignedViewId,
           w:thumb.w||0,
           h:thumb.h||0,
           views:sortedViews,
-          source:'folder',
+          source:sourceRoot==='photoDir'?'photoDir':'folder',
           updatedAt:now,
         };
         added++;
@@ -750,7 +889,7 @@ async function luSyncPhotosFromFolder(opt){
     }
   }
   if(dirty) await saveModelPhotos();
-  if(!opt.silent&&added) toast(`已从工作文件夹同步 ${added} 款产品实物图`);
+  if(!opt.silent&&added) toast(`已从图库文件夹同步 ${added} 款产品实物图`);
   return {scanned:imgNames.length, matched, added};
 }
 function luPhotoStats(matrix){
@@ -934,7 +1073,7 @@ function luCopyBrandMissingJson(items,titleTag){
   const payload=JSON.stringify({
     folder:LU_PHOTO_FOLDER,
     scope:titleTag||'全库品牌',
-    note:'按 closedFile（关门正面）与 openFile（开门内部）路径存入 AnyD数据/产品图库/（支持按品牌建子文件夹），在工作台点「同步工作文件夹」自动懒加载上墙。',
+    note:'将产品实拍图按型号名保存至本地图库文件夹（任意子目录结构均可，无需区分路径），在工作台关联该图库文件夹或同步工作文件夹即可按文件名自动匹配上墙。',
     count:items.length,
     models:items,
   },null,2);
@@ -971,7 +1110,7 @@ function luCopyMissingPhotosJson(lu,matrix){
   if(!list.length){ toast('当前画板所有型号均已配齐实物图'); return; }
   const payload=JSON.stringify({
     folder:LU_PHOTO_FOLDER,
-    note:'将正面产品实拍图按 suggestedFile 命名保存到工作文件夹 AnyD数据/产品图库/ 后，在对阵页点「从工作文件夹同步」即可自动上墙。',
+    note:'将产品实拍图按型号名放入本地图库文件夹（任意子目录结构均可，无需区分路径），在工作台关联该文件夹或同步工作文件夹即可自动匹配上墙。',
     count:list.length,
     models:list,
   },null,2);
@@ -1270,6 +1409,11 @@ function luColOrderKey(lu){
   const colA=luColAxis(lu), subA=luSubColAxis(lu);
   return subA?`${colA}__${subA}`:colA;
 }
+function luExtraColsFor(lu){
+  const k=luColOrderKey(lu);
+  const arr=lu&&lu.extraCols&&lu.extraCols[k];
+  return Array.isArray(arr)?arr:[];
+}
 function luAxisFiltered(lu,axis){
   const f=normLineupFilters(lu&&lu.filters);
   if(axis==='fb') return f.fb.length>0;
@@ -1342,7 +1486,7 @@ function makeDefaultLineup(name){
     ladder:'step', priceConfig:{mode:'step', step:100, min:null, max:null},
     market:'ALL', period:defPer, focus:'', filters:normLineupFilters(null),
     axisPicks:{}, seedRule:{perCell:1, rankBy:'both'}, pickDenomMode:'market',
-    bandInfo:luBandInfo(null), colOrder:{},
+    bandInfo:luBandInfo(null), colOrder:{}, extraCols:{},
     hideEmptyRows:em!=='all', emptyRowsMode:em, items:[], updatedAt:new Date().toISOString(),
   };
 }
@@ -1360,6 +1504,10 @@ function loadLineups(){
     const colOrder={};
     if(x.colOrder&&typeof x.colOrder==='object'){
       for(const [k,v] of Object.entries(x.colOrder)) if(Array.isArray(v)&&v.length) colOrder[k]=v.map(String);
+    }
+    const extraCols={};
+    if(x.extraCols&&typeof x.extraCols==='object'){
+      for(const [k,v] of Object.entries(x.extraCols)) if(Array.isArray(v)&&v.length) extraCols[k]=[...new Set(v.map(String).filter(Boolean))];
     }
     const validAxes=new Set(AnyDLineup.LINEUP_AXES.map(a=>a.id));
     const colA=validAxes.has(x.colAxis)?x.colAxis:(validAxes.has(x.axisMode)?x.axisMode:'fb_segg');
@@ -1381,6 +1529,7 @@ function loadLineups(){
       pickDenomMode:x.pickDenomMode==='picked'?'picked':'market',
       bandInfo:x.bandInfo?AnyDLineup.normBandInfo(x.bandInfo):null,
       colOrder,
+      extraCols,
       hideEmptyRows:x.hideEmptyRows!==false,
       emptyRowsMode:['trim','hide','all'].includes(x.emptyRowsMode)?x.emptyRowsMode:undefined,
       items:x.items.filter(it=>it&&(Array.isArray(it.members)&&it.members.length||it.model)).map(it=>({
@@ -1586,6 +1735,7 @@ function luBuildCurrentMatrix(lu){
       emptyRowsMode:luEmptyRowsMode(lu),
       focusValue:focusVal,
       colOrder:lu.colOrder&&lu.colOrder[luColOrderKey(lu)],
+      extraColKeys:luExtraColsFor(lu),
       enrichFn:m=>{ const inf=luInfoCached(m,lu); return inf?inf.attr:{}; },
       photoFn:(m,b)=>luGetModelPhoto(m,b),
     });
@@ -2706,15 +2856,61 @@ function openLineupPhotoModal(lu,matrix){
     const {allData, flt}=getBrandFiltered();
     const allPct=allData.totalU>0?Math.round(allData.coveredU/allData.totalU*100):0;
     const hasFolder=typeof WEB!=='undefined'&&WEB&&WEB.fs;
+    const canPickDir=typeof window!=='undefined'&&typeof window.showDirectoryPicker==='function';
+
+    const photoDirActs=[];
+    if(PHOTO_FS){
+      photoDirActs.push(
+        h('button',{type:'button',class:'btn sm',title:`递归扫描已关联图库「${PHOTO_DIR_NAME}」内所有图片（只读，不修改原文件）`,onclick:async()=>{
+          const r=await luSyncPhotosFromFolder({fs:PHOTO_FS,folder:'',sourceRoot:'photoDir',overwrite:true,silent:true});
+          lastSummary=`图库「${PHOTO_DIR_NAME}」递归扫描 ${r.scanned} 张，匹配 ${r.matched} 张（新增/更新 ${r.added} 款）`;
+          toast(lastSummary);
+          bumpPhotos();
+          renderLineupTab();
+          draw();
+        }},`📁 ${PHOTO_DIR_NAME||'本地图库'} · 🔄`),
+        h('button',{type:'button',class:'btn sm ghost',title:'断开已关联的本地图库文件夹（不删除任何本地文件）',onclick:async()=>{
+          await luUnmountPhotoFolder();
+          lastSummary='已断开本地图库文件夹关联';
+          toast(lastSummary);
+          draw();
+        }},'断开'));
+    }else if(PHOTO_DIR_NEEDS_PERM){
+      photoDirActs.push(
+        h('button',{type:'button',class:'btn sm',title:`恢复对本地图库「${PHOTO_DIR_NAME}」的只读授权并同步`,onclick:async()=>{
+          try{
+            const r=await luMountPhotoFolder(true);
+            lastSummary=`已恢复图库「${r.name}」：扫描 ${r.scanned} 张，匹配 ${r.matched} 张（新增 ${r.added} 款）`;
+            toast(lastSummary);
+            bumpPhotos();
+            renderLineupTab();
+            draw();
+          }catch(e){ if(e&&e.name!=='AbortError') toast('恢复授权失败：'+(e.message||e)); }
+        }},`🔓 恢复图库「${PHOTO_DIR_NAME||'本地'}」`),
+        h('button',{type:'button',class:'btn sm ghost',title:'取消记住该图库文件夹',onclick:async()=>{ await luUnmountPhotoFolder(); draw(); }},'×'));
+    }else if(canPickDir){
+      photoDirActs.push(
+        h('button',{type:'button',class:'btn sm',title:'选择电脑上任意存放产品图的文件夹（只读挂载、不限目录深度、按文件名匹配型号）',onclick:async()=>{
+          try{
+            const r=await luMountPhotoFolder(false);
+            lastSummary=`已关联本地图库「${r.name}」：扫描 ${r.scanned} 张，匹配 ${r.matched} 张（新增 ${r.added} 款）`;
+            toast(lastSummary);
+            bumpPhotos();
+            renderLineupTab();
+            draw();
+          }catch(e){ if(e&&e.name!=='AbortError') toast('关联图库失败：'+(e.message||e)); }
+        }},'🔗 关联本地图库'));
+    }
 
     const head=h('div',{class:'lu-cal-hd'},
       h('div',{class:'lu-cal-ht'},
         h('h2',null,'产品实物图库（全局共享 · Web / PNG / PPTX / 报告同步）'),
         h('p',{class:'note'},`本画板 ${stats.boardMatched}/${stats.boardTotal} 款 · 图库累计 ${stats.totalLib} 款（${stats.uniqueSets} 套独立图${stats.aliasCount?` + ${stats.aliasCount} 款同系共享`:''}）· 全库销量覆盖 ${allPct}%`)),
       h('div',{class:'lu-cal-hacts'},
-        hasFolder?h('button',{type:'button',class:'btn sm',title:`递归扫描 ${LU_PHOTO_FOLDER}/ 及各品牌子文件夹中的图片`,onclick:async()=>{
+        ...photoDirActs,
+        hasFolder?h('button',{type:'button',class:'btn sm',title:`递归扫描 ${LU_PHOTO_FOLDER}/ 及任意层级子文件夹中的图片`,onclick:async()=>{
           const r=await luSyncPhotosFromFolder({overwrite:true});
-          lastSummary=`工作文件夹递归扫描 ${r.scanned} 张，匹配 ${r.matched} 款（新增/更新 ${r.added} 款）`;
+          lastSummary=`图库递归扫描 ${r.scanned} 张，匹配 ${r.matched} 张（新增/更新 ${r.added} 款）`;
           toast(lastSummary);
           bumpPhotos();
           renderLineupTab();
@@ -2747,8 +2943,8 @@ function openLineupPhotoModal(lu,matrix){
       filesInp.onchange=()=>{ handleBatch(filesInp.files); filesInp.value=''; };
 
       const dropZone=h('div',{class:'lu-ph-drop'},
-        h('div',{class:'lu-ph-drop-t'},'拖入整个产品图片包，或选择文件夹自动按型号匹配'),
-        h('div',{class:'lu-ph-drop-sub'},'支持按品牌子文件夹放置（如 Haier/HTW5618DNMG.jpg、_open.jpg 自动归入开门内部），封面自动压至 ≤480px，高清图按需懒加载'),
+        h('div',{class:'lu-ph-drop-t'},'拖入整个产品图片包/多层文件夹，或关联本地图库按文件名自动匹配'),
+        h('div',{class:'lu-ph-drop-sub'},'不限文件夹层级、无需区分品牌路径；文件名含型号即自动命中，同型号多张图自动归入多视角（_open 等识别视角，其余自动顺延为视角 2/3）'),
         h('div',{class:'lu-ph-drop-acts'},
           h('button',{type:'button',class:'btn sm primary',onclick:()=>dirInp.click()},'📁 选择图片文件夹'),
           h('button',{type:'button',class:'btn sm',onclick:()=>filesInp.click()},'🖼 批量选择图片'),
@@ -2760,9 +2956,10 @@ function openLineupPhotoModal(lu,matrix){
           },h('i',{class:'lu-tog-st'}),'导入时自动裁白边')));
       dropZone.ondragover=e=>{ e.preventDefault(); dropZone.classList.add('over'); };
       dropZone.ondragleave=()=>dropZone.classList.remove('over');
-      dropZone.ondrop=e=>{
+      dropZone.ondrop=async e=>{
         e.preventDefault(); dropZone.classList.remove('over');
-        if(e.dataTransfer&&e.dataTransfer.files&&e.dataTransfer.files.length) handleBatch(e.dataTransfer.files);
+        const files=await luCollectDroppedFiles(e.dataTransfer);
+        if(files.length) handleBatch(files);
       };
       box.append(dirInp, filesInp, dropZone);
 
@@ -3262,10 +3459,13 @@ async function renderLineupPngBlob(lu,matrix,overridePrefs,overrideEm){
     })));
   }
 
-  const scale=2;
-  const pxPerIn=100; // 13.333in -> 1333px (2x = 2666px 高清)
-  const slideW=Math.round(13.333*pxPerIn);
-  const slideH=Math.round(7.5*pxPerIn);
+  const slideWIn=plan.slideWIn||13.3333;
+  const slideHIn=plan.slideHIn||7.5;
+  const maxDimIn=Math.max(slideWIn,slideHIn*plan.pages.length);
+  const pxPerIn=Math.min(100,Math.max(40,Math.floor(2400/Math.max(13.3333,maxDimIn))));
+  const scale=maxDimIn*pxPerIn>2400?1.5:2;
+  const slideW=Math.round(slideWIn*pxPerIn);
+  const slideH=Math.round(slideHIn*pxPerIn);
   const gapSlides=24;
   const totalH=plan.pages.length*slideH+(plan.pages.length-1)*gapSlides;
 
@@ -3293,7 +3493,7 @@ async function renderLineupPngBlob(lu,matrix,overridePrefs,overrideEm){
     return s.slice(0,Math.max(1,lo))+'…';
   };
   const drawWf=(spec,bx,by,bw,bh,trueScale)=>{
-    if(!spec||bw<9||bh<18) return;
+    if(!spec||bw<4||bh<8) return;
     const {isBi,ox,oy,ow,oh,topH,fx,fy,fw,fh,floorY}=AnyDLineup.computeWireframeBox(spec,bx,by,bw,bh,!!trueScale);
     const slim=ow<24;
     ctx.save();
@@ -3342,11 +3542,14 @@ async function renderLineupPngBlob(lu,matrix,overridePrefs,overrideEm){
     const oy=si*(slideH+gapSlides);
     const px=v=>v*pxPerIn;
     const py=v=>oy+v*pxPerIn;
+    const pgSc=pg.canvasScale!=null&&pg.canvasScale>0?pg.canvasScale:1;
+    const fSc=(pxPerIn/100)*pgSc;
+    const pgSlideHIn=pg.slideHIn||slideHIn;
     const totalW=pg.totalW||12.85;
     const rightX=pg.leftX+totalW;
     const titleY=pg.titleY!=null?pg.titleY:0.11;
     const titleH=pg.titleH!=null?pg.titleH:0.46;
-    const titleFsPx=Math.round((pg.titleFs||15.5)*1.29);
+    const titleFsPx=Math.max(6,Math.round((pg.titleFs||15.5)*1.29*(pxPerIn/100)));
     const topRuleY=pg.topRuleY!=null?pg.topRuleY:0.60;
     const footY=pg.footY!=null?pg.footY:7.14;
     const pad=pg.pad!=null?pg.pad:0.032;
@@ -3359,19 +3562,19 @@ async function renderLineupPngBlob(lu,matrix,overridePrefs,overrideEm){
     ctx.fillStyle='#ffffff';
     ctx.fillRect(0,oy,slideW,slideH);
 
-    // 标题栏（随版面密度自适应紧凑）
+    // 标题栏（随版面密度与画布比例自适应）
     const pageTitle=plan.pages.length>1?`${titleBase}（${si+1}/${plan.pages.length}）`:titleBase;
     ctx.fillStyle='#1d1d1f';
     ctx.font=`700 ${titleFsPx}px ${ff}`;
     ctx.textAlign='left'; ctx.textBaseline='middle';
     ctx.fillText(clipText(pageTitle,px(totalW*0.64),ctx.font),px(pg.leftX),py(titleY+titleH/2));
     ctx.textAlign='right';
-    ctx.fillStyle='#334155'; ctx.font=`600 ${density==='ultra'?9.5:density==='dense'?10.5:11.5}px ${ff}`;
+    ctx.fillStyle='#334155'; ctx.font=`600 ${Math.max(5,(density==='ultra'?9.5:density==='dense'?10.5:11.5)*fSc).toFixed(1)}px ${ff}`;
     ctx.fillText(metaTop,px(rightX),py(titleY+titleH*0.32));
-    ctx.fillStyle='#64748b'; ctx.font=`500 ${density==='ultra'?8.5:density==='dense'?9.2:10}px ${ff}`;
+    ctx.fillStyle='#64748b'; ctx.font=`500 ${Math.max(4.5,(density==='ultra'?8.5:density==='dense'?9.2:10)*fSc).toFixed(1)}px ${ff}`;
     ctx.fillText(metaSub,px(rightX),py(titleY+titleH*0.74));
     ctx.fillStyle='#015aaa';
-    ctx.fillRect(px(pg.leftX),py(topRuleY),px(totalW),2);
+    ctx.fillRect(px(pg.leftX),py(topRuleY),px(totalW),Math.max(1,2*fSc));
 
     // 左上角
     ctx.fillStyle='#f1f5f9'; ctx.strokeStyle='#cbd5e1'; ctx.lineWidth=0.8;
@@ -3492,32 +3695,36 @@ async function renderLineupPngBlob(lu,matrix,overridePrefs,overrideEm){
           return;
         }
         if(!cp.cards.length) return;
-        const {visible,folded,colsInCell,slotW,slotH}=cp;
+        const {visible,folded,colsInCell,rowsInCell,slotW,slotH}=cp;
+        const blockW=colsInCell*slotW+Math.max(0,colsInCell-1)*gapX;
+        const blockH=rowsInCell*slotH+Math.max(0,rowsInCell-1)*gapY;
+        const startX=cx+pad+Math.max(0,(cw-pad*2-blockW)/2);
+        const startY=ry+pad+Math.max(0,(rhCur-pad*2-blockH)/2);
         visible.forEach((card,ki)=>{
           const gc=ki%colsInCell, gr=Math.floor(ki/colsInCell);
-          const sx=cx+pad+gc*(slotW+gapX), sy=ry+pad+gr*(slotH+gapY);
+          const sx=startX+gc*(slotW+gapX), sy=startY+gr*(slotH+gapY);
           const isFocus=!!(prefs.focusHighlight&&plan.multiBrand&&card.isFocus);
           const bClr=luBrandColor(card.brand);
-          // 无外框极简风格：仅关注品牌铺柔和浅底色，其余卡片直排网格内
+          // 透明无外框风格：关注品牌仅用左侧细强调线，保持与透明底 PPT 一致
           if(isFocus){
-            ctx.fillStyle='#f0f7ff';
-            rrect(px(sx),py(sy),px(slotW),px(slotH),3.5); ctx.fill();
+            ctx.fillStyle=bClr;
+            rrect(px(sx),py(sy+0.015),Math.max(2,px(0.026)),Math.max(6,px(slotH-0.03)),1.5); ctx.fill();
           }
 
           const photoImg=allowPhoto&&card.image?imgMap.get(card.image):null;
-          const hasPhoto=!!(photoImg&&slotW>=0.44&&slotH>=0.22);
-          const hasWf=!hasPhoto&&allowWf&&!!cp.canWf;
+          const hasPhoto=!!photoImg;
+          const hasWf=!hasPhoto&&allowWf;
           const visualW=hasPhoto
-            ?(prefs.photoSize==='lg'?Math.min(0.68,Math.max(0.18,slotW*0.34)):Math.min(0.58,Math.max(0.16,slotW*0.29)))
-            :(hasWf?Math.min(0.54,Math.max(0.16,slotW*0.27)):0);
+            ?Math.min((prefs.photoSize==='lg'?0.68:0.58)*pgSc,Math.min(slotW*0.38,Math.max(0.04*pgSc,slotW*(prefs.photoSize==='lg'?0.34:0.29))))
+            :(hasWf?Math.min(0.54*pgSc,Math.min(slotW*0.34,Math.max(0.04*pgSc,slotW*0.27))):0);
           if(hasPhoto){
-            const bx=px(sx+0.008), by=py(sy+0.008), bw=px(Math.max(0.06,visualW-0.014)), bh=px(Math.max(0.08,slotH-0.016));
+            const bx=px(sx+0.008*pgSc), by=py(sy+0.008*pgSc), bw=px(Math.max(0.02,visualW-0.014*pgSc)), bh=px(Math.max(0.02,slotH-0.016*pgSc));
             const iw=photoImg.naturalWidth||photoImg.width||1, ih=photoImg.naturalHeight||photoImg.height||1;
             const sc=Math.min(bw/iw,bh/ih);
             const dw=iw*sc, dh=ih*sc;
             ctx.drawImage(photoImg,bx+(bw-dw)/2,by+(bh-dh)/2,dw,dh);
           }else if(hasWf){
-            drawWf(card.wireframe||AnyDLineup.buildWireframeSpec(card),px(sx+0.008),py(sy+0.008),px(Math.max(0.06,visualW-0.014)),px(Math.max(0.08,slotH-0.016)),!!prefs.wfTrueScale);
+            drawWf(card.wireframe||AnyDLineup.buildWireframeSpec(card),px(sx+0.008*pgSc),py(sy+0.008*pgSc),px(Math.max(0.02,visualW-0.014*pgSc)),px(Math.max(0.03,slotH-0.016*pgSc)),!!prefs.wfTrueScale);
           }
 
           const isBi=String(card.fb||'').toUpperCase()==='BI'||!!(card.wireframe&&card.wireframe.builtIn);
@@ -3608,7 +3815,7 @@ async function renderLineupPngBlob(lu,matrix,overridePrefs,overrideEm){
 
         if(folded.length){
           const fi=visible.length, gc=fi%colsInCell, gr=Math.floor(fi/colsInCell);
-          const ox=cx+pad+gc*(slotW+gapX), oy2=ry+pad+gr*(slotH+gapY);
+          const ox=startX+gc*(slotW+gapX), oy2=startY+gr*(slotH+gapY);
           ctx.fillStyle='#eff6ff';
           rrect(px(ox),py(oy2),px(slotW),px(slotH),3.5); ctx.fill();
           ctx.textAlign='center'; ctx.fillStyle='#015aaa'; ctx.font=`700 ${slotH<0.30?6.5:slotH<0.36?7.5:9.0}px ${ff}`;
@@ -3635,9 +3842,9 @@ async function renderLineupPngBlob(lu,matrix,overridePrefs,overrideEm){
     }
 
     // 页脚
-    const footMidY=Math.min(7.40,footY+0.11);
-    ctx.textAlign='left'; ctx.fillStyle='#64748b'; ctx.font=`500 ${density==='ultra'?8.2:9.5}px ${ff}`;
-    ctx.fillText(clipText(scopeNote,px(totalW-2.4),ctx.font),px(pg.leftX),py(footMidY));
+    const footMidY=Math.min(pgSlideHIn-0.10*pgSc,footY+0.11*pgSc);
+    ctx.textAlign='left'; ctx.fillStyle='#64748b'; ctx.font=`500 ${Math.max(4.5,(density==='ultra'?8.2:9.5)*fSc).toFixed(1)}px ${ff}`;
+    ctx.fillText(clipText(scopeNote,px(totalW-2.4*pgSc),ctx.font),px(pg.leftX),py(footMidY));
     ctx.textAlign='right';
     ctx.fillText(`AnyD v${AnyDVersion.app} · ${pg.pageNo} / ${pg.totalPages}`,px(rightX),py(footMidY));
   });
@@ -3686,17 +3893,21 @@ function openLineupPptPreviewModal(lu,matrix){
   box.innerHTML='';
 
   const statTone=(plan.overflowCards>0||plan.hiddenWfCards>0)?'warn':'ok';
-  const fitTag=plan.totalPages===1&&plan.fitMode==='single'
-    ?`（自适应单页${plan.adaptiveNotes&&plan.adaptiveNotes.length?' · '+plan.adaptiveNotes.slice(0,2).join('/'):''}）`
-    :(plan.fitMode==='multi'?'（宽松分页）':'');
-  const statText=`共 ${plan.totalPages} 页 16:9 PPT${fitTag} · ${plan.totalCards} 张卡`
-    +(plan.twoRowCells?` · ${plan.twoRowCells} 格自动双行排布`:'')
+  const isCanvas=plan.fitMode==='canvas';
+  const canvasDim=isCanvas?`${(plan.slideWIn||13.333).toFixed(1)}×${(plan.slideHIn||7.5).toFixed(1)} in`+(plan.canvasScale<0.995?` · 等比缩 ${Math.round(plan.canvasScale*100)}%`:''):'';
+  const fitTag=isCanvas
+    ?`（大画布单页 · ${canvasDim}）`
+    :(plan.totalPages===1&&plan.fitMode==='single'
+      ?`（16:9 单页${plan.adaptiveNotes&&plan.adaptiveNotes.length?' · '+plan.adaptiveNotes.slice(0,2).join('/'):''}）`
+      :(plan.fitMode==='multi'?'（宽松分页）':''));
+  const statText=`共 ${plan.totalPages} 页${isCanvas?'大画布':' 16:9'} PPT${fitTag} · ${plan.totalCards} 张卡`
+    +(plan.twoRowCells?` · ${plan.twoRowCells} 格多行排布`:'')
     +(plan.overflowCards?` · ⚠ ${plan.overflowCards} 张折入 +N 摘要`:' · 0 折叠')
-    +(plan.hiddenWfCards?` · ⚠ ${plan.hiddenWfCards} 张窄槽自动收起线框图`:(prefs.wireframe?' · 线框图全保留':''));
+    +(plan.hiddenWfCards?` · ⚠ ${plan.hiddenWfCards} 张窄槽无图`:(prefs.wireframe?' · 图示全保留':''));
 
   const head=h('div',{class:'lu-pv-hd'},
     h('div',{class:'lu-pv-hl'},
-      h('h3',null,`PPT 16:9 分页预览 · ${titleBase}`),
+      h('h3',null,`${isCanvas?'PPT 大画布预览':'PPT 16:9 分页预览'} · ${titleBase}`),
       h('div',{class:'lu-pv-stat '+statTone},statText)),
     h('div',{class:'lu-pv-acts'},
       h('button',{type:'button',class:'btn sm',onclick:()=>exportLineupPng(lu,matrix,false)},'导出高清图 (.png)'),
@@ -3710,10 +3921,13 @@ function openLineupPptPreviewModal(lu,matrix){
       const totW=pg.totalW||12.85;
       const yPct=(pg.yColW/totW*100).toFixed(2);
       const colPcts=pg.colWs.map(w=>(w/totW*100).toFixed(2));
-      const slideCanvas=h('div',{class:'lu-pv-canvas'});
+      const pgW=pg.slideWIn||plan.slideWIn||13.3333;
+      const pgH=pg.slideHIn||plan.slideHIn||7.5;
+      const ar=Math.max(0.55,Math.min(3.6,pgW/Math.max(1,pgH)));
+      const slideCanvas=h('div',{class:'lu-pv-canvas',style:`aspect-ratio:${ar.toFixed(3)}`});
       slideCanvas.append(h('div',{class:'lu-pv-stitle'},
         h('b',null,plan.pages.length>1?`${titleBase}（${pg.pageNo}/${pg.totalPages}）`:titleBase),
-        h('span',null,`${pg.cols.length} 列 × ${pg.rows.length} 档`)));
+        h('span',null,`${pg.cols.length} 列 × ${pg.rows.length} 档${isCanvas?` · ${pgW.toFixed(1)}×${pgH.toFixed(1)} in`:''}`)));
 
       const tbl=h('div',{class:'lu-pv-tbl'});
       if(pg.hasSuper){
@@ -3925,13 +4139,14 @@ function luBandInfoBtnLabel(lu,matrix){
 }
 
 /* 可自由选择更换的价格档 / 行头信息配置浮层（Web、PNG、PPTX 实时同步） */
-function openLineupBandInfoPop(anchor,lu){
+function openLineupBandInfoPop(anchor,lu,opt){
+  opt=opt||{};
   const p=openPop(anchor,'wide lu-bi-pop');
   const apply=next=>{
     setLuBandInfo(lu,next);
     renderLineupTab();
     draw();
-    const cur=$('#luBandInfoBtn')||anchor;
+    const cur=$('#luLayoutBtn')||$('#luBandInfoBtn')||anchor;
     if(cur&&cur.nodeType) POP_ANCHOR=cur;
     placePop(p,cur);
   };
@@ -3939,6 +4154,7 @@ function openLineupBandInfoPop(anchor,lu){
     p.innerHTML='';
     const bi=luBandInfo(lu);
     const rowLbl=AnyDLineup.axisLabelOf(luRowAxis(lu));
+    if(opt.tabBar) p.append(opt.tabBar('row'));
     p.append(h('div',{class:'pop-h lu-pp-hd'},
       h('span',null,`${rowLbl}信息内容`),
       h('span',{class:'lu-exp-meta'},`已选 ${bi.fields.length}/4 项 · Web/PNG/PPT 同步`)));
@@ -3997,7 +4213,7 @@ function openLineupBandInfoPop(anchor,lu){
       h('span',{class:'sp'}),
       h('button',{type:'button',class:'link',onclick:()=>apply(AnyDLineup.DEFAULT_BAND_INFO)},'恢复默认'));
     p.append(body,foot);
-    placePop(p,$('#luBandInfoBtn')||anchor);
+    placePop(p,$('#luLayoutBtn')||$('#luBandInfoBtn')||anchor);
   };
   draw();
 }
@@ -4153,7 +4369,8 @@ function luPriceBtnLabel(lu,matrix){
 }
 
 /* 自由价格分档弹出浮层：不占页面纵向空间，按步长或任意分界点自由切分 */
-function openLineupPricePop(anchor,lu,mr,matrix){
+function openLineupPricePop(anchor,lu,mr,matrix,opt){
+  opt=opt||{};
   const p=openPop(anchor,'wide');
   const pc=luPriceSpec(lu);
   let tab=pc.mode==='custom'?'custom':'step';
@@ -4168,13 +4385,14 @@ function openLineupPricePop(anchor,lu,mr,matrix){
     saveLineups();
     renderLineupTab();
     if(keepOpen){
-      const nextAnchor=$('#luPriceBtn')||anchor;
+      const nextAnchor=$('#luLayoutBtn')||$('#luPriceBtn')||anchor;
       placePop(p,nextAnchor);
     }
   };
 
   const draw=()=>{
     p.innerHTML='';
+    if(opt.tabBar) p.append(opt.tabBar('price'));
     const seg=h('div',{class:'lu-seg lu-pp-seg'},
       h('button',{type:'button',class:'btn sm'+(tab==='step'?' on':''),onclick:()=>{ tab='step'; draw(); }},'按步长等分'),
       h('button',{type:'button',class:'btn sm'+(tab==='custom'?' on':''),onclick:()=>{ tab='custom'; draw(); }},'自由分界点'));
@@ -4252,7 +4470,7 @@ function openLineupPricePop(anchor,lu,mr,matrix){
     const curEm=luEmptyRowsMode(lu);
     const emSeg=luMakeTriSlider(LU_EMPTY_MODES,curEm,m=>{
       setLuEmptyRowsMode(lu,m); renderLineupTab(); draw();
-      const na=$('#luPriceBtn')||anchor; if(na&&na.nodeType) POP_ANCHOR=na; placePop(p,na);
+      const na=$('#luLayoutBtn')||$('#luPriceBtn')||anchor; if(na&&na.nodeType) POP_ANCHOR=na; placePop(p,na);
     },'空价位行处理','sm');
     const foot=h('div',{class:'pop-f lu-pp-foot'},
       emSeg,
@@ -4270,7 +4488,7 @@ function openLineupPricePop(anchor,lu,mr,matrix){
       }},'自动 €100'));
 
     p.append(body,foot);
-    const liveA=$('#luPriceBtn')||anchor;
+    const liveA=$('#luLayoutBtn')||$('#luPriceBtn')||anchor;
     if(liveA&&liveA.nodeType) POP_ANCHOR=liveA;
     placePop(p,liveA);
   };
@@ -4319,7 +4537,8 @@ function luBuildPreviewSampleCard(lu){
   }catch{}
   return fallback;
 }
-function openLineupCardPrefsPop(anchor,lu){
+function openLineupCardPrefsPop(anchor,lu,opt){
+  opt=opt||{};
   const p=openPop(anchor,'wide lu-cs-pop');
   const sampleCard=luBuildPreviewSampleCard(lu);
   let dragKind='', dragId='';
@@ -4329,12 +4548,13 @@ function openLineupCardPrefsPop(anchor,lu){
     saveLuCardPrefs(next);
     renderLineupTab();
     draw();
-    const cur=$('#luCardPrefsBtn')||anchor;
+    const cur=$('#luLayoutBtn')||$('#luCardPrefsBtn')||anchor;
     if(cur&&cur.nodeType) POP_ANCHOR=cur;
     placePop(p,cur);
   };
   const draw=()=>{
     p.innerHTML='';
+    if(opt.tabBar) p.append(opt.tabBar('card'));
     const prefs=luCardPrefs();
     const allIds=AnyDLineup.CARD_FIELDS.map(f=>f.id);
     const fMap=new Map(AnyDLineup.CARD_FIELDS.map(f=>[f.id,f]));
@@ -4623,9 +4843,243 @@ function openLineupCardPrefsPop(anchor,lu){
 
     body.append(h('div',{class:'lu-cs-grid'},pool,stage));
     p.append(body);
-    const liveA=$('#luCardPrefsBtn')||anchor;
+    const liveA=$('#luLayoutBtn')||$('#luCardPrefsBtn')||anchor;
     if(liveA&&liveA.nodeType) POP_ANCHOR=liveA;
     placePop(p,liveA);
+  };
+  draw();
+}
+
+/* 整合浮层：把「卡片字段」「行头指标」「价格分档」统一收纳到一处三页签设置 */
+function openLineupLayoutPop(anchor,lu,mr,matrix,initTab){
+  lu=lu||activeLineup();
+  const colA=luColAxis(lu), subA=luSubColAxis(lu), rowA=luRowAxis(lu);
+  const hasPrice=colA==='price'||subA==='price'||rowA==='price';
+  let tab=initTab||'card';
+  if(tab==='price'&&!hasPrice) tab='row';
+  const makeTabBar=cur=>{
+    const tabs=[
+      ['card','卡片字段'],
+      ['row',rowA==='price'?'价格档行头':'行头指标'],
+      ...(hasPrice?[['price','价格分档']]:[]),
+    ];
+    return h('div',{class:'lu-lay-tabs',role:'tablist','aria-label':'对阵样式与分档'},
+      ...tabs.map(([id,lbl])=>h('button',{
+        type:'button',role:'tab','aria-selected':String(cur===id),
+        class:'lu-lay-tab'+(cur===id?' on':''),
+        onclick:()=>{
+          const live=$('#luLayoutBtn')||anchor;
+          const fresh=luBuildCurrentMatrix(lu);
+          openLineupLayoutPop(live,lu,fresh.mr||mr,fresh.matrix||matrix,id);
+        },
+      },lbl)));
+  };
+  if(tab==='row') openLineupBandInfoPop(anchor,lu,{tabBar:makeTabBar});
+  else if(tab==='price') openLineupPricePop(anchor,lu,mr,matrix,{tabBar:makeTabBar});
+  else openLineupCardPrefsPop(anchor,lu,{tabBar:makeTabBar});
+}
+
+/* 画布右端「＋ 加列」与列头移出：支持对阵画布无限横向扩展列（2D/3D 通用） */
+function luAddCanvasCols(lu,newKeys,mr,matrix){
+  lu=lu||activeLineup();
+  const keys=[...new Set((newKeys||[]).map(s=>String(s||'').trim()).filter(Boolean))];
+  if(!keys.length) return 0;
+  const colOrdKey=luColOrderKey(lu);
+  const colA=luColAxis(lu), subA=luSubColAxis(lu), rowA=luRowAxis(lu);
+  const pc=luPriceSpec(lu);
+  const bands=(matrix&&matrix.bands)||AnyDLineup.getPriceBands(pc,RULESET&&RULESET.priceBands,mr&&mr.rows);
+  const rule=luSeedRule(lu);
+
+  luPushUndo(`画布扩展 ${keys.length} 列`);
+  lu.extraCols=lu.extraCols||{};
+  const prevExtra=Array.isArray(lu.extraCols[colOrdKey])?lu.extraCols[colOrdKey]:[];
+  lu.extraCols[colOrdKey]=[...new Set([...prevExtra,...keys])];
+
+  // 若当前轴有限选，同步并入轴限选，确保新加的列可见且不被过滤
+  const colPicks=luAxisPicksFor(lu,colA);
+  if(!subA&&colPicks.length){
+    lu.axisPicks=normAxisPicks(lu.axisPicks);
+    lu.axisPicks[colA]=[...new Set([...colPicks,...keys])];
+  }
+
+  // 为新增列自动按现行 Top K 规则补入主力卡片（完整保留原有卡片与手工合并）
+  const keySet=new Set(keys);
+  const existingModels=new Set(lu.items.flatMap(it=>it.members));
+  const targetRows=(mr&&mr.rows||[]).filter(r=>{
+    const cm=AnyDLineup.compositeColMetaOf(r,colA,subA,bands);
+    return keySet.has(cm.key);
+  });
+  let addedCards=0;
+  if(targetRows.length){
+    const picked=AnyDLineup.autoPickTopPerCell(targetRows,{
+      axisMode:colA, colAxis:colA, subColAxis:subA, rowAxis:rowA,
+      ladder:pc.mode, priceConfig:pc, rulesetBands:RULESET&&RULESET.priceBands, bands,
+      unlimitedCols:true, excludeModels:existingModels,
+      pickRowKeys:luAxisPicksFor(lu,rowA),
+      perCell:rule.perCell, rankBy:rule.rankBy, focusValue:luEffectiveFocus(lu),
+    });
+    picked.forEach(p=>{ lu.items.push({id:'it_'+uid(), members:p.members, name:''}); addedCards++; });
+  }
+  saveLineups();
+  renderLineupTab();
+  luToastUndo(`已在画布扩展 ${keys.length} 列${addedCards?`（自动补入 ${addedCards} 张主力卡）`:''}`);
+  return keys.length;
+}
+function luRemoveCanvasCol(lu,colObj,matrix){
+  if(!lu||!colObj) return;
+  const colOrdKey=luColOrderKey(lu);
+  const colA=luColAxis(lu), subA=luSubColAxis(lu);
+  luPushUndo(`移出列「${colObj.label}」`);
+  if(lu.extraCols&&Array.isArray(lu.extraCols[colOrdKey])){
+    lu.extraCols[colOrdKey]=lu.extraCols[colOrdKey].filter(k=>k!==colObj.key);
+  }
+  const dropIds=new Set((colObj.cards||[]).map(c=>c.id));
+  if(dropIds.size){
+    lu.items=lu.items.filter(it=>!dropIds.has(it.id));
+    dropIds.forEach(id=>{ LINEUP_SEL.delete(id); LINEUP_PK_HIDDEN.delete(id); });
+  }
+  if(!subA&&lu.axisPicks&&Array.isArray(lu.axisPicks[colA])){
+    lu.axisPicks[colA]=lu.axisPicks[colA].filter(k=>k!==colObj.key&&k!==colObj.label);
+    if(!lu.axisPicks[colA].length) delete lu.axisPicks[colA];
+  }
+  saveLineups();
+  renderLineupTab();
+  luToastUndo(`已移出列「${colObj.label}」`);
+}
+function openLineupAddColPop(anchor,lu,mr,matrix){
+  const colA=luColAxis(lu), subA=luSubColAxis(lu);
+  const pc=luPriceSpec(lu);
+  const bands=(matrix&&matrix.bands)||AnyDLineup.getPriceBands(pc,RULESET&&RULESET.priceBands,mr&&mr.rows);
+  const existingSet=new Set((matrix&&matrix.cols||[]).map(c=>c.key));
+  const availMap=new Map();
+  for(const r of (mr&&mr.rows||[])){
+    const cm=AnyDLineup.compositeColMetaOf(r,colA,subA,bands);
+    if(existingSet.has(cm.key)) continue;
+    let rec=availMap.get(cm.key);
+    if(!rec){
+      const disp=cm.superGroup?`${cm.superGroup} › ${cm.label}`:cm.label;
+      rec={key:cm.key, label:disp, shortLabel:cm.label, totalU:0, count:0};
+      availMap.set(cm.key,rec);
+    }
+    rec.totalU+=r.u||0;
+    rec.count++;
+  }
+  const avail=[...availMap.values()].sort((a,b)=>b.totalU-a.totalU);
+  const p=openPop(anchor,'wide lu-addcol-pop');
+  const sel=new Set();
+  let qStr='';
+  let showAll=false;
+
+  const commit=keys=>{
+    closePop();
+    luAddCanvasCols(lu,keys,mr,matrix);
+  };
+  const draw=()=>{
+    p.innerHTML='';
+    const qLow=qStr.trim().toLowerCase();
+    const matched=qLow?avail.filter(c=>`${c.label} ${c.key}`.toLowerCase().includes(qLow)):avail;
+    const shown=(qLow||showAll)?matched:matched.slice(0,40);
+    p.append(h('div',{class:'pop-h lu-pp-hd'},
+      h('span',null,`扩展画布列（${AnyDLineup.axisLabelOf(colA)}${subA?' × '+AnyDLineup.axisLabelOf(subA):''}）`),
+      h('span',{class:'lu-exp-meta'},avail.length?`还可追加 ${avail.length} 列（无上限）`:'已展开全部列')));
+
+    if(!avail.length){
+      p.append(h('div',{class:'pop-b lu-sp-body'},
+        h('div',{class:'lu-inline-pop-hint'},'当前筛选范围下的全部列均已呈现在画布中，可通过顶部「筛选分类」放宽范围或切换横轴维度。')));
+      placePop(p,anchor);
+      return;
+    }
+
+    const inp=h('input',{class:'inp sm lu-ap-search',value:qStr,placeholder:`搜索要追加的列（共 ${avail.length} 列）…`});
+    inp.oninput=()=>{ qStr=inp.value; draw(); setTimeout(()=>{ const el=$('.lu-ap-search',p); if(el) el.focus(); },0); };
+    const quickRow=h('div',{class:'lu-ap-quick'},
+      avail.length>=5?h('button',{type:'button',class:'chipb',onclick:()=>commit(avail.slice(0,5).map(c=>c.key))},'＋ 直接追加前 5 列'):null,
+      h('button',{type:'button',class:'chipb',onclick:()=>commit(avail.map(c=>c.key))},`＋ 展开全部剩余 ${avail.length} 列`),
+      avail.length>8?inp:null);
+
+    const chips=h('div',{class:'lu-ap-chips'},
+      ...shown.map(c=>{
+        const on=sel.has(c.key);
+        return h('button',{
+          type:'button',
+          class:'chipb lu-ap-chip'+(on?' on':''),
+          onclick:()=>{ if(on) sel.delete(c.key); else sel.add(c.key); draw(); },
+        },c.label,c.totalU>0?h('em',{class:'lu-ap-chip-u'},AnyDLineup.formatUnitsShort(c.totalU)):null);
+      }),
+      !qLow&&!showAll&&matched.length>shown.length?h('button',{type:'button',class:'link',onclick:()=>{ showAll=true; draw(); }},`展开全部 ${matched.length} 列 →`):null);
+
+    p.append(
+      h('div',{class:'pop-b lu-ap-body'},quickRow,chips),
+      h('div',{class:'pop-f lu-inline-pop-acts'},
+        h('span',{class:'lu-inline-pop-hint'},'新增列保留现有卡片与合并，并按现行规则自动补卡'),
+        h('span',{class:'sp'}),
+        h('button',{type:'button',class:'btn sm primary',disabled:!sel.size,onclick:()=>commit([...sel])},sel.size?`添加所选 ${sel.size} 列`:'请勾选要追加的列')));
+    placePop(p,anchor);
+  };
+  draw();
+}
+
+/* 聚焦与多维透视浮层（替代画布顶部双行胶囊墙，实时高亮画布卡片） */
+function openLineupSpotlightPop(anchor,lu,brands,visibleLenses,lensSummary,totalCards){
+  const p=openPop(anchor,'wide lu-spot-pop');
+  const draw=()=>{
+    p.innerHTML='';
+    const hasFilter=!!(LINEUP_SPOTLIGHT||LINEUP_LENSES.size);
+    p.append(h('div',{class:'pop-h lu-pp-hd'},
+      h('span',null,'聚焦品牌与多维透视'),
+      hasFilter?h('button',{type:'button',class:'link',onclick:()=>{
+        LINEUP_SPOTLIGHT=''; LINEUP_LENSES.clear(); LINEUP_LENS_OPEN=false;
+        renderLineupTab();
+        draw();
+        const cur=$('#luSpotBtn')||anchor; if(cur&&cur.nodeType) POP_ANCHOR=cur; placePop(p,cur);
+      }},'清除全部聚焦'):h('span',{class:'lu-exp-meta'},`共 ${totalCards} 张卡片`)));
+
+    const body=h('div',{class:'pop-b lu-sp-body'});
+    if(brands.length>=2){
+      body.append(h('div',{class:'lu-sp-grp'},
+        h('span',{class:'lu-sp-lab'},'高亮品牌'),
+        h('div',{class:'lu-spot'},
+          h('button',{type:'button',class:'lu-spot-btn'+(!LINEUP_SPOTLIGHT?' on':''),onclick:()=>{
+            LINEUP_SPOTLIGHT=''; renderLineupTab(); draw();
+            const cur=$('#luSpotBtn')||anchor; if(cur&&cur.nodeType) POP_ANCHOR=cur; placePop(p,cur);
+          }},'全部'),
+          ...brands.slice(0,16).map(([b,n])=>h('button',{
+            type:'button',
+            class:'lu-spot-btn'+(LINEUP_SPOTLIGHT===b?' on':''),
+            style:`--lu-brand:${luBrandColor(b)}`,
+            onclick:()=>{
+              LINEUP_SPOTLIGHT=LINEUP_SPOTLIGHT===b?'':b;
+              renderLineupTab(); draw();
+              const cur=$('#luSpotBtn')||anchor; if(cur&&cur.nodeType) POP_ANCHOR=cur; placePop(p,cur);
+            },
+          },h('i',{class:'lu-sdot'}),b,h('em',null,String(n)))))));
+    }
+    if(visibleLenses.length){
+      body.append(h('div',{class:'lu-sp-grp'},
+        h('span',{class:'lu-sp-lab'},'多维透视镜（可叠加）'),
+        h('div',{class:'lu-spot'},
+          ...visibleLenses.map(l=>{
+            const on=LINEUP_LENSES.has(l.id);
+            return h('button',{
+              type:'button',
+              class:'lu-spot-btn'+(on?' on':''),
+              'data-tip':l.tip||null,
+              style:`--lu-brand:#${l.hex}`,
+              onclick:()=>{
+                hideTip();
+                if(on) LINEUP_LENSES.delete(l.id);
+                else{
+                  if(l.group) lensSummary.forEach(o=>{ if(o.group===l.group&&o.id!==l.id) LINEUP_LENSES.delete(o.id); });
+                  LINEUP_LENSES.add(l.id);
+                }
+                renderLineupTab(); draw();
+                const cur=$('#luSpotBtn')||anchor; if(cur&&cur.nodeType) POP_ANCHOR=cur; placePop(p,cur);
+              },
+            },h('i',{class:'lu-sdot'}),l.label,h('em',null,String(l.count)));
+          }))));
+    }
+    p.append(body);
+    placePop(p,$('#luSpotBtn')||anchor);
   };
   draw();
 }
@@ -4657,18 +5111,22 @@ function openLineupExportPop(anchor,lu){
 
     const body=h('div',{class:'pop-b lu-cp-body'});
 
-    // 1. 实时 PPT 体检 + 16:9 预览
+    // 1. 实时 PPT 体检 + 画布/分页预览
     if(plan){
       const warn=plan.overflowCards>0||plan.hiddenWfCards>0;
-      const modeTag=plan.totalPages===1&&plan.fitMode==='single'
-        ?(plan.adaptiveNotes&&plan.adaptiveNotes.length?`（单页·${plan.adaptiveNotes.slice(0,2).join('/')}）`:'（自适应单页）')
-        :(plan.fitMode==='multi'?'（宽松分页）':'');
+      const isCanvas=plan.fitMode==='canvas';
+      const dimTag=isCanvas?`大画布 ${(plan.slideWIn||13.333).toFixed(1)}×${(plan.slideHIn||7.5).toFixed(1)}in`+(plan.canvasScale<0.995?` · 缩${Math.round(plan.canvasScale*100)}%`:''):'';
+      const modeTag=isCanvas
+        ?`（${dimTag}）`
+        :(plan.totalPages===1&&plan.fitMode==='single'
+          ?(plan.adaptiveNotes&&plan.adaptiveNotes.length?`（16:9·${plan.adaptiveNotes.slice(0,2).join('/')}）`:'（16:9 单页）')
+          :(plan.fitMode==='multi'?'（宽松分页）':''));
       const summary=`PPT ${plan.totalPages} 页${modeTag} · `
         +(plan.overflowCards?`⚠ ${plan.overflowCards} 折叠`:'0 折叠')
-        +(plan.hiddenWfCards?` · ⚠ ${plan.hiddenWfCards} 无图`:(prefs.wireframe?' · 含线框':' · 无图'));
+        +(plan.hiddenWfCards?` · ⚠ ${plan.hiddenWfCards} 无图`:(prefs.wireframe?' · 含图示':' · 无图'));
       body.append(h('div',{class:'lu-cp-pf'+(warn?' warn':' ok')},
         h('span',{class:'lu-cp-pf-txt'},summary),
-        h('button',{type:'button',class:'btn sm',onclick:()=>{ closePop(); openLineupPptPreviewModal(lu,matrix); }},'👁 16:9 预览')));
+        h('button',{type:'button',class:'btn sm',onclick:()=>{ closePop(); openLineupPptPreviewModal(lu,matrix); }},isCanvas?'👁 画布预览':'👁 16:9 预览')));
     }
 
     // 2. 主导出动作区
@@ -4685,10 +5143,11 @@ function openLineupExportPop(anchor,lu){
     }
     body.append(actGrid);
 
-    // 3. 紧凑排版与保存选项（默认自适应单页优先，也可随时切换宽松分页）
-    const fitTip='自适应单页：优先通过紧凑版面、弹性行高与指标同行，将对阵尽量完整布局在 1 页 16:9 PPT\n宽松分页：按舒适大卡自动横向/纵向拆分为多页';
+    // 3. 紧凑排版与保存选项（默认大画布单页，也可切换 16:9 单页或宽松分页）
+    const fitTip='大画布单页（默认）：自动放大画布至最大 56×56 in 锁定清晰卡片，超限则整页等比缩小，永不拆页\n16:9 单页：标准 13.33×7.5 in 宽屏单页自适应\n宽松分页：标准 16:9 按舒适大卡自动横向/纵向拆分为多页';
     const fitSeg=h('div',{class:'lu-seg lu-pp-seg','data-tip':fitTip},
-      h('button',{type:'button',class:'btn sm'+(prefs.pptFitMode!=='multi'?' on':''),onclick:()=>{ hideTip(); apply({pptFitMode:'single'}); }},'自适应单页'),
+      h('button',{type:'button',class:'btn sm'+(prefs.pptFitMode==='canvas'?' on':''),onclick:()=>{ hideTip(); apply({pptFitMode:'canvas'}); }},'大画布单页'),
+      h('button',{type:'button',class:'btn sm'+(prefs.pptFitMode==='single'?' on':''),onclick:()=>{ hideTip(); apply({pptFitMode:'single'}); }},'16:9 单页'),
       h('button',{type:'button',class:'btn sm'+(prefs.pptFitMode==='multi'?' on':''),onclick:()=>{ hideTip(); apply({pptFitMode:'multi'}); }},'宽松分页'));
     const maxTip='PPT / PNG 单个价位格最多展开几张卡\n超出部分折叠为「+N 个系列」';
     const maxSeg=h('div',{class:'lu-seg lu-pp-seg','data-tip':maxTip},
@@ -4801,60 +5260,6 @@ function renderLineupMatrix(host,lu,mr,matrix,hiddenCount,hiddenModels){
     titleInp,
     h('span',{class:'lu-title-ic','aria-hidden':'true'},'✎'));
 
-  // 单行聚焦条：默认仅展示高频「高亮品牌」+ 右侧「多维透视」展开开关（有激活项时自动展开）
-  const lensesExpanded=LINEUP_LENS_OPEN||LINEUP_LENSES.size>0;
-  const lensTog=visibleLenses.length?h('button',{
-    type:'button',
-    class:'lu-spot-btn lu-lens-tog'+(lensesExpanded?' on':'')+(LINEUP_LENSES.size?' active':''),
-    'aria-expanded':String(lensesExpanded),
-    title:'展开或收起多维透视镜（新品、高能效、爆款等）',
-    onclick:()=>{
-      if(lensesExpanded&&!LINEUP_LENSES.size) LINEUP_LENS_OPEN=false;
-      else if(lensesExpanded&&LINEUP_LENSES.size){ LINEUP_LENS_OPEN=false; LINEUP_LENSES.clear(); }
-      else LINEUP_LENS_OPEN=true;
-      renderLineupTab();
-    },
-  },'多维透视',LINEUP_LENSES.size?h('em',null,String(LINEUP_LENSES.size)):null,lensesExpanded?' ▴':' ▾'):null;
-
-  const spotBar=(brands.length>=2||visibleLenses.length)?h('div',{class:'lu-spot lu-spot-bar'},
-    brands.length>=2?h('span',{class:'lu-spot-label'},'高亮品牌'):null,
-    brands.length>=2?h('button',{type:'button',class:'lu-spot-btn'+(!LINEUP_SPOTLIGHT?' on':''),'aria-pressed':String(!LINEUP_SPOTLIGHT),onclick:()=>{ LINEUP_SPOTLIGHT=''; renderLineupTab(); }},'全部'):null,
-    ...(brands.length>=2?brands.slice(0,8).map(([b,n])=>h('button',{
-      type:'button',
-      class:'lu-spot-btn'+(LINEUP_SPOTLIGHT===b?' on':''),
-      'aria-pressed':String(LINEUP_SPOTLIGHT===b),
-      style:`--lu-brand:${luBrandColor(b)}`,
-      onclick:()=>{ LINEUP_SPOTLIGHT=LINEUP_SPOTLIGHT===b?'':b; renderLineupTab(); },
-    },h('i',{class:'lu-sdot'}),b,h('em',null,String(n)))):[]),
-    lensTog,
-    hasSpotFilter?h('span',{class:'lu-lens-hit'+(hitCount===0?' zero':'')},`命中 ${hitCount}/${matrix.cards.length}`):null,
-    hasSpotFilter?h('button',{type:'button',class:'link lu-spot-reset',onclick:()=>{ LINEUP_SPOTLIGHT=''; LINEUP_LENSES.clear(); LINEUP_LENS_OPEN=false; renderLineupTab(); }},'重置'):null):null;
-
-  const lensBar=(visibleLenses.length&&lensesExpanded)?h('div',{class:'lu-spot lu-lenses'},
-    h('span',{class:'lu-spot-label'},'多维透视'),
-    ...visibleLenses.map(l=>{
-      const on=LINEUP_LENSES.has(l.id);
-      return h('button',{
-        type:'button',
-        class:'lu-spot-btn'+(on?' on':''),
-        'aria-pressed':String(on),
-        'data-tip':l.tip||null,
-        style:`--lu-brand:#${l.hex}`,
-        onclick:()=>{
-          hideTip();
-          if(on){
-            LINEUP_LENSES.delete(l.id);
-          }else{
-            if(l.group){
-              lensSummary.forEach(o=>{ if(o.group===l.group&&o.id!==l.id) LINEUP_LENSES.delete(o.id); });
-            }
-            LINEUP_LENSES.add(l.id);
-          }
-          renderLineupTab();
-        },
-      },h('i',{class:'lu-sdot'}),l.label,h('em',null,String(l.count)));
-    })):null;
-
   const hiddenChip=hiddenCount?h('button',{
     type:'button',
     class:'lu-hidden-chip',
@@ -4862,14 +5267,30 @@ function renderLineupMatrix(host,lu,mr,matrix,hiddenCount,hiddenModels){
     onclick:e=>openLineupHiddenPop(e.currentTarget,lu,hiddenModels),
   },`⚠ ${hiddenCount} 款不在当前范围 ▾`):null;
 
+  const spotActiveTxt=LINEUP_SPOTLIGHT
+    ?`${LINEUP_SPOTLIGHT}${LINEUP_LENSES.size?` +${LINEUP_LENSES.size}`:''}`
+    :(LINEUP_LENSES.size?`透视 (${LINEUP_LENSES.size})`:'聚焦透视');
+  const spotTrigger=(brands.length>=2||visibleLenses.length)?h('div',{class:'lu-board-spot-acts'},
+    hasSpotFilter?h('span',{class:'lu-lens-hit'+(hitCount===0?' zero':'')},`命中 ${hitCount}/${matrix.cards.length}`):null,
+    h('button',{
+      id:'luSpotBtn',
+      type:'button',
+      class:'btn sm ghost lu-spot-trigger'+(hasSpotFilter?' on':''),
+      title:'按品牌高亮或叠加多维透视镜（新品、高能效、爆款等）',
+      onclick:e=>openLineupSpotlightPop(e.currentTarget,lu,brands,visibleLenses,lensSummary,matrix.cards.length),
+    },`✦ ${spotActiveTxt} ▾`),
+    hasSpotFilter?h('button',{type:'button',class:'link lu-spot-reset',onclick:()=>{ LINEUP_SPOTLIGHT=''; LINEUP_LENSES.clear(); LINEUP_LENS_OPEN=false; renderLineupTab(); }},'重置'):null):null;
+
+  const metaTxt=matrix.subColAxis
+    ?`${matrix.superGroups.length} 组 · ${matrix.cols.length} 列 · ${matrix.seriesCount} 系列 · ${matrix.memberCount} 款`
+    :`${matrix.cols.length} 列 · ${matrix.seriesCount} 系列 · ${matrix.memberCount} 款`;
+
   board.append(h('div',{class:'lu-board-hd'},
     h('div',{class:'lu-board-tl'},
       titleWrap,
-      spotBar,
-      lensBar),
-    h('div',{class:'lu-board-meta'},
-      h('b',null,matrix.subColAxis?`${matrix.superGroups.length} 组 · ${matrix.cols.length} 列 · ${matrix.seriesCount} 系列`:`${matrix.cols.length} 列 · ${matrix.seriesCount} 系列`),
-      h('span',{class:'lu-meta-sub'},`${matrix.memberCount} 款型号`,hiddenChip))));
+      h('span',{class:'lu-board-stat'},metaTxt),
+      hiddenChip),
+    spotTrigger));
 
   if(LINEUP_STALE_BANNER&&LINEUP_STALE_BANNER.luId===lu.id){
     const rule=luSeedRule(lu);
@@ -4902,11 +5323,18 @@ function renderLineupMatrix(host,lu,mr,matrix,hiddenCount,hiddenModels){
     class:'lu-yhead clickable',
     rowspan:rows,
     scope:'col',
-    title:`点击自由更换「${yHeadLbl}」展示的信息内容（量/额占比、我方份额、同比、均价、款数等）`,
-    onclick:e=>openLineupBandInfoPop(e.currentTarget,lu),
+    title:`点击自由更换「${yHeadLbl}」展示的信息内容或价格分档`,
+    onclick:e=>openLineupLayoutPop(e.currentTarget,lu,mr,matrix,'row'),
   },
     h('span',{class:'lu-yhead-t'},yHeadLbl,h('i',{class:'lu-yhead-ic','aria-hidden':'true'},'⚙')),
     h('small',null,yHeadSub));
+  const addColBtn=h('button',{
+    id:'luAddColBtn',
+    type:'button',
+    class:'lu-col-add-btn',
+    title:'向画布右侧无限扩展更多列（支持搜索与一键展开全部列）',
+    onclick:e=>openLineupAddColPop(e.currentTarget,lu,mr,matrix),
+  },h('b',null,'＋'),h('span',null,'加列'));
   const isPickedDenom=!!(matrix.pickDenomMode==='picked'&&matrix.hasAxisPicks);
   const shareTag=isPickedDenom?'占选':'占盘';
   if(matrix.superGroups.length){
@@ -4924,6 +5352,7 @@ function renderLineupMatrix(host,lu,mr,matrix,hiddenCount,hiddenModels){
         g.label||'其他',
         sgPctBtn));
     });
+    tr0.append(h('th',{class:'lu-col-add-th',rowspan:'2',scope:'col'},addColBtn));
     thead.append(tr0);
   }
   const tr1=h('tr',{class:'lu-tr-col'});
@@ -4954,7 +5383,17 @@ function renderLineupMatrix(host,lu,mr,matrix,hiddenCount,hiddenModels){
       'data-col-key':c.key,
       title:'按住列标题拖动可交换列位置；点击下方数据查看计算口径',
     },
-      h('div',{class:'lu-col-name'},h('span',{class:'lu-col-grip','aria-hidden':'true'},'⋮⋮'),h('span',null,c.label)),
+      h('div',{class:'lu-col-name'},
+        h('span',{class:'lu-col-grip','aria-hidden':'true'},'⋮⋮'),
+        h('span',null,c.label),
+        matrix.cols.length>1?h('button',{
+          type:'button',
+          class:'lu-col-rm',
+          draggable:'false',
+          title:`从当前画布移出「${c.label}」列（可撤销）`,
+          onmousedown:e=>e.stopPropagation(),
+          onclick:e=>{ e.stopPropagation(); luRemoveCanvasCol(lu,c,matrix); },
+        },'×'):null),
       h('button',{
         type:'button',
         class:'lu-col-stat lu-cal-link',
@@ -5000,6 +5439,7 @@ function renderLineupMatrix(host,lu,mr,matrix,hiddenCount,hiddenModels){
     };
     tr1.append(th);
   });
+  if(!matrix.superGroups.length) tr1.append(h('th',{class:'lu-col-add-th',scope:'col'},addColBtn));
   thead.append(tr1);
   tbl.append(thead);
 
@@ -5158,6 +5598,7 @@ function renderLineupMatrix(host,lu,mr,matrix,hiddenCount,hiddenModels){
       }
       tr.append(td);
     });
+    tr.append(h('td',{class:'lu-col-add-td','aria-hidden':'true'}));
     tbody.append(tr);
   });
   tbl.append(tbody);
@@ -5658,6 +6099,7 @@ function openLineupAxisPickPop(anchor,lu,role){
   let draftRank=luSeedRule(lu).rankBy;
   let draftDenom=luPickDenomMode(lu);
   let qStr='';
+  let showAll=false;
 
   const commit=(fillOnly)=>{
     const picks=[...draftSet];
@@ -5688,7 +6130,7 @@ function openLineupAxisPickPop(anchor,lu,role){
     const qLow=qStr.trim().toLowerCase();
     const shown=qLow
       ? merged.filter(c=>`${c.label} ${c.key} ${c.superGroup||''}`.toLowerCase().includes(qLow))
-      : merged.slice(0,48);
+      : (showAll?merged:merged.slice(0,48));
 
     p.append(h('div',{class:'pop-h lu-pp-hd'},
       h('span',null,`定向对阵 · ${roleLbl}（${axisLbl}）`),
@@ -5698,6 +6140,7 @@ function openLineupAxisPickPop(anchor,lu,role){
       h('button',{type:'button',class:'chipb'+(!draftSet.size?' on':''),onclick:()=>{ draftSet.clear(); draw(); }},'不限'),
       merged.length>=3?h('button',{type:'button',class:'chipb',onclick:()=>pickTopK(3)},'Top 3'):null,
       merged.length>=5?h('button',{type:'button',class:'chipb',onclick:()=>pickTopK(5)},'Top 5'):null,
+      merged.length>5?h('button',{type:'button',class:'chipb'+(draftSet.size>=merged.length?' on':''),onclick:()=>{ draftSet.clear(); merged.forEach(c=>draftSet.add(c.key)); draw(); }},`全选 (${merged.length})`):null,
       merged.length>10?(()=>{
         const inp=h('input',{class:'inp sm lu-ap-search',value:qStr,placeholder:`搜索${axisLbl}…`});
         inp.oninput=()=>{ qStr=inp.value; draw(); setTimeout(()=>{ const el=$('.lu-ap-search',p); if(el) el.focus(); },0); };
@@ -5718,7 +6161,7 @@ function openLineupAxisPickPop(anchor,lu,role){
           },
         },chipLbl,c.totalU>0?h('em',{class:'lu-ap-chip-u'},AnyDLineup.formatUnitsShort(c.totalU)):null);
       }),
-      !qLow&&merged.length>shown.length?h('span',{class:'lu-inline-pop-hint'},`+${merged.length-shown.length} 项可搜索`):null);
+      !qLow&&!showAll&&merged.length>shown.length?h('button',{type:'button',class:'link',onclick:()=>{ showAll=true; draw(); }},`展开全部 ${merged.length} 项 →`):null);
 
     const perSeg=h('div',{class:'lu-seg lu-pp-seg'},
       ...[1,2,3,4].map(n=>h('button',{
@@ -6208,41 +6651,51 @@ function renderLineupTab(){
   const axisPair=h('div',{class:'lu-axis-pair'+(subA?' is-3d':''),role:'group','aria-label':subA?'三维对阵轴设置':'横纵轴分类'},colSel,pickColBtn,...subNodes,swapAxisBtn,rowSel,pickRowBtn);
 
   const hasPriceAxis=colA==='price'||subA==='price'||rowA==='price';
-  const priceBtn=hasPriceAxis?h('button',{id:'luPriceBtn',type:'button',class:'btn sm lu-price-btn',title:'调整价格步长、自定义分界点与空价位行处理',onclick:e=>openLineupPricePop(e.currentTarget,lu,mr,matrix)},luPriceBtnLabel(lu,matrix)):null;
-  const bandInfoBtn=h('button',{id:'luBandInfoBtn',type:'button',class:'btn sm lu-bi-btn',title:'自由选择更换价格档 / 行头展示的指标内容与进度条',onclick:e=>openLineupBandInfoPop(e.currentTarget,lu)},luBandInfoBtnLabel(lu,matrix));
   const curPrefs=luCardPrefs();
-  const cardPrefsBtn=h('button',{id:'luCardPrefsBtn',type:'button',class:'btn sm lu-cp-btn'+(curPrefs.visualMode==='none'?' off':''),title:'拖拽自定义卡片字段、行序、产品实物图/线框图与同比变化（Web 与 PPT 同步）',onclick:e=>openLineupCardPrefsPop(e.currentTarget,lu)},luCardBtnLabel(curPrefs));
+  const pcSpec=luPriceSpec(lu);
+  const priceShort=pcSpec.mode==='step'?`每€${LU_PRICE_NUMBER.format(pcSpec.step)}`:`${(matrix&&matrix.bands&&matrix.bands.length)||11}档`;
+  const layoutBtn=h('button',{
+    id:'luLayoutBtn',
+    type:'button',
+    class:'btn sm lu-layout-btn',
+    title:'统一调整卡片字段与图示、行头指标及价格分档（Web / PNG / PPT 实时同步）',
+    onclick:e=>openLineupLayoutPop(e.currentTarget,lu,mr,matrix,'card'),
+  },hasPriceAxis?`样式与分档 · ${priceShort} ▾`:`样式与行头 · ${curPrefs.fields.length}项 ▾`);
   const pStats=luPhotoStats(matrix);
   const photoLibBtn=h('button',{
     id:'luPhotoLibBtn',
     type:'button',
     class:'btn sm lu-photo-btn'+(pStats.boardMatched?' has-photos':''),
-    title:`管理全局型号实物图库（本画板已配 ${pStats.boardMatched}/${pStats.boardTotal}，本机共 ${pStats.totalLib} 款；支持批量文件夹匹配、粘贴与导出缺图清单）`,
+    title:`管理全局型号实物图库（本画板已配 ${pStats.boardMatched}/${pStats.boardTotal}，本机共 ${pStats.totalLib} 款；支持全库按品牌补齐与连续贴图流水线）`,
     onclick:()=>openLineupPhotoModal(lu,matrix),
   },pStats.boardMatched?`📷 实物图 ${pStats.boardMatched}/${pStats.boardTotal}`:'📷 实物图');
 
   const hasItems=lu.items.length>0;
-  const seedBtn=h('button',{class:'btn sm',onclick:e=>menu(e.currentTarget,{title:hasItems?'自动选品（可撤销）':'自动初选'},hasItems?[
-    {note:'补齐空缺格（保留现有已选与合并）'},
-    {label:'✨ 补齐空缺格（每格 Top 1）',fn:()=>luAutoSeed(1,'both',{fillOnly:true})},
-    {label:'✨ 补齐空缺格（每格 Top 2）',fn:()=>luAutoSeed(2,'both',{fillOnly:true})},
+  const seedBtn=h('button',{id:'luPickModelsBtn',class:'btn sm',onclick:e=>menu(e.currentTarget,{title:hasItems?'选品与生成（可撤销）':'挑选型号或自动生成'},[
+    {label:'🔍 手动挑选型号加入…',fn:openLineupPicker},
     '-',
-    {note:'重新生成（替换整个阵容）'},
-    {label:'替换：每格 Top 1（量额代表）',fn:()=>luAutoSeed(1,'both')},
-    {label:'替换：每格 Top 2（主力 + 补充）',fn:()=>luAutoSeed(2,'both')},
-    {label:'替换：每格 Top 3（完整梯队）',fn:()=>luAutoSeed(3,'both')},
-    {label:'替换：每格 Top 4（深度覆盖）',fn:()=>luAutoSeed(4,'both')},
-    {label:'替换：每格按销量 Top 2',fn:()=>luAutoSeed(2,'units')},
-    {label:'替换：每格按销额 Top 2',fn:()=>luAutoSeed(2,'eur')},
-    '-',
-    {label:'清空阵容',danger:true,fn:()=>{ luPushUndo('清空阵容'); lu.items=[]; LINEUP_SEL.clear(); LINEUP_SPOTLIGHT=''; LINEUP_LENSES.clear(); LINEUP_PK_ORDER=[]; LINEUP_PK_HIDDEN.clear(); saveLineups(); renderLineupTab(); luToastUndo('已清空当前阵容'); }},
-  ]:[
-    {label:'每格 Top 1（量额代表）',fn:()=>luAutoSeed(1,'both')},
-    {label:'每格 Top 2（主力 + 补充）',fn:()=>luAutoSeed(2,'both')},
-    {label:'每格 Top 3（完整梯队）',fn:()=>luAutoSeed(3,'both')},
-    {label:'每格按销量 Top 2',fn:()=>luAutoSeed(2,'units')},
-    {label:'每格按销额 Top 2',fn:()=>luAutoSeed(2,'eur')},
-  ])},'自动选品 ▾');
+    ...(hasItems?[
+      {note:'补齐空缺格（保留现有已选与合并）'},
+      {label:'✨ 补齐空缺格（每格 Top 1）',fn:()=>luAutoSeed(1,'both',{fillOnly:true})},
+      {label:'✨ 补齐空缺格（每格 Top 2）',fn:()=>luAutoSeed(2,'both',{fillOnly:true})},
+      '-',
+      {note:'重新生成（替换整个阵容）'},
+      {label:'替换：每格 Top 1（量额代表）',fn:()=>luAutoSeed(1,'both')},
+      {label:'替换：每格 Top 2（主力 + 补充）',fn:()=>luAutoSeed(2,'both')},
+      {label:'替换：每格 Top 3（完整梯队）',fn:()=>luAutoSeed(3,'both')},
+      {label:'替换：每格 Top 4（深度覆盖）',fn:()=>luAutoSeed(4,'both')},
+      {label:'替换：每格按销量 Top 2',fn:()=>luAutoSeed(2,'units')},
+      {label:'替换：每格按销额 Top 2',fn:()=>luAutoSeed(2,'eur')},
+      '-',
+      {label:'清空阵容',danger:true,fn:()=>{ luPushUndo('清空阵容'); lu.items=[]; lu.extraCols={}; LINEUP_SEL.clear(); LINEUP_SPOTLIGHT=''; LINEUP_LENSES.clear(); LINEUP_PK_ORDER=[]; LINEUP_PK_HIDDEN.clear(); saveLineups(); renderLineupTab(); luToastUndo('已清空当前阵容'); }},
+    ]:[
+      {label:'✨ 自动初选：每格 Top 1（量额代表）',fn:()=>luAutoSeed(1,'both')},
+      {label:'✨ 自动初选：每格 Top 2（主力 + 补充）',fn:()=>luAutoSeed(2,'both')},
+      {label:'✨ 自动初选：每格 Top 3（完整梯队）',fn:()=>luAutoSeed(3,'both')},
+      {label:'✨ 自动初选：每格按销量 Top 2',fn:()=>luAutoSeed(2,'units')},
+      {label:'✨ 自动初选：每格按销额 Top 2',fn:()=>luAutoSeed(2,'eur')},
+    ]),
+  ])},'＋ 选品 ▾');
 
   const expBtn=h('button',{id:'luExportBtn',type:'button',class:'btn sm primary',disabled:!matrix.cards.length,title:'PPT 实时分页体检、16:9 预览、防乱版设置与一键导出 PPT / PNG / Excel',onclick:e=>openLineupExportPop(e.currentTarget,lu)},'导出 ▾');
 
@@ -6278,12 +6731,10 @@ function renderLineupTab(){
         h('button',{type:'button',class:'btn sm',onclick:openLineupPicker},'＋ 添加对比机'))
     : h('div',{class:'lu-row lu-row-sub'},
         axisPair,
-        priceBtn,
-        bandInfoBtn,
-        cardPrefsBtn,
+        h('span',{class:'sp'}),
+        layoutBtn,
         photoLibBtn,
-        seedBtn,
-        h('button',{type:'button',class:'btn sm',onclick:openLineupPicker},'＋ 添加型号'));
+        seedBtn);
 
   // 活跃分类筛选与定向对阵胶囊条（仅在设置了筛选/限选/关注时出现，零闲置占位）
   const activeChips=[];
@@ -6352,10 +6803,11 @@ function renderLineupTab(){
       luAfterDimensionChange(lu,'已清空对阵筛选与轴限选');
     }},'清空全部')):null;
 
+  const scopeGroup=h('div',{class:'lu-scope-grp'},scopeBtn,filterBtn);
   const toolbar=h('div',{class:'lu-toolbar'},
     h('div',{class:'lu-row'},
-      presetSel, presetBtn, scopeBtn, filterBtn, h('span',{class:'sp'}), viewSw,
-      h('button',{class:'btn sm',title:'全屏演示（Esc 退出）',disabled:!matrix.cards.length,onclick:()=>setLineupPresent(true)},uiIcEl('present',14),'演示'),
+      presetSel, presetBtn, scopeGroup, h('span',{class:'sp'}), viewSw,
+      h('button',{class:'btn sm ghost',title:'全屏演示（Esc 退出）',disabled:!matrix.cards.length,onclick:()=>setLineupPresent(true)},uiIcEl('present',14),'演示'),
       expBtn),
     subRow,
     filterBar);
@@ -6494,7 +6946,7 @@ ACTIONS.buildLineup=async c=>{
 
   const {matrix}=luBuildCurrentMatrix(lu);
   const baseOverride=c.cardPrefs||c.cardPreset?AnyDLineup.normCardPrefs(c.cardPrefs||c.cardPreset):null;
-  const overridePrefs=(c.fitMode&&['single','multi'].includes(c.fitMode))
+  const overridePrefs=(c.fitMode&&['canvas','single','multi'].includes(c.fitMode))
     ?AnyDLineup.normCardPrefs(Object.assign({},baseOverride||luCardPrefs(),{pptFitMode:c.fitMode}))
     :baseOverride;
   const overrideEm=['trim','hide','all'].includes(c.emptyRowsMode)?c.emptyRowsMode:luEmptyRowsMode(lu);
@@ -6515,7 +6967,7 @@ ACTIONS.buildLineup=async c=>{
     bandInfo:luBandInfo(lu), ladder:lu.ladder, emptyRowsMode:overrideEm,
     scope:luScopeText(lu), cols:matrix.cols.map(col=>({label:col.label,superGroup:col.superGroup,totalU:Math.round(col.totalU),coveragePct:+(col.coverageU*100).toFixed(1),series:col.cards.length})),
     seriesCount:matrix.seriesCount, memberCount:matrix.memberCount,
-    pptPlan:pptPlan?{totalPages:pptPlan.totalPages,fitMode:pptPlan.fitMode,density:pptPlan.density,adaptedToSingle:pptPlan.adaptedToSingle,adaptiveNotes:pptPlan.adaptiveNotes,overflowCards:pptPlan.overflowCards,hiddenWfCards:pptPlan.hiddenWfCards}:null,
+    pptPlan:pptPlan?{totalPages:pptPlan.totalPages,fitMode:pptPlan.fitMode,density:pptPlan.density,slideWIn:pptPlan.slideWIn,slideHIn:pptPlan.slideHIn,canvasScale:pptPlan.canvasScale,adaptedToSingle:pptPlan.adaptedToSingle,adaptiveNotes:pptPlan.adaptiveNotes,overflowCards:pptPlan.overflowCards,hiddenWfCards:pptPlan.hiddenWfCards}:null,
     topSeries:matrix.cards.slice().sort((a,b)=>(b.u||0)-(a.u||0)).slice(0,12).map(x=>({brand:x.brand,name:x.displayName,asp:Math.round(x.asp||0),units:Math.round(x.u||0),vol:x.vol,eec:x.eec,badge:x.badge})),
     files,
   };

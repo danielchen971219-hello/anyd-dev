@@ -19,9 +19,13 @@ class FolderFS{
  async bytes(rel){return retry(async()=>new Uint8Array(await (await this.file(rel)).arrayBuffer()));}
  async json(rel,def=null){for(let i=0;;i++){try{return JSON.parse(await this.text(rel));}catch(e){if(e.name==='NotFoundError'||e.code==='ENOENT')return def;if(e instanceof SyntaxError&&i<4){await new Promise(r=>setTimeout(r,60*(i+1)));continue;}throw e;}}}   // 3.6.0：新建的文件在写完前是空的，读到半截就稍等重读
  async list(rel){let d=this.root;for(const p of rel.split('/'))d=await d.getDirectoryHandle(p,{create:true});const out=[];for await(const [n,h] of d.entries())if(h.kind==='file')out.push(n);return out.sort();}
- async listFilesRecursive(rel,maxDepth=3){
+ async listFilesRecursive(rel='',maxDepth=32){
   let rootDir=this.root;
-  for(const p of String(rel||'').split('/').filter(Boolean)) rootDir=await rootDir.getDirectoryHandle(p,{create:true});
+  const parts=String(rel||'').split('/').filter(Boolean);
+  for(const p of parts){
+   try{rootDir=await rootDir.getDirectoryHandle(p,{create:false});}
+   catch(e){if(e&&(e.name==='NotFoundError'||e.code==='ENOENT'))return [];throw e;}
+  }
   const out=[];
   const walk=async(dir,prefix,depth)=>{
    for await(const [n,h] of dir.entries()){

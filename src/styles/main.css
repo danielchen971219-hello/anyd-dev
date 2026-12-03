@@ -1264,11 +1264,23 @@ table.models th,table.models td{padding-left:6px;padding-right:6px}
 pre.formula-description{white-space:pre-wrap;overflow-wrap:anywhere}
 
 /* 产品对阵工作区 */
-.lu{--lu-paper:color-mix(in srgb,var(--surface) 70%,var(--page));--lu-violet:color-mix(in srgb,#7063c6 58%,var(--ink));padding:16px 20px 64px;display:flex;flex-direction:column;gap:12px;max-width:100%;min-width:0}
-.lu-toolbar{background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:11px 14px;display:flex;flex-direction:column;gap:9px;box-shadow:var(--shadow-sm)}
+.lu{--lu-paper:color-mix(in srgb,var(--surface) 70%,var(--page));--lu-violet:color-mix(in srgb,#7063c6 58%,var(--ink));padding:12px 18px 64px;display:flex;flex-direction:column;gap:10px;max-width:100%;min-width:0}
+.lu-toolbar{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:9px 14px;display:flex;flex-direction:column;gap:7px}
 .lu-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
 .lu-row-sub{padding-top:7px;border-top:1px solid var(--grid)}
 .lu-row .sp{flex:1}
+.lu-scope-grp{display:inline-flex;align-items:center;gap:2px;padding:2px;border-radius:999px;border:1px solid var(--border);background:var(--surface-2);max-width:100%}
+.lu-scope-grp .lu-scope-chip{border:0;background:transparent;padding:3px 10px;border-radius:999px}
+.lu-scope-grp .lu-scope-chip.independent{background:var(--accent-soft)}
+.lu-scope-grp .lu-filter-btn{border:0;background:transparent;border-radius:999px;padding:3px 10px;font-size:11.5px;box-shadow:none}
+.lu-scope-grp .lu-filter-btn:hover{background:var(--hover)}
+.lu-scope-grp .lu-filter-btn.on{background:var(--surface);color:var(--accent);font-weight:650;box-shadow:var(--shadow-sm)}
+.lu-layout-btn{font-variant-numeric:tabular-nums;border-color:var(--border-2);background:var(--surface-2);font-weight:550}
+.lu-layout-btn:hover{border-color:var(--accent);color:var(--accent)}
+.lu-lay-tabs{display:flex;align-items:center;gap:4px;padding:6px 10px;border-bottom:1px solid var(--border);background:var(--surface-2)}
+.lu-lay-tab{flex:1;padding:5px 10px;border:0;border-radius:7px;background:transparent;color:var(--ink-2);font-size:12px;font-weight:600;cursor:pointer;transition:background-color 140ms var(--ease),color 140ms var(--ease),box-shadow 140ms var(--ease)}
+.lu-lay-tab:hover,.lu-lay-tab:focus-visible{color:var(--ink);background:var(--hover);outline:none}
+.lu-lay-tab.on{background:var(--surface);color:var(--accent);box-shadow:var(--shadow-sm)}
 .lu-preset-sel{max-width:190px;font-weight:550}
 .lu-title-inp{min-width:200px;flex:0 1 320px;font-weight:650;font-size:14px;border-color:transparent;background:transparent;padding-inline:8px;transition:border-color .15s,background .15s}
 .lu-title-inp:hover{border-color:var(--border);background:var(--surface-2)}
@@ -1346,10 +1358,15 @@ pre.formula-description{white-space:pre-wrap;overflow-wrap:anywhere}
 .lu-skel-card.c2{--sample-ink:#b91c1c}
 
 /* 二维价格矩阵白板 + 品牌聚光灯（整张直接展开，不锁内部纵向小视口） */
-.lu-board{background:var(--surface);border:1px solid var(--border);border-radius:14px;overflow:clip;box-shadow:var(--shadow-sm)}
-.lu-board-hd{display:flex;align-items:center;justify-content:space-between;gap:10px 16px;flex-wrap:wrap;padding:12px 16px;border-bottom:1px solid var(--border-2);background:var(--surface)}
-.lu-board-tl{display:flex;flex-direction:column;gap:6px;min-width:0}
-.lu-board-tl h2{margin:0;font-size:17px;font-weight:750;letter-spacing:-.01em;color:var(--ink)}
+.lu-board{background:var(--surface);border:1px solid var(--border);border-radius:12px;overflow:clip}
+.lu-board-hd{display:flex;align-items:center;justify-content:space-between;gap:8px 14px;flex-wrap:wrap;padding:9px 16px;min-height:44px;border-bottom:1px solid var(--border-2);background:var(--surface)}
+.lu-board-tl{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0;flex:1}
+.lu-board-tl h2{margin:0;font-size:16px;font-weight:750;letter-spacing:-.015em;color:var(--ink)}
+.lu-board-stat{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+.lu-board-spot-acts{display:inline-flex;align-items:center;gap:6px;flex-shrink:0}
+.lu-spot-trigger.on{background:var(--accent-soft);color:var(--accent);border-color:color-mix(in srgb,var(--accent) 36%,var(--border));font-weight:650}
+.lu-spot-pop{width:min(460px,92vw)}
+.lu-addcol-pop{width:min(480px,92vw)}
 .lu-spot{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
 .lu-spot-label{margin-right:3px;font-size:11.5px;color:var(--ink-2)}
 .lu-spot-btn{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--border);background:var(--surface-2);color:var(--ink-2);border-radius:999px;padding:2px 9px;font-size:var(--fs-xs);font-weight:550;cursor:pointer;transition:background-color 150ms var(--ease),border-color 150ms var(--ease),color 150ms var(--ease)}
@@ -1364,7 +1381,7 @@ pre.formula-description{white-space:pre-wrap;overflow-wrap:anywhere}
 .lu-board-meta{text-align:right;font-size:12px;color:var(--ink-2);display:flex;flex-direction:column;gap:2px}
 .lu-board-meta b{color:var(--ink);font-size:13px}
 .lu-scroll{overflow-x:auto;overflow-y:visible;background:var(--lu-paper);background-image:radial-gradient(var(--border-2) .7px,transparent .7px);background-size:13px 13px}
-.lu-table{--lu-price-width:138px;--lu-card-w:224px;width:100%;border-collapse:separate;border-spacing:0;table-layout:fixed;min-width:calc(var(--lu-price-width) + var(--lu-cols) * (var(--lu-card-w) + 22px))}
+.lu-table{--lu-price-width:138px;--lu-card-w:224px;width:100%;border-collapse:separate;border-spacing:0;table-layout:fixed;min-width:calc(var(--lu-price-width) + var(--lu-cols) * (var(--lu-card-w) + 22px) + 56px)}
 .lu-table th,.lu-table td{border-right:1px solid var(--border);border-bottom:1px solid var(--border)}
 .lu-table thead th{position:sticky;z-index:3}
 .lu-table .lu-tr-super th{top:0}
@@ -1384,14 +1401,23 @@ pre.formula-description{white-space:pre-wrap;overflow-wrap:anywhere}
 [data-theme="dark"] .lu-sg-3{color:#fbbf24}
 .lu-sg-pct{font-style:normal;font-size:10.5px;font-weight:500;opacity:.8;font-variant-numeric:tabular-nums}
 .lu-table .lu-gsep{border-left:2px solid color-mix(in srgb,var(--ink) 26%,var(--border-2))}
-.lu-table .lu-colhd{left:auto;background:var(--lu-paper);padding:8px 8px 6px;text-align:center}
-.lu-colhd.draggable{cursor:grab;user-select:none;transition:background .14s,opacity .14s,box-shadow .12s}
+.lu-table .lu-colhd{position:relative;left:auto;width:calc(var(--lu-card-w) + 22px);background:var(--lu-paper);padding:8px 8px 6px;text-align:center}
+.lu-colhd.draggable{cursor:grab;user-select:none;transition:background-color 140ms var(--ease),opacity 140ms var(--ease),box-shadow 120ms var(--ease)}
 .lu-colhd.draggable:hover{background:color-mix(in srgb,var(--accent) 7%,var(--lu-paper))}
 .lu-colhd.draggable:active{cursor:grabbing}
 .lu-colhd.dragging{opacity:.42;background:var(--surface-3)}
 .lu-colhd.drop-left{box-shadow:inset 3.5px 0 0 var(--accent)}
 .lu-colhd.drop-right{box-shadow:inset -3.5px 0 0 var(--accent)}
-.lu-col-name{display:inline-flex;align-items:center;justify-content:center;gap:4px;font-size:12.5px;font-weight:700;color:var(--ink);line-height:1.25;max-width:100%}
+.lu-col-name{display:inline-flex;align-items:center;justify-content:center;gap:4px;font-size:12.5px;font-weight:700;color:var(--ink);line-height:1.25;max-width:100%;padding-right:12px}
+.lu-col-rm{position:absolute;top:5px;right:5px;width:18px;height:18px;border:0;border-radius:5px;background:transparent;color:var(--muted);font-size:13px;line-height:1;cursor:pointer;display:inline-grid;place-items:center;opacity:0;transition:opacity 140ms var(--ease),background-color 140ms var(--ease),color 140ms var(--ease)}
+.lu-colhd:hover .lu-col-rm,.lu-colhd:focus-within .lu-col-rm{opacity:.78}
+.lu-col-rm:hover,.lu-col-rm:focus-visible{opacity:1;background:color-mix(in srgb,var(--down,#dc2626) 14%,transparent);color:var(--down,#dc2626);outline:none}
+.lu-table .lu-col-add-th{width:54px;padding:4px;background:var(--surface-2);vertical-align:middle;text-align:center;border-right:0}
+.lu-col-add-btn{width:100%;min-height:46px;padding:4px 2px;border:1px dashed var(--border-2);border-radius:8px;background:transparent;color:var(--muted);cursor:pointer;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;transition:border-color 140ms var(--ease),background-color 140ms var(--ease),color 140ms var(--ease)}
+.lu-col-add-btn b{font-size:15px;line-height:1;font-weight:700}
+.lu-col-add-btn span{font-size:10px;font-weight:600;line-height:1.1}
+.lu-col-add-btn:hover,.lu-col-add-btn:focus-visible{border-color:var(--accent);background:var(--accent-soft);color:var(--accent);outline:none}
+.lu-table .lu-col-add-td{width:54px;padding:0;background:color-mix(in srgb,var(--surface-2) 48%,transparent);border-right:0}
 .lu-col-grip{color:var(--muted);font-size:11px;letter-spacing:-1px;line-height:1;opacity:.38;transition:opacity .12s,color .12s;flex-shrink:0}
 .lu-colhd:hover .lu-col-grip{opacity:1;color:var(--accent)}
 .lu-col-stat{font-size:11px;color:var(--ink-2);margin-top:2px;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -1578,7 +1604,8 @@ body.lu-present .lu-pres-bar .sp{flex:1}
 body.lu-present .lu-pres-title{font-size:14px;font-weight:700;color:var(--ink)}
 body.lu-present .lu-scroll{overflow:auto;max-height:calc(100dvh - 140px)}
 body.lu-present .lu-pk-box{--pk-top:0px}
-body.lu-present .lu-cb,body.lu-present .lu-cacts,body.lu-present .lu-cell-add,body.lu-present .lu-opp-add,body.lu-present .lu-title-ic,body.lu-present .lu-hidden-chip,body.lu-present .lu-pk-rm,body.lu-present .lu-yhead-ic,body.lu-present .lu-cal-fab,body.lu-present .lu-stale-bar,body.lu-present .lu-xbar,body.lu-present .lu-xnav-rail{display:none}
+body.lu-present .lu-cb,body.lu-present .lu-cacts,body.lu-present .lu-cell-add,body.lu-present .lu-opp-add,body.lu-present .lu-title-ic,body.lu-present .lu-hidden-chip,body.lu-present .lu-pk-rm,body.lu-present .lu-yhead-ic,body.lu-present .lu-cal-fab,body.lu-present .lu-stale-bar,body.lu-present .lu-xbar,body.lu-present .lu-xnav-rail,body.lu-present .lu-col-add-th,body.lu-present .lu-col-add-td,body.lu-present .lu-col-rm,body.lu-present .lu-board-spot-acts{display:none}
+@media print{.lu-col-add-th,.lu-col-add-td,.lu-col-rm,.lu-board-spot-acts{display:none!important}}
 
 /* v4.11.0 我方卡片高亮、空白格机会带、字段调序、预设与 16:9 PPT 分页预览 */
 .lu-card.is-focus{--card-ink:var(--lu-brand,#015aaa);background:transparent;border-left:4px solid var(--lu-brand,#015aaa)}
@@ -1658,9 +1685,9 @@ body.lu-present .lu-cb,body.lu-present .lu-cacts,body.lu-present .lu-cell-add,bo
 .lu-pk-bar-info{font-size:11.5px;color:var(--muted)}
 
 /* 对阵完全解耦：横纵自由切换、独立细分类别筛选、可配置价格档/行头信息 */
-.lu-axis-pair{display:inline-flex;align-items:center;gap:2px;padding:2px;border-radius:9px;background:var(--surface-3);border:1px solid var(--border)}
+.lu-axis-pair{display:inline-flex;align-items:center;flex-wrap:wrap;gap:2px;padding:2px;border-radius:9px;background:var(--surface-3);border:1px solid var(--border);max-width:100%}
 .lu-axis-pair.is-3d{border-color:color-mix(in srgb,var(--accent) 36%,var(--border))}
-.lu-axis-sel{border:0!important;background:var(--surface)!important;border-radius:7px!important;font-weight:600;color:var(--ink);padding-right:22px;height:26px;max-width:168px}
+.lu-axis-sel{border:0!important;background:var(--surface)!important;border-radius:7px!important;font-weight:600;color:var(--ink);padding-right:22px;height:26px;max-width:168px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .lu-axis-pair.is-3d .lu-axis-sel{max-width:136px}
 .lu-axis-sel:focus{outline:none;box-shadow:0 0 0 1.5px var(--accent)}
 .lu-axis-swap{padding:0 6px!important;min-width:26px;height:26px;font-size:13px;font-weight:700;color:var(--ink-2)}
@@ -2130,7 +2157,7 @@ button.lu-col-stat.lu-cal-link:hover,button.lu-col-stat.lu-cal-link:focus-visibl
 .lu-cal-hd{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:12px;padding-right:38px}
 .lu-cal-ht h2{margin:0;padding-right:0;font-size:17px;font-weight:750;color:var(--ink)}
 .lu-cal-ht .note{margin:3px 0 0;font-size:12px}
-.lu-cal-hacts{display:flex;align-items:center;gap:6px;flex-shrink:0}
+.lu-cal-hacts{display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end;flex-shrink:0}
 .lu-cal-scope{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-bottom:14px}
 .lu-cal-sc-item{padding:8px 10px;border-radius:10px;border:1px solid var(--border);background:var(--surface-2);display:flex;flex-direction:column;gap:2px;min-width:0}
 .lu-cal-sc-k{font-size:11px;color:var(--muted);font-weight:550}
@@ -2201,6 +2228,11 @@ button.lu-col-stat.lu-cal-link:hover,button.lu-col-stat.lu-cal-link:focus-visibl
 .lu-xbar-pos{flex:none;min-width:34px;text-align:right;font-size:11px;font-weight:650;color:var(--ink-2);font-variant-numeric:tabular-nums}
 @media (max-width:760px){
   .lu-xbar{width:calc(100% - 24px);margin-bottom:58px}
+  .lu-xnav-rail{display:none}
+  .lu-scope-grp{flex-wrap:wrap;border-radius:12px}
+  .lu-axis-sel{max-width:132px}
+  .lu-board-title-wrap{flex:1 1 200px;min-width:0}
+  .lu-board-title-inp{min-width:0;width:100%}
 }
 @media print{.lu-xbar,.lu-xnav-rail{display:none}}
 
