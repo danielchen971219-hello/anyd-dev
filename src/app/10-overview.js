@@ -1432,7 +1432,9 @@ function renderOverviewTab(){
       h('button', {class:'btn sm primary', onclick: () => openOverviewPinModal(data.targetMkt)}, '＋ 插入第一张专项分析图')));
   }
 
-  root.append(...[presBar, toolbar, hero, countryTbl, stdHead, stdGrid, pinSecHead, pinGrid].filter(Boolean));
+  const ovStage = h('div', {class:'ov-stage'}, ...[hero, countryTbl, stdHead, stdGrid, pinSecHead, pinGrid].filter(Boolean));
+  root.append(...[presBar, toolbar, ovStage].filter(Boolean));
+  if(typeof applyContentZoom === 'function') applyContentZoom('overview', null, {skipSave:true, announce:false});
 
   // 初始化交互地图 ECharts
   requestAnimationFrame(() => {

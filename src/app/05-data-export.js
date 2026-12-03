@@ -270,9 +270,50 @@ function setLayout(l){
 }
 const APP_ZOOM_MIN=0.6, APP_ZOOM_MAX=1.5, APP_ZOOM_STEP=0.1;
 let APP_ZOOM={mode:'manual', factor:1, applied:1};
+const CONTENT_ZOOM_MIN=0.5, CONTENT_ZOOM_MAX=1.6, CONTENT_ZOOM_STEP=0.1;
+const CONTENT_ZOOM={};
+const CONTENT_ZOOM_NAMES={lineup:'对阵内容',explore:'分析内容',board:'看板内容',report:'报告内容',overview:'大盘内容'};
+let LAST_POINTER_TARGET=null;
 let ZOOM_RESIZE_T=null;
 function getAppZoomFactor(){ return APP_ZOOM.applied||1; }
 function clampZoom(v){ return Math.max(APP_ZOOM_MIN, Math.min(APP_ZOOM_MAX, Math.round((Number(v)||1)*100)/100)); }
+function clampContentZoom(v){ return Math.max(CONTENT_ZOOM_MIN, Math.min(CONTENT_ZOOM_MAX, Math.round((Number(v)||1)*100)/100)); }
+function getContentZoomFactor(tab){
+  const t=tab||curActiveTab();
+  return CONTENT_ZOOM[t]||1;
+}
+function getContentZoomEl(tab){
+  const t=tab||curActiveTab();
+  if(t==='lineup'){
+    const lv=$('#lineupView');
+    if(!lv||!lv.querySelector) return null;
+    return lv.querySelector('.lu-table')||lv.querySelector('.lu-pk-box');
+  }
+  if(t==='explore'){
+    const ex=$('#explore');
+    return ex&&ex.querySelector?ex.querySelector('.main'):null;
+  }
+  if(t==='board') return $('#boardGrid');
+  if(t==='report') return $('#rvBody');
+  if(t==='overview'){
+    const ov=$('#overviewView');
+    return ov&&ov.querySelector?ov.querySelector('.ov-stage'):null;
+  }
+  return null;
+}
+function resolveContentZoomZone(target){
+  if(!target||typeof target.closest!=='function') return null;
+  if($('#modal')&&!$('#modal').hidden) return null;
+  if(typeof LB_STATE!=='undefined'&&LB_STATE.open) return null;
+  if(target.closest('.lu-xbar,.lu-xnav,.lu-cal-fab,header.top,.lu-toolbar,.lu-fbar,.ov-toolbar,.ov-pres-bar,.board-h,.workspace-navigation,#lib,#pane')) return null;
+  const tab=curActiveTab();
+  if(tab==='lineup') return target.closest('#lineupView .lu-stage')?'lineup':null;
+  if(tab==='explore') return target.closest('#explore > .main')?'explore':null;
+  if(tab==='board') return target.closest('#boardGrid')?'board':null;
+  if(tab==='report') return target.closest('#rvBody')?'report':null;
+  if(tab==='overview') return target.closest('#overviewView .ov-stage')?'overview':null;
+  return null;
+}
 function computeAutoZoom(){
   const vw=Math.max(320, window.innerWidth||1440);
   const lv=$('#lineupView');
@@ -296,11 +337,72 @@ function resizeVisibleCharts(){
 }
 function syncZoomBtn(){
   const b=$('#btnZoom'); if(!b) return;
+  const tab=curActiveTab();
   const pct=Math.round((APP_ZOOM.applied||1)*100);
-  b.textContent=APP_ZOOM.mode==='auto'?`自动 ${pct}%`:`${pct}%`;
-  b.classList.toggle('on', APP_ZOOM.mode==='auto'||pct!==100);
-  b.setAttribute('aria-label', `页面缩放 ${b.textContent}`);
-  b.dataset.tip=`页面缩放：${b.textContent}\n⌘/Ctrl + +/− 缩放 · 0 还原 100% · Shift+0 自适应 · 滚轮缩放`;
+  const cz=getContentZoomFactor(tab);
+  const czPct=Math.round(cz*100);
+  const cName=CONTENT_ZOOM_NAMES[tab]||'内容';
+  if(czPct!==100){
+    b.textContent=(APP_ZOOM.mode==='manual'&&pct===100)?`内容 ${czPct}%`:`${pct}%·内${czPct}%`;
+  }else{
+    b.textContent=APP_ZOOM.mode==='auto'?`自动 ${pct}%`:`${pct}%`;
+  }
+  b.classList.toggle('on', APP_ZOOM.mode==='auto'||pct!==100||czPct!==100);
+  b.setAttribute('aria-label', `缩放 ${b.textContent}`);
+  b.dataset.tip=`页面缩放：${APP_ZOOM.mode==='auto'?'自动 '+pct+'%':pct+'%'} · ${cName}：${czPct}%\n鼠标在外部：⌘/Ctrl+滚轮缩放整页 · 鼠标在内容区：仅等比缩放内容`;
+}
+function applyContentZoom(tab,factor,opt){
+  opt=opt||{};
+  const t=tab||curActiveTab();
+  if(factor!=null&&Number.isFinite(Number(factor))){
+    const clamped=clampContentZoom(factor);
+    if(clamped===1) delete CONTENT_ZOOM[t];
+    else CONTENT_ZOOM[t]=clamped;
+  }
+  const applied=getContentZoomFactor(t);
+  const el=getContentZoomEl(t);
+  if(el){
+    if(el.style) el.style.zoom=applied===1?'':String(applied);
+    if(el.dataset) el.dataset.contentZoom=String(Math.round(applied*100));
+  }
+  if(!opt.skipSave) ls.set('contentZoom',Object.assign({},CONTENT_ZOOM));
+  syncZoomBtn();
+  if(typeof hideTip==='function'&&$('#tip')) hideTip();
+  const popEl=$('#pop');
+  if(popEl&&!popEl.hidden&&typeof POP_ANCHOR!=='undefined'&&POP_ANCHOR&&typeof placePop==='function') placePop(popEl,POP_ANCHOR);
+  if(t==='lineup'&&typeof syncLineupXBar==='function') syncLineupXBar();
+  clearTimeout(ZOOM_RESIZE_T);
+  ZOOM_RESIZE_T=setTimeout(resizeVisibleCharts,60);
+  if(opt.announce){
+    const pct=Math.round(applied*100);
+    const label=CONTENT_ZOOM_NAMES[t]||'内容';
+    toast(`${label}缩放：${pct}%`, pct!==100?{action:{label:'还原 100%',fn:()=>setContentZoom(t,1,{announce:true})},ms:2600}:{ms:1800});
+  }
+  return applied;
+}
+function setContentZoom(tab,factor,opt){
+  return applyContentZoom(tab||curActiveTab(), clampContentZoom(factor), opt);
+}
+function stepContentZoom(tab,delta,opt){
+  const t=tab||curActiveTab();
+  const base=getContentZoomFactor(t);
+  const next=clampContentZoom(Math.round((base+delta)*100)/100);
+  return applyContentZoom(t, next, Object.assign({announce:true}, opt));
+}
+function fitContentZoom(tab,opt){
+  const t=tab||curActiveTab();
+  if(t!=='lineup') return setContentZoom(t,1,Object.assign({announce:true},opt));
+  const lv=$('#lineupView');
+  const tbl=lv&&lv.querySelector?lv.querySelector('.lu-table'):null;
+  const wrap=lv&&lv.querySelector?lv.querySelector('.lu-scroll'):null;
+  if(!tbl||!wrap) return setContentZoom(t,1,Object.assign({announce:true},opt));
+  const prev=tbl.style?tbl.style.zoom:'';
+  if(tbl.style) tbl.style.zoom='';
+  const nw=tbl.scrollWidth||tbl.offsetWidth||0;
+  const avail=Math.max(240,(wrap.clientWidth||0)-4);
+  if(tbl.style) tbl.style.zoom=prev;
+  const target=nw>avail+2?clampContentZoom(Math.min(1,avail/nw)):1;
+  return setContentZoom(t,target,Object.assign({announce:true},opt));
 }
 function applyAppZoom(next,opt){
   opt=opt||{};
@@ -346,28 +448,54 @@ function toggleAutoAppZoom(opt){
   return applyAppZoom({mode:'auto'}, Object.assign({announce:true}, opt));
 }
 function loadAppZoom(){
+  const savedC=ls.get('contentZoom',null);
+  if(savedC&&typeof savedC==='object'){
+    for(const [k,v] of Object.entries(savedC)){
+      const c=clampContentZoom(v);
+      if(c!==1) CONTENT_ZOOM[k]=c;
+    }
+  }
   const saved=ls.get('appZoom',null);
   if(saved&&typeof saved==='object'&&(saved.mode==='auto'||saved.mode==='manual')){
     applyAppZoom(saved,{skipSave:true,announce:false});
   }else{
     syncZoomBtn();
   }
+  applyContentZoom(curActiveTab(),null,{skipSave:true,announce:false});
 }
 function openZoomPop(anchor){
   const p=openPop(anchor,'zoom-pop');
   const draw=()=>{
     p.innerHTML='';
+    const tab=curActiveTab();
+    const cName=CONTENT_ZOOM_NAMES[tab]||'当前内容';
     const pct=Math.round((APP_ZOOM.applied||1)*100);
+    const czPct=Math.round(getContentZoomFactor(tab)*100);
     const isAuto=APP_ZOOM.mode==='auto';
     p.append(
       h('div',{class:'pop-h zoom-pop-hd'},
-        h('span',null,'全站页面缩放'),
-        h('span',{class:'zoom-pop-cur'},isAuto?`自适应 · ${pct}%`:`${pct}%`)),
+        h('span',null,'缩放控制（外围整页 / 内容独立）'),
+        h('span',{class:'zoom-pop-cur'},czPct!==100?`内 ${czPct}%`:(isAuto?`自动 ${pct}%`:`${pct}%`))),
       h('div',{class:'pop-b zoom-pop-body'},
+        h('div',{class:'zoom-sec-hd'},h('b',null,`${cName}缩放`),h('span',{class:'note'},'鼠标在内容区内 ⌘/Ctrl+滚轮')),
         h('div',{class:'zoom-step-row'},
-          h('button',{type:'button',class:'btn sm',title:'缩小 (⌘/Ctrl + -)',disabled:pct<=Math.round(APP_ZOOM_MIN*100),onclick:()=>{ stepAppZoom(-APP_ZOOM_STEP,{announce:false}); draw(); }},'−'),
+          h('button',{type:'button',class:'btn sm',title:'缩小内容',disabled:czPct<=Math.round(CONTENT_ZOOM_MIN*100),onclick:()=>{ stepContentZoom(tab,-CONTENT_ZOOM_STEP,{announce:false}); draw(); }},'−'),
+          h('span',{class:'zoom-readout'},`${czPct}%`),
+          h('button',{type:'button',class:'btn sm',title:'放大内容',disabled:czPct>=Math.round(CONTENT_ZOOM_MAX*100),onclick:()=>{ stepContentZoom(tab,CONTENT_ZOOM_STEP,{announce:false}); draw(); }},'＋'),
+          h('button',{type:'button',class:'btn sm ghost',title:'还原内容 100%',onclick:()=>{ setContentZoom(tab,1,{announce:false}); draw(); }},'100%'),
+          tab==='lineup'?h('button',{type:'button',class:'chipb',title:'按当前窗口宽度等比缩放到全部列可见',onclick:()=>{ fitContentZoom('lineup',{announce:false}); draw(); }},'铺满宽度'):null),
+        h('div',{class:'zoom-presets'},
+          ...[60,75,90,100,115,130].map(v=>h('button',{
+            type:'button',
+            class:'chipb'+(czPct===v?' on':''),
+            onclick:()=>{ setContentZoom(tab,v/100,{announce:false}); draw(); },
+          },`${v}%`))),
+        h('hr',{class:'zoom-pop-sep'}),
+        h('div',{class:'zoom-sec-hd'},h('b',null,'全站页面缩放'),h('span',{class:'note'},'鼠标在顶栏/工具栏/外围 ⌘/Ctrl+滚轮')),
+        h('div',{class:'zoom-step-row'},
+          h('button',{type:'button',class:'btn sm',title:'缩小页面 (⌘/Ctrl + -)',disabled:pct<=Math.round(APP_ZOOM_MIN*100),onclick:()=>{ stepAppZoom(-APP_ZOOM_STEP,{announce:false}); draw(); }},'−'),
           h('span',{class:'zoom-readout'},`${pct}%`),
-          h('button',{type:'button',class:'btn sm',title:'放大 (⌘/Ctrl + +)',disabled:pct>=Math.round(APP_ZOOM_MAX*100),onclick:()=>{ stepAppZoom(APP_ZOOM_STEP,{announce:false}); draw(); }},'＋'),
+          h('button',{type:'button',class:'btn sm',title:'放大页面 (⌘/Ctrl + +)',disabled:pct>=Math.round(APP_ZOOM_MAX*100),onclick:()=>{ stepAppZoom(APP_ZOOM_STEP,{announce:false}); draw(); }},'＋'),
           h('button',{type:'button',class:'btn sm ghost',title:'还原 100% (⌘/Ctrl + 0)',onclick:()=>{ setAppZoom(1,'manual',{announce:false}); draw(); }},'100%'),
           h('button',{type:'button',class:'chipb'+(isAuto?' on':''),title:'按屏幕与对阵宽度自动缩放 (⌘/Ctrl + Shift + 0)',onclick:()=>{ toggleAutoAppZoom({announce:false}); draw(); }},'自适应')),
         h('div',{class:'zoom-presets'},
@@ -376,7 +504,7 @@ function openZoomPop(anchor){
             class:'chipb'+(!isAuto&&pct===v?' on':''),
             onclick:()=>{ setAppZoom(v/100,'manual',{announce:false}); draw(); },
           },`${v}%`))),
-        h('div',{class:'zoom-hint'},'快捷键：⌘/Ctrl + +/− 缩放 · 0 还原 · Shift+0 自适应 · ⌘/Ctrl + 滚轮')));
+        h('div',{class:'zoom-hint'},'鼠标在内容区（如对阵矩阵）时仅等比缩放内容，顶栏与工具栏保持 100%；鼠标移到外围则缩放整页。')));
     placePop(p,$('#btnZoom')||anchor);
   };
   draw();
@@ -521,11 +649,13 @@ function wire(){
     const editing=t&&(t.tagName==='INPUT'||t.tagName==='TEXTAREA'||t.tagName==='SELECT'||t.isContentEditable||(t.closest&&t.closest('[contenteditable="true"]')));
     if((e.metaKey||e.ctrlKey)&&!e.altKey&&!editing){
       const k=e.key, cd=e.code||'';
-      if(k==='+'||k==='='||cd==='Equal'||cd==='NumpadAdd'){ e.preventDefault(); stepAppZoom(APP_ZOOM_STEP); return; }
-      if(k==='-'||k==='_'||cd==='Minus'||cd==='NumpadSubtract'){ e.preventDefault(); stepAppZoom(-APP_ZOOM_STEP); return; }
+      const zone=resolveContentZoomZone(LAST_POINTER_TARGET);
+      if(k==='+'||k==='='||cd==='Equal'||cd==='NumpadAdd'){ e.preventDefault(); if(zone) stepContentZoom(zone,CONTENT_ZOOM_STEP); else stepAppZoom(APP_ZOOM_STEP); return; }
+      if(k==='-'||k==='_'||cd==='Minus'||cd==='NumpadSubtract'){ e.preventDefault(); if(zone) stepContentZoom(zone,-CONTENT_ZOOM_STEP); else stepAppZoom(-APP_ZOOM_STEP); return; }
       if(k==='0'||k===')'||cd==='Digit0'||cd==='Numpad0'){
         e.preventDefault();
         if(e.shiftKey) toggleAutoAppZoom();
+        else if(zone) setContentZoom(zone,1,{announce:true});
         else setAppZoom(1,'manual',{announce:true});
         return;
       }
@@ -541,11 +671,18 @@ function wire(){
       toggleAppFs();
     }
   });
+  document.addEventListener('pointermove',e=>{ LAST_POINTER_TARGET=e.target||null; },{passive:true});
+  document.addEventListener('mouseleave',()=>{ LAST_POINTER_TARGET=null; });
   window.addEventListener('wheel',e=>{
     if(typeof LB_STATE!=='undefined'&&LB_STATE.open) return;
     if((e.metaKey||e.ctrlKey)&&!e.altKey){
       e.preventDefault();
-      stepAppZoom((e.deltaY||0)<0?APP_ZOOM_STEP:-APP_ZOOM_STEP);
+      const dy=e.deltaY||0;
+      const step=Math.abs(dy)<40?0.05:APP_ZOOM_STEP;
+      const delta=dy<0?step:-step;
+      const zone=resolveContentZoomZone(e.target);
+      if(zone) stepContentZoom(zone,delta);
+      else stepAppZoom(delta);
     }
   },{passive:false});
   document.addEventListener('mousedown',e=>{ const p=$('#pop'); if(!p.hidden&&!p.contains(e.target)&&!(POP_ANCHOR&&POP_ANCHOR.contains(e.target))) closePop(); });

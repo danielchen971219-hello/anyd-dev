@@ -230,6 +230,7 @@ function setTab(t){
   if(typeof APP_ZOOM!=='undefined'&&APP_ZOOM.mode==='auto'&&typeof applyAppZoom==='function'){
     requestAnimationFrame(()=>applyAppZoom(APP_ZOOM,{skipSave:true,announce:false}));
   }
+  if(typeof applyContentZoom==='function') applyContentZoom(t,null,{skipSave:true,announce:false});
   if(typeof syncGlobalUndoBar==='function') syncGlobalUndoBar();
 }
 /* 看板与报告各自记住侧栏状态，只属于浏览器界面偏好。 */
@@ -390,6 +391,7 @@ function renderBoard(){
     else if(spec.horiz) ch.style.height=Math.max(260,Math.min(520,spec.NX*20+60))+'px';
     const ec=echarts.init(ch,null,{renderer:'canvas'}); spec.option.animation=false; ec.setOption(spec.option,true); BOARD_CHARTS.push(watchChart(ec));
   }catch(e){ ch.textContent='无法计算：'+e.message; } });
+  if(typeof applyContentZoom==='function') applyContentZoom('board',null,{skipSave:true,announce:false});
 }
 function restorePrevCfg(it){ if(!it.prevCfg) return; const c=it.cfg; it.cfg=it.prevCfg; it.prevCfg=c; saveLib(); renderPane(); if(ACTIVE_ITEM===it.id&&curTab()==='explore') applyItem(it); toast(`「${it.name}」已恢复上一版；再点一次「恢复上一版」可换回来`); }
 

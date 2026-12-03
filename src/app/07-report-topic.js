@@ -1092,6 +1092,7 @@ function renderReportTab(){
     ['改名',()=>{ const nm=prompt('报告名称',r.name); if(nm&&nm.trim()){ r.name=nm.trim(); saveReports(); renderReportTab(); } }],
     ['复制一份',()=>{ const c=clone(r); c.id='r'+uid(); c.name=r.name+'（副本）'; REPORTS.unshift(c); saveReports(); openReportById(c.id); }],
     ['删除',()=>deleteReport(r,true)]]);
+  if(typeof applyContentZoom==='function') applyContentZoom('report',null,{skipSave:true,announce:false});
 }
 /* ============================== 3.4.1：从看板 / 报告「修改」一张图 ==============================
    在分析页里改（同一套设置，不另做编辑器）；页面上方一条状态栏写清楚改的是哪里。

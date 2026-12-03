@@ -3,7 +3,7 @@
 用法：python scripts/get_app.py [--out 目录或文件路径]
 之后用平台的「从沙箱下载文件」把输出的 file 下载到用户工作空间。"""
 import argparse,json,pathlib,shutil
-NAME='AnyD工作台_v4.22.0.html'
+NAME='AnyD工作台_v4.23.0.html'
 here=pathlib.Path(__file__).resolve().parent
 a=argparse.ArgumentParser();a.add_argument('--out',default='');args=a.parse_args()
 out=pathlib.Path(args.out).expanduser() if args.out else pathlib.Path.cwd()/NAME

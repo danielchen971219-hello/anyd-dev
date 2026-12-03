@@ -19,6 +19,21 @@ class FolderFS{
  async bytes(rel){return retry(async()=>new Uint8Array(await (await this.file(rel)).arrayBuffer()));}
  async json(rel,def=null){for(let i=0;;i++){try{return JSON.parse(await this.text(rel));}catch(e){if(e.name==='NotFoundError'||e.code==='ENOENT')return def;if(e instanceof SyntaxError&&i<4){await new Promise(r=>setTimeout(r,60*(i+1)));continue;}throw e;}}}   // 3.6.0：新建的文件在写完前是空的，读到半截就稍等重读
  async list(rel){let d=this.root;for(const p of rel.split('/'))d=await d.getDirectoryHandle(p,{create:true});const out=[];for await(const [n,h] of d.entries())if(h.kind==='file')out.push(n);return out.sort();}
+ async listFilesRecursive(rel,maxDepth=3){
+  let rootDir=this.root;
+  for(const p of String(rel||'').split('/').filter(Boolean)) rootDir=await rootDir.getDirectoryHandle(p,{create:true});
+  const out=[];
+  const walk=async(dir,prefix,depth)=>{
+   for await(const [n,h] of dir.entries()){
+    if(!n||n.startsWith('.')) continue;
+    const sub=prefix?prefix+'/'+n:n;
+    if(h.kind==='file') out.push(sub);
+    else if(h.kind==='directory'&&depth<maxDepth) await walk(h,sub,depth+1);
+   }
+  };
+  await walk(rootDir,'',0);
+  return out.sort();
+ }
  async remove(rel){const {dir,name}=await this.parent(rel);await dir.removeEntry(name);}
 }
 async function gzip(bytes){return new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer());}
