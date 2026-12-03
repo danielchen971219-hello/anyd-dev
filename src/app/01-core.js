@@ -81,7 +81,7 @@ const TIPS={
   cmp:'同比 = 和去年同期比；环比 = 和上一期比（横轴是月 / 季时逐期比，否则和紧挨着的上一段同长期间比）。\n数值看增长率 %，份额看变化 pp（百分点）。',
   see:'同时看 = 一个地方管两件事。\n柱子画什么：本期；本期与去年（上一期）并排；只看变化（谁涨谁跌）。\n旁边再看：份额变化、增长率、份额、均价、销量等，最多 4 个；加 1 个画在右轴或右侧一栏，加 2 个以上每个指标一栏，各有刻度、逐行对齐（按月时上下排、共用月份轴）。\n比：同比 = 和去年同期比，环比 = 和上一期比。',
   scope:'口径：图里每个数是怎么算出来的。分子 = 关注对象，分母 = 统计范围。',
-  rules:'「分类」不再读导入表里的分类1，而是用 门数 / 高度 / 宽度 / 冷冻位置 / F-B 五个原始字段按规则逐条判断。口径跟工作文件夹走，默认 hitlist 2025；「复制并修改」后先看和当前版本的差别，再应用为新的一版，可以回到旧版本。',
+  rules:'「分类」不再读导入表里的分类1，而是用 门数 / 高度 / 宽度 / 冷冻位置 / F-B 五个原始字段按规则逐条判断。口径跟工作文件夹走，默认 hitlist 2026；「复制并修改」后先看和当前版本的差别，再应用为新的一版，可以回到旧版本。',
 };
 const MEAS_DESC={units:'销售台数合计',eur:'销售额合计（欧元）',asp:'销售额 ÷ 销量，即市场真实均价（按销量加权）','wavg:PI':'价格指数按销量加权，>100 表示比市场均价贵','wavg:PL':'单价 ÷ 总容积，按销量加权',
   models:'有销量的型号去重计数',brands:'有销量的品牌去重计数',upm:'销量 ÷ 型号数：平均每个型号卖多少台'};
@@ -167,7 +167,7 @@ function validateProjectRules(rs){
  }
  return rs;
 }
-/* 3.6.0 项目分类口径：跟工作文件夹走，但不锁死。新项目自动用内置 hitlist 2025 作为第 1 版；
+/* 3.6.0 项目分类口径：跟工作文件夹走，但不锁死。新项目自动用内置 hitlist 2026 作为第 1 版；
    修改 = 复制当前版本 → 改规则 → 和当前版本对比影响 → 应用为新版本。每一版都记在项目里，可以回到任意一版（回退也是新的一版）。
    常用分析、看板按新口径重算；报告保留生成时的数字（数据签名含口径，变了就成为历史快照）。 */
 async function applyProjectRules(rs,o={}){
@@ -194,7 +194,7 @@ async function applyProjectRules(rs,o={}){
  await webPulse(WEB).catch(()=>{});
  if(!o.silent)toast(`已应用「${RULESET.name}」第 ${RULE_POLICY.version} 版：分析和看板按新口径重算，已有报告保留生成时的数字`);
 }
-/* 新项目（或 3.x 里还没确认口径的项目）：页面空闲后自动把当前口径（默认内置 hitlist 2025）设为第 1 版，不再单独一步确认 */
+/* 新项目（或 3.x 里还没确认口径的项目）：页面空闲后自动把当前口径（默认内置 hitlist 2026）设为第 1 版，不再单独一步确认 */
 let RULE_AUTO=null;
 function ensureDefaultRules(){
  const w=WEB;if(RULE_AUTO||!w||EMB||(RULE_POLICY&&projectRulesReady()))return RULE_AUTO;
@@ -282,10 +282,10 @@ function readRuleFile(text){
 const exportRuleFile=rs=>exportOut('other',safeName(rs.name)+'.json',new Blob([JSON.stringify(hasRuleBounds(rs)?{format:'anyd-classification-rules',schema:2,ruleset:rs}:rs,null,2)],{type:'application/json'}),'');
 function newRuleProject(){openFolderSwitch(true);}
 async function resetFolderState(){
- RULE_POLICY=null;MEM.clear();for(const [k,v] of Object.entries({lib:{folders:[],items:[],loosePeriod:{on:false}},reports:[],trash:[],rulesets:[],ruleset:'hitlist2025'}))MEM.set(k,JSON.stringify(v));
+ RULE_POLICY=null;MEM.clear();for(const [k,v] of Object.entries({lib:{folders:[],items:[],loosePeriod:{on:false}},reports:[],trash:[],rulesets:[],ruleset:BUILTIN_RULESET.id}))MEM.set(k,JSON.stringify(v));
  RULESETS=[];RULESET=BUILTIN_RULESET;STATE=clone(DEFAULT);CUR_MKT='ALL';ACTIVE_ITEM=null;REPORT_SEL=null;REPORT_LIVE=null;BOARD_FOLDER=undefined;LAST_CHECK=null;loadLib();loadReports();loadTrash();DS=sampleDataset();prepare(DS);const data=encodeDataset(DS);DATA_CONTENT_HASH=await AnyDVersion.data(data.meta,data.bytes);afterDataChange();
 }
-function activeRuleset(){ const id=ls.get('ruleset','hitlist2025'), all=allRulesets(); return all.find(r=>r.id===id)||all[0]; }
+function activeRuleset(){ const id=ls.get('ruleset',BUILTIN_RULESET.id), all=allRulesets(); return all.find(r=>r.id===id)||all[0]; }
 function deleteRuleset(rs){
   assertRuleMutable();
   if(allRulesets().length<=1){ alert('至少要保留一套分类口径。\n可以先「复制当前，新建口径」，再删除这一套。'); return false; }

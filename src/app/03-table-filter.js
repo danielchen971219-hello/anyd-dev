@@ -411,6 +411,7 @@ function renderModelCard(box,r,st){
   luBtn.onclick=e=>openLineupAssignMenu(e.currentTarget,r.model,()=>{ syncLuBtn(); if(st.refreshList) st.refreshList(); });
 
   const photoUrl=typeof luGetModelPhoto==='function'?luGetModelPhoto(r.model):null;
+  const photoCnt=typeof luGetModelPhotoCount==='function'?luGetModelPhotoCount(r.model):0;
   const wfSpec=(!photoUrl&&typeof AnyDLineup!=='undefined'&&AnyDLineup.buildWireframeSpec)
     ?AnyDLineup.buildWireframeSpec({seg:A.SEG||r.seg,segg:A.SEGG||r.segg,fb:A.FB||r.fb,attr:A})
     :null;
@@ -419,9 +420,18 @@ function renderModelCard(box,r,st){
     mcVisual=h('button',{
       type:'button',
       class:'mc-visual'+(photoUrl?' has-photo':''),
-      title:photoUrl?'点击替换、粘贴或清除产品实物图':'点击上传或粘贴产品实物图（当前显示结构线框图）',
+      title:photoUrl?'点击放大查看产品高清图与切换多视角':'点击上传或粘贴产品实物图（当前显示结构线框图）',
       onclick:e=>{
         e.stopPropagation();
+        if(photoUrl&&typeof openModelPhotoLightbox==='function'){
+          openModelPhotoLightbox({
+            model:r.model,
+            brand:A.BRAND||r.brand||'',
+            fallbackUrl:photoUrl,
+            onChanged:()=>renderModelCard(box,r,st),
+          });
+          return;
+        }
         if(typeof openLineupCardPhotoPop==='function'){
           openLineupCardPhotoPop(
             e.currentTarget,
@@ -433,7 +443,8 @@ function renderModelCard(box,r,st){
       },
     },photoUrl
       ?h('img',{src:photoUrl,alt:r.model,class:'mc-visual-img'})
-      :h('div',{class:'mc-visual-wf',html:luWireframeSvgHtml(wfSpec,1,false)}));
+      :h('div',{class:'mc-visual-wf',html:luWireframeSvgHtml(wfSpec,1,false)}),
+    photoUrl&&photoCnt>1?h('span',{class:'lu-ph-cnt-badge',title:`共 ${photoCnt} 个视角，点击查看大图与切换视角`},`${photoCnt}图`):null);
   }
 
   box.append(h('div',{class:'mc-hero'},

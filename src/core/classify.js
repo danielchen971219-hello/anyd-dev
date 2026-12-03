@@ -8,24 +8,25 @@
 const RULE_NUM=[['DOORS','门数'],['HEIGHT','高度 cm'],['WIDTH','宽度 cm']];
 const RULE_SET=[['FREEZPOS','冷冻位置'],['FB','F/B']];
 const BI=['BI'], FS=['FS'], TOP=['FREEZER TOP'], BOT=['FREEZER BOTTOM'], SIDE=['FREEZER LEFT','FREEZER RIGHT'];
-/* hitlist 2025 DB 表 I 列 16 层 IF 的逐条转写；宽度区间的开闭（57/63/77、67/77/87/94）按 IF 链惯例取「≤」。
-   3.11.0：和原公式核对过——原表的高度 / 宽度条件都带「> 0」，所以 1D≤90、2D TM≤60、Combi55 的下限是 0（以前写成不限，尺寸为 0 的行会被归进来） */
-const BUILTIN_RULESET={id:'hitlist2025',name:'hitlist 2025 标准分类',builtin:true,fallback:'other',fallbackGroup:'other',rules:[
-  {label:'1D≤90',   group:'单门', DOORS:[0,1], HEIGHT:[0,90]},
-  {label:'1D>90',   group:'单门', DOORS:[0,1], HEIGHT:[90,null]},
-  {label:'2D TM',   group:'TM',  FB:BI, DOORS:[1,2], FREEZPOS:TOP},
-  {label:'2D BM',   group:'BM',  FB:BI, DOORS:[1,2], FREEZPOS:BOT},
-  {label:'2D TM≤60',group:'TM',  FB:FS, DOORS:[1,2], FREEZPOS:TOP, WIDTH:[0,60]},
-  {label:'2D TM>60',group:'TM',  FB:FS, DOORS:[1,2], FREEZPOS:TOP, WIDTH:[60,null]},
-  {label:'SBS',     group:'SBS', FB:FS, DOORS:[null,3], FREEZPOS:SIDE},
-  {label:'Combi55', group:'BM',  FB:FS, DOORS:[null,3], FREEZPOS:BOT, WIDTH:[0,57]},
-  {label:'Combi60', group:'BM',  FB:FS, DOORS:[null,3], FREEZPOS:BOT, WIDTH:[57,63]},
-  {label:'Combi70', group:'BM',  FB:FS, DOORS:[null,3], FREEZPOS:BOT, WIDTH:[63,77]},
-  {label:'Combi80', group:'BM',  FB:FS, DOORS:[null,3], FREEZPOS:BOT, WIDTH:[77,null]},
-  {label:'MD 70',   group:'多门', FB:FS, DOORS:[3,null], WIDTH:[67,77]},
-  {label:'MD 83',   group:'多门', FB:FS, DOORS:[3,null], WIDTH:[77,87]},
-  {label:'MD 90',   group:'多门', FB:FS, DOORS:[3,null], WIDTH:[87,94]},
-  {label:'MD 100',  group:'多门', FB:FS, DOORS:[3,null], WIDTH:[94,null]},
+/* hitlist 2026 标准分类（17 条规则）：按 F/B 细分 BI 单门/两门，调整 SBS/Combi/MD 门数与宽度分界，宽度与高度区间按「lo < 值 ≤ hi」取闭右开左 */
+const BUILTIN_RULESET={id:'hitlist2026',name:'hitlist 2026 标准分类',builtin:true,fallback:'other',fallbackGroup:'other',rules:[
+  {label:'1D≤90 BI', group:'单门', DOORS:[0,1], HEIGHT:[0,90], FB:BI},
+  {label:'1D>90 BI', group:'单门', DOORS:[0,1], HEIGHT:[90,null], FB:BI},
+  {label:'2D TM BI', group:'TM',  FB:BI, DOORS:[1,2], FREEZPOS:TOP},
+  {label:'2D BM BI', group:'BM',  FB:BI, DOORS:[1,2], FREEZPOS:BOT},
+  {label:'1D≤90',    group:'单门', DOORS:[0,1], HEIGHT:[0,90], FB:FS},
+  {label:'1D>90',    group:'单门', DOORS:[0,1], HEIGHT:[90,null], FB:FS},
+  {label:'2D TM≤60', group:'TM',  FB:FS, DOORS:[1,2], FREEZPOS:TOP, WIDTH:[0,60]},
+  {label:'2D TM>60', group:'TM',  FB:FS, DOORS:[1,2], FREEZPOS:TOP, WIDTH:[60,null]},
+  {label:'SBS',      group:'SBS', FB:FS, DOORS:[1,3], FREEZPOS:SIDE},
+  {label:'Combi55',  group:'BM',  FB:FS, DOORS:[1,2], FREEZPOS:BOT, WIDTH:[0,57]},
+  {label:'Combi60',  group:'BM',  FB:FS, DOORS:[1,3], FREEZPOS:BOT, WIDTH:[57,63]},
+  {label:'Combi70',  group:'BM',  FB:FS, DOORS:[1,2], FREEZPOS:BOT, WIDTH:[63,77]},
+  {label:'Combi80',  group:'BM',  FB:FS, DOORS:[1,2], FREEZPOS:BOT, WIDTH:[77,null]},
+  {label:'MD 70',    group:'多门', FB:FS, WIDTH:[63,77], DOORS:[2,null]},
+  {label:'MD 83',    group:'多门', FB:FS, WIDTH:[77,87], DOORS:[2,null]},
+  {label:'MD 90',    group:'多门', FB:FS, WIDTH:[87,94], DOORS:[2,null]},
+  {label:'MD 100',   group:'多门', FB:FS, WIDTH:[94,null], DOORS:[3,null]},
 ],groups:null,priceBands:null};
 /* 4.0.0：口径 = 分类规则 + 集团对照（品牌 → 集团）+ 价位段（按 ASP 分档）。
    集团默认 = 用户提供的「group 对应.xlsx」右边那组；品牌不分大小写、空格；表里没有的品牌归 other。

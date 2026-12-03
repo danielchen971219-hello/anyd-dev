@@ -35,15 +35,211 @@ function disposeLineupMatrixObservers(){
 const LU_INFO_CACHE={sig:'',map:new Map()};
 const LU_UNDO=[], LU_REDO=[];
 const LU_PHOTO_IDB_KEY='anyd_model_photos_v1';
+const LU_PHOTO_ASSET_PREFIX='anyd_photo_v2:';
 const LU_PHOTO_FOLDER='AnyD数据/产品图库';
+const LU_PHOTO_URL_CACHE=new Map();
+const LU_PHOTO_URL_CAP=16;
 let MODEL_PHOTOS={};
 let MODEL_PHOTOS_LOADED=false;
 let LU_PHOTO_TRIM_WHITE=false;
 
+function luPhotoViewPresets(){
+  return (typeof AnyDLineup!=='undefined'&&AnyDLineup.PHOTO_VIEW_PRESETS)||[
+    {id:'closed',label:'关门正面'},{id:'open',label:'开门内部'},{id:'side',label:'侧面/斜角'},{id:'detail',label:'细节展示'},
+  ];
+}
+function luPhotoViewLabel(viewId,customLabel){
+  if(customLabel&&String(customLabel).trim()) return String(customLabel).trim();
+  const hit=luPhotoViewPresets().find(p=>p.id===viewId);
+  if(hit) return hit.label;
+  const m=/^view_(\d+)$/.exec(String(viewId||''));
+  if(m) return '视角 '+m[1];
+  return String(viewId||'关门正面');
+}
+function luSortPhotoViews(views){
+  const order={closed:0, open:1, side:2, detail:3};
+  return (views||[]).slice().sort((a,b)=>{
+    const oa=a.id in order?order[a.id]:99, ob=b.id in order?order[b.id]:99;
+    return oa!==ob?oa-ob:String(a.id).localeCompare(String(b.id));
+  });
+}
+function luNormPhotoEntry(entry){
+  if(!entry||typeof entry!=='object') return null;
+  let views=Array.isArray(entry.views)?entry.views.filter(v=>v&&v.id).map(v=>({
+    id:String(v.id),
+    label:luPhotoViewLabel(v.id,v.label),
+    file:String(v.file||''),
+    w:Number(v.w)||0,
+    h:Number(v.h)||0,
+    updatedAt:v.updatedAt||entry.updatedAt||'',
+  })):[];
+  const coverId=String(entry.coverViewId||(views[0]&&views[0].id)||'closed');
+  if(!views.length&&entry.dataUrl){
+    views=[{id:coverId, label:luPhotoViewLabel(coverId), file:'', w:Number(entry.w)||0, h:Number(entry.h)||0, updatedAt:entry.updatedAt||''}];
+  }
+  return {
+    model:String(entry.model||''),
+    brand:String(entry.brand||''),
+    dataUrl:entry.dataUrl||'',
+    coverViewId:coverId,
+    w:Number(entry.w)||0,
+    h:Number(entry.h)||0,
+    views:luSortPhotoViews(views),
+    source:entry.source||'manual',
+    updatedAt:entry.updatedAt||'',
+  };
+}
 function luGetModelPhoto(model){
   const k=AnyDLineup.normModelKey(model);
   const hit=k&&MODEL_PHOTOS[k];
   return hit&&hit.dataUrl?hit.dataUrl:null;
+}
+function luGetModelPhotoEntry(model){
+  const k=AnyDLineup.normModelKey(model);
+  const hit=k&&MODEL_PHOTOS[k];
+  return hit?luNormPhotoEntry(hit):null;
+}
+function luGetModelPhotoViews(model){
+  const e=luGetModelPhotoEntry(model);
+  return e?e.views:[];
+}
+function luGetModelPhotoCount(model){
+  return luGetModelPhotoViews(model).length;
+}
+function luPhotoAssetKey(modelKey,viewId){
+  return `${LU_PHOTO_ASSET_PREFIX}${modelKey}:${String(viewId||'closed')}`;
+}
+function luPhotoDiskFilename(model,viewId,ext){
+  const stem=luSafePhotoFileStem(model);
+  const vid=String(viewId||'closed').replace(/[^a-zA-Z0-9_-]+/g,'_')||'closed';
+  return vid==='closed'?`${stem}.${ext}`:`${stem}_${vid}.${ext}`;
+}
+function luCachePutUrl(cacheKey,url,isObjUrl){
+  if(LU_PHOTO_URL_CACHE.has(cacheKey)){
+    const prev=LU_PHOTO_URL_CACHE.get(cacheKey);
+    if(prev&&prev.isObjUrl&&prev.url!==url&&typeof URL!=='undefined'&&URL.revokeObjectURL){
+      try{ URL.revokeObjectURL(prev.url); }catch{}
+    }
+    LU_PHOTO_URL_CACHE.delete(cacheKey);
+  }
+  LU_PHOTO_URL_CACHE.set(cacheKey,{url,isObjUrl:!!isObjUrl});
+  while(LU_PHOTO_URL_CACHE.size>LU_PHOTO_URL_CAP){
+    const oldestKey=LU_PHOTO_URL_CACHE.keys().next().value;
+    const oldest=LU_PHOTO_URL_CACHE.get(oldestKey);
+    LU_PHOTO_URL_CACHE.delete(oldestKey);
+    if(oldest&&oldest.isObjUrl&&typeof URL!=='undefined'&&URL.revokeObjectURL){
+      try{ URL.revokeObjectURL(oldest.url); }catch{}
+    }
+  }
+}
+function luCacheDrop(cacheKey){
+  const prev=LU_PHOTO_URL_CACHE.get(cacheKey);
+  if(prev){
+    LU_PHOTO_URL_CACHE.delete(cacheKey);
+    if(prev.isObjUrl&&typeof URL!=='undefined'&&URL.revokeObjectURL){
+      try{ URL.revokeObjectURL(prev.url); }catch{}
+    }
+  }
+}
+function luRevokePhotoCache(){
+  for(const v of LU_PHOTO_URL_CACHE.values()){
+    if(v&&v.isObjUrl&&typeof URL!=='undefined'&&URL.revokeObjectURL){
+      try{ URL.revokeObjectURL(v.url); }catch{}
+    }
+  }
+  LU_PHOTO_URL_CACHE.clear();
+}
+function luDataUrlToBlob(dataUrl){
+  const bin=luDataUrlToBytes(dataUrl);
+  if(!bin||typeof Blob==='undefined') return null;
+  const mime=bin.ext==='png'?'image/png':(bin.ext==='webp'?'image/webp':'image/jpeg');
+  return new Blob([bin.bytes],{type:mime});
+}
+async function luBlobToBytesExt(blob){
+  if(!blob) return null;
+  const mime=String(blob.type||'image/jpeg').toLowerCase();
+  const ext=mime.includes('png')?'png':(mime.includes('webp')?'webp':'jpg');
+  if(typeof blob.arrayBuffer==='function'){
+    const buf=await blob.arrayBuffer();
+    return {ext, bytes:new Uint8Array(buf)};
+  }
+  if(blob.parts&&blob.parts[0] instanceof Uint8Array) return {ext, bytes:blob.parts[0]};
+  return null;
+}
+async function luPutPhotoAsset(modelKey,viewId,blobOrDataUrl){
+  const ak=luPhotoAssetKey(modelKey,viewId);
+  luCacheDrop(ak);
+  if(typeof indexedDB==='undefined'||typeof idb==='undefined'||!blobOrDataUrl) return;
+  try{
+    let val=blobOrDataUrl;
+    if(typeof val==='string'&&typeof Blob!=='undefined'&&typeof Uint8Array!=='undefined'){
+      const b=luDataUrlToBlob(val);
+      if(b) val=b;
+    }
+    await idb.set(ak,val);
+  }catch(e){ console.warn('保存高清视角图失败',e); }
+}
+async function luDelPhotoAsset(modelKey,viewId){
+  const ak=luPhotoAssetKey(modelKey,viewId);
+  luCacheDrop(ak);
+  if(typeof indexedDB==='undefined'||typeof idb==='undefined') return;
+  try{ await idb.del(ak); }catch{}
+}
+async function luGetPhotoViewBlobOrUrl(model,viewId){
+  const key=AnyDLineup.normModelKey(model);
+  const entry=key&&luNormPhotoEntry(MODEL_PHOTOS[key]);
+  const vid=String(viewId||(entry&&entry.coverViewId)||'closed');
+  const ak=luPhotoAssetKey(key,vid);
+  if(typeof indexedDB!=='undefined'&&typeof idb!=='undefined'){
+    try{
+      const stored=await idb.get(ak);
+      if(stored) return stored;
+    }catch{}
+  }
+  const vMeta=entry&&entry.views.find(v=>v.id===vid);
+  if(vMeta&&vMeta.file&&typeof WEB!=='undefined'&&WEB&&WEB.fs){
+    try{
+      const bytes=await WEB.fs.bytes(`${LU_PHOTO_FOLDER}/${vMeta.file}`);
+      const ext=(vMeta.file.split('.').pop()||'jpg').toLowerCase();
+      const mime=ext==='png'?'image/png':(ext==='webp'?'image/webp':'image/jpeg');
+      const val=typeof Blob!=='undefined'?new Blob([bytes],{type:mime}):luBytesToDataUrl(bytes,ext==='png'?'png':(ext==='webp'?'webp':'jpg'));
+      await luPutPhotoAsset(key,vid,val);
+      return val;
+    }catch{}
+  }
+  if(entry&&entry.dataUrl&&vid===entry.coverViewId) return entry.dataUrl;
+  return null;
+}
+async function luGetPhotoViewUrl(model,viewId){
+  const key=AnyDLineup.normModelKey(model);
+  if(!key) return null;
+  const entry=luNormPhotoEntry(MODEL_PHOTOS[key]);
+  const vid=String(viewId||(entry&&entry.coverViewId)||'closed');
+  const ak=luPhotoAssetKey(key,vid);
+  if(LU_PHOTO_URL_CACHE.has(ak)){
+    const hit=LU_PHOTO_URL_CACHE.get(ak);
+    LU_PHOTO_URL_CACHE.delete(ak);
+    LU_PHOTO_URL_CACHE.set(ak,hit);
+    return hit.url;
+  }
+  const raw=await luGetPhotoViewBlobOrUrl(model,vid);
+  if(!raw) return null;
+  if(typeof raw==='string'){
+    luCachePutUrl(ak,raw,false);
+    return raw;
+  }
+  if(typeof URL!=='undefined'&&URL.createObjectURL){
+    const url=URL.createObjectURL(raw);
+    luCachePutUrl(ak,url,true);
+    return url;
+  }
+  const be=await luBlobToBytesExt(raw);
+  if(be){
+    const du=luBytesToDataUrl(be.bytes,be.ext);
+    luCachePutUrl(ak,du,false);
+    return du;
+  }
+  return entry&&entry.dataUrl&&vid===entry.coverViewId?entry.dataUrl:null;
 }
 function luSafePhotoFileStem(model){
   return String(model||'model').trim().replace(/[\\/:*?"<>|\s]+/g,'_').slice(0,80)||'model';
@@ -123,6 +319,7 @@ function luAllModelCandidates(lu){
 function luCompressImageBlob(blob,opt){
   opt=opt||{};
   const maxSide=Math.max(120,Number(opt.maxSide)||480);
+  const hiMax=Number(opt.hiResMaxSide)>0?Math.max(maxSide,Number(opt.hiResMaxSide)):0;
   const trimWhite=!!opt.trimWhite;
   return new Promise((resolve,reject)=>{
     if(typeof FileReader==='undefined'){ reject(new Error('当前环境不支持读取图片')); return; }
@@ -131,17 +328,18 @@ function luCompressImageBlob(blob,opt){
     fr.onload=()=>{
       const rawUrl=String(fr.result||'');
       if(typeof Image==='undefined'||typeof document==='undefined'){
-        resolve({dataUrl:rawUrl, w:400, h:400});
+        resolve(hiMax?{dataUrl:rawUrl,hiResDataUrl:rawUrl,hiResBlob:blob,w:400,h:400,hiW:400,hiH:400}:{dataUrl:rawUrl,w:400,h:400});
         return;
       }
       const img=new Image();
-      img.onerror=()=>resolve({dataUrl:rawUrl, w:400, h:400});
+      img.onerror=()=>resolve(hiMax?{dataUrl:rawUrl,hiResDataUrl:rawUrl,hiResBlob:blob,w:400,h:400,hiW:400,hiH:400}:{dataUrl:rawUrl,w:400,h:400});
       img.onload=()=>{
         try{
           const sw=img.naturalWidth||img.width||400;
           const sh=img.naturalHeight||img.height||400;
           const c0=document.createElement('canvas');
-          const s0=Math.min(1, Math.max(maxSide*1.5, 720)/Math.max(sw,sh));
+          const workMax=hiMax?Math.max(hiMax*1.25,1600):Math.max(maxSide*1.5,720);
+          const s0=Math.min(1, workMax/Math.max(sw,sh));
           c0.width=Math.max(1,Math.round(sw*s0));
           c0.height=Math.max(1,Math.round(sh*s0));
           const g0=c0.getContext('2d');
@@ -175,18 +373,37 @@ function luCompressImageBlob(blob,opt){
               ch=Math.min(c0.height-sy,maxY-minY+1+pad*2);
             }
           }catch{}
-          const sc=Math.min(1, maxSide/Math.max(cw,ch));
-          const tw=Math.max(1,Math.round(cw*sc));
-          const th=Math.max(1,Math.round(ch*sc));
-          const c1=document.createElement('canvas');
-          c1.width=tw; c1.height=th;
-          const g1=c1.getContext('2d');
-          if(!hasAlpha){ g1.fillStyle='#ffffff'; g1.fillRect(0,0,tw,th); }
-          g1.drawImage(c0,sx,sy,cw,ch,0,0,tw,th);
-          const dataUrl=hasAlpha?c1.toDataURL('image/png'):c1.toDataURL('image/jpeg',0.86);
-          resolve({dataUrl, w:tw, h:th});
+          const drawScaled=limit=>{
+            const sc=Math.min(1, limit/Math.max(cw,ch));
+            const tw=Math.max(1,Math.round(cw*sc));
+            const th=Math.max(1,Math.round(ch*sc));
+            const cv=document.createElement('canvas');
+            cv.width=tw; cv.height=th;
+            const g=cv.getContext('2d');
+            if(!hasAlpha){ g.fillStyle='#ffffff'; g.fillRect(0,0,tw,th); }
+            g.drawImage(c0,sx,sy,cw,ch,0,0,tw,th);
+            return {cv,w:tw,h:th};
+          };
+          const thumb=drawScaled(maxSide);
+          const dataUrl=hasAlpha?thumb.cv.toDataURL('image/png'):thumb.cv.toDataURL('image/jpeg',0.86);
+          if(!hiMax){ resolve({dataUrl, w:thumb.w, h:thumb.h}); return; }
+          const hi=drawScaled(hiMax);
+          const mime=hasAlpha?'image/png':'image/jpeg';
+          const q=hasAlpha?undefined:0.88;
+          if(typeof hi.cv.toBlob==='function'){
+            hi.cv.toBlob(b=>{
+              if(b) resolve({dataUrl, hiResBlob:b, w:thumb.w, h:thumb.h, hiW:hi.w, hiH:hi.h});
+              else{
+                const hiUrl=hasAlpha?hi.cv.toDataURL('image/png'):hi.cv.toDataURL('image/jpeg',0.88);
+                resolve({dataUrl, hiResDataUrl:hiUrl, hiResBlob:luDataUrlToBlob(hiUrl), w:thumb.w, h:thumb.h, hiW:hi.w, hiH:hi.h});
+              }
+            },mime,q);
+          }else{
+            const hiUrl=hasAlpha?hi.cv.toDataURL('image/png'):hi.cv.toDataURL('image/jpeg',0.88);
+            resolve({dataUrl, hiResDataUrl:hiUrl, hiResBlob:luDataUrlToBlob(hiUrl), w:thumb.w, h:thumb.h, hiW:hi.w, hiH:hi.h});
+          }
         }catch{
-          resolve({dataUrl:rawUrl, w:400, h:400});
+          resolve(hiMax?{dataUrl:rawUrl,hiResDataUrl:rawUrl,hiResBlob:blob,w:400,h:400,hiW:400,hiH:400}:{dataUrl:rawUrl,w:400,h:400});
         }
       };
       img.src=rawUrl;
@@ -194,42 +411,167 @@ function luCompressImageBlob(blob,opt){
     fr.readAsDataURL(blob);
   });
 }
-async function luSetModelPhoto(model,brand,photo,opt){
+async function luSetModelPhotoView(model,brand,viewId,viewLabel,photo,opt){
   opt=opt||{};
   const key=AnyDLineup.normModelKey(model);
-  if(!key||!photo||!photo.dataUrl) return false;
+  const srcAsset=photo&&(photo.hiResBlob||photo.hiResDataUrl||photo.dataUrl);
+  if(!key||!photo||!srcAsset) return false;
+  const vid=String(viewId||'closed').trim()||'closed';
+  const lbl=luPhotoViewLabel(vid,viewLabel);
+  const now=new Date().toISOString();
+  const prev=luNormPhotoEntry(MODEL_PHOTOS[key]);
+  const views=prev?prev.views.slice():[];
+  const idx=views.findIndex(v=>v.id===vid);
+  const extHint=(()=>{
+    if(photo.hiResBlob&&photo.hiResBlob.type){
+      const t=String(photo.hiResBlob.type).toLowerCase();
+      return t.includes('png')?'png':(t.includes('webp')?'webp':'jpg');
+    }
+    const m=/^data:image\/(png|jpeg|jpg|webp);/i.exec(String(photo.hiResDataUrl||photo.dataUrl||''));
+    return m?(m[1].toLowerCase()==='png'?'png':(m[1].toLowerCase()==='webp'?'webp':'jpg')):'jpg';
+  })();
+  let diskFile=String(opt.file||'');
+  if(!diskFile&&!opt.skipFs&&typeof WEB!=='undefined'&&WEB&&WEB.fs){
+    diskFile=luPhotoDiskFilename(model,vid,extHint);
+  }
+  const vRec={
+    id:vid,
+    label:lbl,
+    file:diskFile||(idx>=0?views[idx].file:''),
+    w:Number(photo.hiW||photo.w)||0,
+    h:Number(photo.hiH||photo.h)||0,
+    updatedAt:now,
+  };
+  if(idx>=0) views[idx]=vRec; else views.push(vRec);
+  const makeCover=!prev||!prev.dataUrl||!!opt.asCover||prev.coverViewId===vid||(vid==='closed'&&!prev.coverViewId);
   MODEL_PHOTOS[key]={
     model:String(model),
-    brand:String(brand||''),
-    dataUrl:photo.dataUrl,
-    w:Number(photo.w)||0,
-    h:Number(photo.h)||0,
-    source:opt.source||'manual',
-    updatedAt:new Date().toISOString(),
+    brand:String(brand||(prev&&prev.brand)||''),
+    dataUrl:makeCover?(photo.dataUrl||photo.hiResDataUrl||''):(prev.dataUrl||''),
+    coverViewId:makeCover?vid:(prev.coverViewId||'closed'),
+    w:makeCover?(Number(photo.w)||0):(prev.w||0),
+    h:makeCover?(Number(photo.h)||0):(prev.h||0),
+    views:luSortPhotoViews(views),
+    source:opt.source||(prev&&prev.source)||'manual',
+    updatedAt:now,
   };
+  await luPutPhotoAsset(key,vid,srcAsset);
   if(!opt.skipSave) await saveModelPhotos();
   if(!opt.skipFs&&typeof WEB!=='undefined'&&WEB&&WEB.fs){
-    const bin=luDataUrlToBytes(photo.dataUrl);
+    let bin=photo.hiResBlob?await luBlobToBytesExt(photo.hiResBlob):null;
+    if(!bin) bin=luDataUrlToBytes(photo.hiResDataUrl||photo.dataUrl);
     if(bin){
-      const fname=`${LU_PHOTO_FOLDER}/${luSafePhotoFileStem(model)}.${bin.ext}`;
-      WEB.fs.write(fname,bin.bytes).catch(()=>{});
+      const fname=luPhotoDiskFilename(model,vid,bin.ext);
+      vRec.file=fname;
+      WEB.fs.write(`${LU_PHOTO_FOLDER}/${fname}`,bin.bytes).catch(()=>{});
     }
+  }
+  return true;
+}
+async function luSetModelPhoto(model,brand,photo,opt){
+  opt=opt||{};
+  const vid=opt.viewId||'closed';
+  return luSetModelPhotoView(model,brand,vid,opt.viewLabel||'',photo,Object.assign({asCover:!opt.viewId||vid==='closed'},opt));
+}
+async function luSetCoverView(model,viewId){
+  const key=AnyDLineup.normModelKey(model);
+  const entry=key&&luNormPhotoEntry(MODEL_PHOTOS[key]);
+  if(!entry) return false;
+  const v=entry.views.find(x=>x.id===viewId);
+  if(!v) return false;
+  const raw=await luGetPhotoViewBlobOrUrl(model,viewId);
+  if(!raw) return false;
+  let thumbUrl='', w=v.w||entry.w||0, h=v.h||entry.h||0;
+  if(typeof raw==='string'){
+    thumbUrl=raw;
+  }else if(typeof FileReader!=='undefined'&&typeof Image!=='undefined'&&typeof document!=='undefined'){
+    const comp=await luCompressImageBlob(raw,{maxSide:480});
+    thumbUrl=comp.dataUrl; w=comp.w; h=comp.h;
+  }else{
+    const be=await luBlobToBytesExt(raw);
+    if(be) thumbUrl=luBytesToDataUrl(be.bytes,be.ext);
+  }
+  if(!thumbUrl) return false;
+  entry.coverViewId=viewId;
+  entry.dataUrl=thumbUrl;
+  entry.w=w; entry.h=h;
+  entry.updatedAt=new Date().toISOString();
+  MODEL_PHOTOS[key]=entry;
+  await saveModelPhotos();
+  return true;
+}
+async function luDeleteModelPhotoView(model,viewId,opt){
+  opt=opt||{};
+  const key=AnyDLineup.normModelKey(model);
+  const entry=key&&luNormPhotoEntry(MODEL_PHOTOS[key]);
+  if(!entry) return false;
+  const vid=String(viewId||entry.coverViewId||'closed');
+  const hit=entry.views.find(v=>v.id===vid);
+  if(!hit) return false;
+  await luDelPhotoAsset(key,vid);
+  if(!opt.skipFs&&typeof WEB!=='undefined'&&WEB&&WEB.fs){
+    const stem=luSafePhotoFileStem(entry.model||model);
+    const toRm=new Set();
+    if(hit.file) toRm.add(hit.file);
+    for(const ext of ['png','jpg','jpeg','webp']){
+      toRm.add(luPhotoDiskFilename(entry.model||model,vid,ext));
+      if(vid==='closed') toRm.add(`${stem}_closed.${ext}`);
+    }
+    for(const fn of toRm) WEB.fs.remove(`${LU_PHOTO_FOLDER}/${fn}`).catch(()=>{});
+  }
+  const rest=entry.views.filter(v=>v.id!==vid);
+  if(!rest.length){
+    delete MODEL_PHOTOS[key];
+    if(!opt.skipSave) await saveModelPhotos();
+    return true;
+  }
+  entry.views=luSortPhotoViews(rest);
+  MODEL_PHOTOS[key]=entry;
+  if(entry.coverViewId===vid){
+    const nextCover=rest.find(v=>v.id==='closed')||rest[0];
+    const ok=await luSetCoverView(entry.model||model,nextCover.id);
+    if(!ok){
+      entry.coverViewId=nextCover.id;
+      MODEL_PHOTOS[key]=entry;
+      if(!opt.skipSave) await saveModelPhotos();
+    }
+  }else if(!opt.skipSave){
+    await saveModelPhotos();
   }
   return true;
 }
 async function luDeleteModelPhoto(model,opt){
   opt=opt||{};
   const key=AnyDLineup.normModelKey(model);
-  if(!key||!MODEL_PHOTOS[key]) return false;
+  const entry=key&&luNormPhotoEntry(MODEL_PHOTOS[key]);
+  if(!entry) return false;
   delete MODEL_PHOTOS[key];
+  for(const v of entry.views){
+    await luDelPhotoAsset(key,v.id);
+    if(!opt.skipFs&&typeof WEB!=='undefined'&&WEB&&WEB.fs&&v.file){
+      WEB.fs.remove(`${LU_PHOTO_FOLDER}/${v.file}`).catch(()=>{});
+    }
+  }
   if(!opt.skipSave) await saveModelPhotos();
   if(!opt.skipFs&&typeof WEB!=='undefined'&&WEB&&WEB.fs){
-    const stem=luSafePhotoFileStem(model);
+    const stem=luSafePhotoFileStem(entry.model||model);
     for(const ext of ['png','jpg','jpeg','webp']){
       WEB.fs.remove(`${LU_PHOTO_FOLDER}/${stem}.${ext}`).catch(()=>{});
+      for(const p of luPhotoViewPresets()) WEB.fs.remove(`${LU_PHOTO_FOLDER}/${stem}_${p.id}.${ext}`).catch(()=>{});
     }
   }
   return true;
+}
+async function luClearAllModelPhotos(){
+  const entries=Object.entries(MODEL_PHOTOS);
+  for(const [key,raw] of entries){
+    const entry=luNormPhotoEntry(raw);
+    const vids=entry?entry.views.map(v=>v.id):['closed'];
+    for(const vid of vids) await luDelPhotoAsset(key,vid);
+  }
+  luRevokePhotoCache();
+  MODEL_PHOTOS={};
+  await saveModelPhotos();
 }
 async function luImportPhotoFiles(fileList,lu,opt){
   opt=opt||{};
@@ -238,12 +580,12 @@ async function luImportPhotoFiles(fileList,lu,opt){
   const matched=[], unmatched=[];
   for(const f of files){
     const hit=AnyDLineup.matchPhotoFilename(f.name,cands);
-    const compressed=await luCompressImageBlob(f,{maxSide:480,trimWhite:!!opt.trimWhite});
+    const compressed=await luCompressImageBlob(f,{maxSide:480,hiResMaxSide:1280,trimWhite:!!opt.trimWhite});
     if(hit){
-      await luSetModelPhoto(hit.model,hit.brand,compressed,{skipSave:true,source:'batch',skipFs:!!opt.skipFs});
-      matched.push({file:f.name, model:hit.model, brand:hit.brand, confidence:hit.confidence, dataUrl:compressed.dataUrl});
+      await luSetModelPhotoView(hit.model,hit.brand,hit.viewId||'closed',hit.viewLabel||'',compressed,{skipSave:true,source:'batch',skipFs:!!opt.skipFs});
+      matched.push({file:f.name, model:hit.model, brand:hit.brand, viewId:hit.viewId||'closed', viewLabel:hit.viewLabel||'关门正面', confidence:hit.confidence, dataUrl:compressed.dataUrl});
     }else{
-      unmatched.push({file:f.name, dataUrl:compressed.dataUrl, w:compressed.w, h:compressed.h});
+      unmatched.push({file:f.name, dataUrl:compressed.dataUrl, hiResBlob:compressed.hiResBlob, hiResDataUrl:compressed.hiResDataUrl, w:compressed.w, h:compressed.h, hiW:compressed.hiW, hiH:compressed.hiH});
     }
   }
   if(matched.length) await saveModelPhotos();
@@ -258,28 +600,74 @@ async function luSyncPhotosFromFolder(opt){
   const imgNames=names.filter(n=>/\.(png|jpe?g|webp)$/i.test(n));
   if(!imgNames.length) return {scanned:0,matched:0,added:0};
   const cands=luAllModelCandidates(activeLineup());
-  let matched=0, added=0;
+  const byModel=new Map();
+  let matched=0, added=0, dirty=false;
   for(const name of imgNames){
     const hit=AnyDLineup.matchPhotoFilename(name,cands);
     if(!hit) continue;
     matched++;
     const key=AnyDLineup.normModelKey(hit.model);
-    if(MODEL_PHOTOS[key]&&!opt.overwrite) continue;
-    try{
-      const bytes=await WEB.fs.bytes(`${folder}/${name}`);
-      const ext=(name.split('.').pop()||'jpg').toLowerCase();
-      const rawUrl=luBytesToDataUrl(bytes,ext==='png'?'png':(ext==='webp'?'webp':'jpg'));
-      let entry={dataUrl:rawUrl,w:0,h:0};
-      if(typeof Blob!=='undefined'&&typeof Image!=='undefined'&&ext==='webp'){
-        const mime='image/webp';
-        entry=await luCompressImageBlob(new Blob([bytes],{type:mime}),{maxSide:480});
-      }
-      await luSetModelPhoto(hit.model,hit.brand,entry,{skipSave:true,skipFs:true,source:'folder'});
-      added++;
-    }catch{}
+    if(!byModel.has(key)) byModel.set(key,{model:hit.model,brand:hit.brand,items:[]});
+    byModel.get(key).items.push({name, viewId:hit.viewId||'closed', viewLabel:hit.viewLabel||'关门正面'});
   }
-  if(added) await saveModelPhotos();
-  if(!opt.silent&&added) toast(`已从工作文件夹同步 ${added} 张产品实物图`);
+  const vOrd={closed:0,open:1,side:2,detail:3};
+  for(const [key,grp] of byModel){
+    grp.items.sort((a,b)=>(a.viewId in vOrd?vOrd[a.viewId]:99)-(b.viewId in vOrd?vOrd[b.viewId]:99));
+    const prev=luNormPhotoEntry(MODEL_PHOTOS[key]);
+    const views=prev?prev.views.slice():[];
+    const now=new Date().toISOString();
+    let newViewMeta=false;
+    for(const it of grp.items){
+      const ex=views.find(v=>v.id===it.viewId);
+      if(!ex){
+        views.push({id:it.viewId,label:it.viewLabel,file:it.name,w:0,h:0,updatedAt:now});
+        newViewMeta=true;
+      }else if(ex.file!==it.name){
+        ex.file=it.name;
+        newViewMeta=true;
+      }
+      if(opt.overwrite) await luDelPhotoAsset(key,it.viewId);
+    }
+    const sortedViews=luSortPhotoViews(views);
+    const coverVid=(prev&&prev.coverViewId&&sortedViews.some(v=>v.id===prev.coverViewId))
+      ?prev.coverViewId
+      :(sortedViews.find(v=>v.id==='closed')||sortedViews[0]).id;
+    const coverItem=grp.items.find(it=>it.viewId===coverVid)||grp.items[0];
+    const needCoverRead=!prev||!prev.dataUrl||!!opt.overwrite;
+    if(needCoverRead&&coverItem){
+      try{
+        const bytes=await WEB.fs.bytes(`${folder}/${coverItem.name}`);
+        const ext=(coverItem.name.split('.').pop()||'jpg').toLowerCase();
+        const mime=ext==='png'?'image/png':(ext==='webp'?'image/webp':'image/jpeg');
+        const rawUrl=luBytesToDataUrl(bytes,ext==='png'?'png':(ext==='webp'?'webp':'jpg'));
+        let thumb={dataUrl:rawUrl,w:0,h:0};
+        if(typeof Blob!=='undefined'&&typeof Image!=='undefined'){
+          thumb=await luCompressImageBlob(new Blob([bytes],{type:mime}),{maxSide:480});
+        }
+        const hiVal=typeof Blob!=='undefined'?new Blob([bytes],{type:mime}):rawUrl;
+        await luPutPhotoAsset(key,coverItem.viewId,hiVal);
+        MODEL_PHOTOS[key]={
+          model:grp.model,
+          brand:grp.brand||(prev&&prev.brand)||'',
+          dataUrl:thumb.dataUrl,
+          coverViewId:coverItem.viewId,
+          w:thumb.w||0,
+          h:thumb.h||0,
+          views:sortedViews,
+          source:'folder',
+          updatedAt:now,
+        };
+        added++;
+        dirty=true;
+      }catch{}
+    }else if(prev&&newViewMeta){
+      prev.views=sortedViews;
+      MODEL_PHOTOS[key]=prev;
+      dirty=true;
+    }
+  }
+  if(dirty) await saveModelPhotos();
+  if(!opt.silent&&added) toast(`已从工作文件夹同步 ${added} 款产品实物图`);
   return {scanned:imgNames.length, matched, added};
 }
 function luPhotoStats(matrix){
@@ -1357,6 +1745,334 @@ function openLineupPicker(){
   setTimeout(()=>q.focus(),30);
 }
 
+/* ---------- 独立顶层大图放大灯箱 + 多视角切换（按需加载 Tier-2 高清 Blob，关闭自动释放） ---------- */
+const LB_STATE={
+  open:false, model:'', brand:'', fallbackUrl:'',
+  activeId:'', armedId:'', armedLabel:'',
+  zoom:1, panX:0, panY:0,
+  onChanged:null, onKey:null, onPaste:null, loadSeq:0,
+};
+function closeModelPhotoLightbox(){
+  const root=$('#photoLightbox');
+  if(root){ root.hidden=true; root.innerHTML=''; }
+  if(LB_STATE.onKey&&typeof document!=='undefined'&&document.removeEventListener){
+    document.removeEventListener('keydown',LB_STATE.onKey);
+    LB_STATE.onKey=null;
+  }
+  if(LB_STATE.onPaste&&typeof document!=='undefined'&&document.removeEventListener){
+    document.removeEventListener('paste',LB_STATE.onPaste);
+    LB_STATE.onPaste=null;
+  }
+  LB_STATE.open=false;
+  LB_STATE.armedId='';
+  LB_STATE.armedLabel='';
+  LB_STATE.zoom=1;
+  LB_STATE.panX=0;
+  LB_STATE.panY=0;
+  luRevokePhotoCache();
+}
+function openModelPhotoLightbox(info,opt){
+  opt=opt||{};
+  const root=$('#photoLightbox');
+  if(!root||!info||!info.model) return;
+  closeModelPhotoLightbox();
+  LB_STATE.open=true;
+  LB_STATE.model=String(info.model);
+  LB_STATE.brand=String(info.brand||'');
+  LB_STATE.fallbackUrl=String(info.fallbackUrl||info.image||'');
+  LB_STATE.onChanged=typeof info.onChanged==='function'?info.onChanged:(typeof opt.onChanged==='function'?opt.onChanged:null);
+  LB_STATE.zoom=1; LB_STATE.panX=0; LB_STATE.panY=0;
+  LB_STATE.armedId=opt.armViewId||'';
+  LB_STATE.armedLabel=opt.armViewLabel||'';
+  const initEntry=luGetModelPhotoEntry(LB_STATE.model);
+  LB_STATE.activeId=opt.viewId||(initEntry&&initEntry.coverViewId)||(initEntry&&initEntry.views[0]&&initEntry.views[0].id)||'closed';
+
+  const notifyChanged=()=>{
+    if(!$('#lineupView')?.hidden) renderLineupTab();
+    if(typeof LB_STATE.onChanged==='function'){ try{ LB_STATE.onChanged(); }catch{} }
+  };
+  const nextCustomView=()=>{
+    const existing=new Set(luGetModelPhotoViews(LB_STATE.model).map(v=>v.id));
+    let n=2;
+    while(existing.has('view_'+n)) n++;
+    return {id:'view_'+n, label:'视角 '+n};
+  };
+  const saveViewBlob=async (blob,vid,vlbl,opts)=>{
+    if(!blob) return;
+    try{
+      const comp=await luCompressImageBlob(blob,{maxSide:480,hiResMaxSide:1280,trimWhite:LU_PHOTO_TRIM_WHITE});
+      await luSetModelPhotoView(LB_STATE.model,LB_STATE.brand,vid,vlbl,comp,Object.assign({source:'lightbox'},opts||{}));
+      LB_STATE.activeId=vid;
+      LB_STATE.armedId='';
+      LB_STATE.armedLabel='';
+      LB_STATE.zoom=1; LB_STATE.panX=0; LB_STATE.panY=0;
+      toast(`已保存「${LB_STATE.model} · ${luPhotoViewLabel(vid,vlbl)}」`);
+      notifyChanged();
+      draw();
+    }catch(err){
+      toast('图片处理失败：'+(err&&err.message||err));
+    }
+  };
+  const stepView=dir=>{
+    const views=luGetModelPhotoViews(LB_STATE.model);
+    if(views.length<2) return;
+    const i=Math.max(0,views.findIndex(v=>v.id===LB_STATE.activeId));
+    const next=views[(i+dir+views.length)%views.length];
+    LB_STATE.activeId=next.id;
+    LB_STATE.armedId='';
+    LB_STATE.armedLabel='';
+    LB_STATE.zoom=1; LB_STATE.panX=0; LB_STATE.panY=0;
+    draw();
+  };
+  let stageImg=null, zoomReadout=null;
+  const applyTransform=()=>{
+    if(LB_STATE.zoom<=1){ LB_STATE.zoom=1; LB_STATE.panX=0; LB_STATE.panY=0; }
+    if(stageImg){
+      stageImg.style.transform=`translate(${Math.round(LB_STATE.panX)}px,${Math.round(LB_STATE.panY)}px) scale(${LB_STATE.zoom})`;
+      stageImg.classList.toggle('zoomed',LB_STATE.zoom>1);
+    }
+    if(zoomReadout) zoomReadout.textContent=Math.round(LB_STATE.zoom*100)+'%';
+  };
+  const setZoom=z=>{
+    LB_STATE.zoom=Math.max(1,Math.min(3,Math.round(z*100)/100));
+    applyTransform();
+  };
+
+  LB_STATE.onKey=e=>{
+    if(!LB_STATE.open) return;
+    const t=e.target;
+    const editing=t&&(t.tagName==='INPUT'||t.tagName==='TEXTAREA'||t.tagName==='SELECT'||t.isContentEditable);
+    if(editing) return;
+    if(e.key==='ArrowLeft'){ e.preventDefault(); stepView(-1); return; }
+    if(e.key==='ArrowRight'){ e.preventDefault(); stepView(1); return; }
+    if(e.key==='+'||e.key==='='){ e.preventDefault(); setZoom(LB_STATE.zoom+0.35); return; }
+    if(e.key==='-'||e.key==='_'){ e.preventDefault(); setZoom(LB_STATE.zoom-0.35); return; }
+    if(e.key==='0'){ e.preventDefault(); setZoom(1); return; }
+  };
+  LB_STATE.onPaste=e=>{
+    if(!LB_STATE.open) return;
+    const items=e.clipboardData&&e.clipboardData.items;
+    if(!items) return;
+    for(const it of items){
+      if(it.type&&it.type.startsWith('image/')){
+        const f=it.getAsFile&&it.getAsFile();
+        if(f){
+          e.preventDefault();
+          const vid=LB_STATE.armedId||LB_STATE.activeId||'closed';
+          const vlbl=LB_STATE.armedLabel||luPhotoViewLabel(vid);
+          saveViewBlob(f,vid,vlbl);
+          return;
+        }
+      }
+    }
+  };
+  if(typeof document!=='undefined'&&document.addEventListener){
+    document.addEventListener('keydown',LB_STATE.onKey);
+    document.addEventListener('paste',LB_STATE.onPaste);
+  }
+
+  const draw=()=>{
+    if(!LB_STATE.open) return;
+    root.innerHTML='';
+    stageImg=null;
+    const entry=luGetModelPhotoEntry(LB_STATE.model);
+    const views=entry?entry.views:[];
+    const coverId=entry?entry.coverViewId:'closed';
+    if(!LB_STATE.armedId&&views.length&&!views.some(v=>v.id===LB_STATE.activeId)){
+      LB_STATE.activeId=views[0].id;
+    }
+    const isArmed=!!LB_STATE.armedId||(!views.length&&!LB_STATE.fallbackUrl);
+    const curView=views.find(v=>v.id===LB_STATE.activeId)||null;
+    const curIdx=curView?views.indexOf(curView):-1;
+    const viewTitle=isArmed
+      ?`添加「${LB_STATE.armedLabel||luPhotoViewLabel(LB_STATE.armedId||'closed')}」`
+      :(curView?curView.label:'产品实物图');
+    const searchQ=LB_STATE.armedId==='open'||(!isArmed&&LB_STATE.activeId==='open')
+      ?luSearchPhotoUrl(LB_STATE.brand,LB_STATE.model+' open door')
+      :luSearchPhotoUrl(LB_STATE.brand,LB_STATE.model);
+
+    const replaceInp=h('input',{type:'file',accept:'image/*',hidden:true});
+    replaceInp.onchange=()=>{
+      const f=replaceInp.files&&replaceInp.files[0];
+      replaceInp.value='';
+      if(!f) return;
+      const vid=isArmed?(LB_STATE.armedId||'closed'):(LB_STATE.activeId||'closed');
+      const vlbl=isArmed?(LB_STATE.armedLabel||luPhotoViewLabel(vid)):(curView?curView.label:luPhotoViewLabel(vid));
+      saveViewBlob(f,vid,vlbl,{asCover:vid===coverId});
+    };
+
+    zoomReadout=h('span',{class:'lb-zoom-val'},Math.round(LB_STATE.zoom*100)+'%');
+    const head=h('div',{class:'lb-hd'},
+      h('div',{class:'lb-title'},
+        h('b',null,`${LB_STATE.brand?LB_STATE.brand+' ':''}${LB_STATE.model}`),
+        h('span',{class:'lb-vbadge'},viewTitle),
+        views.length>0&&!isArmed?h('span',{class:'lb-cnt'},`${curIdx+1} / ${views.length}`):null),
+      h('div',{class:'lb-hd-r'},
+        !isArmed?h('div',{class:'lb-zoom-bar',role:'group','aria-label':'图片缩放'},
+          h('button',{type:'button',class:'btn sm ghost',title:'缩小 (-)',onclick:()=>setZoom(LB_STATE.zoom-0.35)},'−'),
+          zoomReadout,
+          h('button',{type:'button',class:'btn sm ghost',title:'放大 (+)',onclick:()=>setZoom(LB_STATE.zoom+0.35)},'+'),
+          h('button',{type:'button',class:'btn sm ghost',title:'复位 100% (0)',onclick:()=>setZoom(1)},'复位')):null,
+        h('button',{type:'button',class:'lb-close',title:'关闭 (Esc)','aria-label':'关闭大图预览',onclick:closeModelPhotoLightbox},'×')));
+
+    const stage=h('div',{class:'lb-stage'});
+    if(isArmed){
+      const targetVid=LB_STATE.armedId||'closed';
+      const targetLbl=LB_STATE.armedLabel||luPhotoViewLabel(targetVid);
+      const drop=h('div',{class:'lb-drop-box'},
+        h('div',{class:'lb-drop-t'},`添加「${targetLbl}」视角图`),
+        h('p',{class:'note'},'拖入图片文件、点击下方选图，或直接按 ⌘/Ctrl+V 粘贴已复制的产品图（自动保留 1280px 高清图）'),
+        h('div',{class:'lb-drop-acts'},
+          h('button',{type:'button',class:'btn sm primary',onclick:()=>replaceInp.click()},'选择图片…'),
+          h('a',{class:'btn sm ghost',href:searchQ,target:'_blank',rel:'noopener noreferrer'},'去搜图 ↗'),
+          views.length?h('button',{type:'button',class:'btn sm ghost',onclick:()=>{ LB_STATE.armedId=''; LB_STATE.armedLabel=''; draw(); }},'返回查看'):null));
+      drop.ondragover=e=>{ e.preventDefault(); drop.classList.add('over'); };
+      drop.ondragleave=()=>drop.classList.remove('over');
+      drop.ondrop=e=>{
+        e.preventDefault(); drop.classList.remove('over');
+        const f=e.dataTransfer&&e.dataTransfer.files&&e.dataTransfer.files[0];
+        if(f) saveViewBlob(f,targetVid,targetLbl);
+      };
+      stage.append(drop);
+    }else{
+      const imgEl=h('img',{class:'lb-img',alt:`${LB_STATE.model} ${viewTitle}`,draggable:'false'});
+      stageImg=imgEl;
+      const loadingTip=h('div',{class:'lb-loading'},'正在加载高清图…');
+      const immediate=curView&&curView.id===coverId&&entry&&entry.dataUrl?entry.dataUrl:(views.length?null:LB_STATE.fallbackUrl);
+      if(immediate){ imgEl.src=immediate; loadingTip.hidden=true; }
+      const seq=++LB_STATE.loadSeq;
+      if(curView){
+        luGetPhotoViewUrl(LB_STATE.model,curView.id).then(url=>{
+          if(!LB_STATE.open||seq!==LB_STATE.loadSeq) return;
+          if(url){ imgEl.src=url; loadingTip.hidden=true; }
+          else if(!imgEl.src){ loadingTip.textContent='未找到该视角高清文件，可点击下方「替换当前图」重新导入'; loadingTip.hidden=false; }
+        }).catch(()=>{
+          if(LB_STATE.open&&seq===LB_STATE.loadSeq&&!imgEl.src){ loadingTip.textContent='图片加载失败'; loadingTip.hidden=false; }
+        });
+      }
+      let dragging=false, moved=false, sx=0, sy=0, ox=0, oy=0;
+      imgEl.onmousedown=e=>{
+        if(LB_STATE.zoom<=1) return;
+        e.preventDefault();
+        dragging=true; moved=false; sx=e.clientX; sy=e.clientY; ox=LB_STATE.panX; oy=LB_STATE.panY;
+        imgEl.classList.add('dragging');
+      };
+      stage.onmousemove=e=>{
+        if(!dragging) return;
+        const dx=e.clientX-sx, dy=e.clientY-sy;
+        if(Math.abs(dx)>3||Math.abs(dy)>3) moved=true;
+        LB_STATE.panX=ox+dx; LB_STATE.panY=oy+dy;
+        applyTransform();
+      };
+      const endDrag=()=>{ if(!dragging) return; dragging=false; imgEl.classList.remove('dragging'); };
+      stage.onmouseup=endDrag;
+      stage.onmouseleave=endDrag;
+      imgEl.onclick=e=>{
+        e.stopPropagation();
+        if(moved){ moved=false; return; }
+        setZoom(LB_STATE.zoom>1.05?1:2);
+      };
+      stage.onwheel=e=>{
+        e.preventDefault();
+        setZoom(LB_STATE.zoom+((e.deltaY||0)<0?0.25:-0.25));
+      };
+      stage.ondragover=e=>{ e.preventDefault(); stage.classList.add('over'); };
+      stage.ondragleave=()=>stage.classList.remove('over');
+      stage.ondrop=e=>{
+        e.preventDefault(); stage.classList.remove('over');
+        const f=e.dataTransfer&&e.dataTransfer.files&&e.dataTransfer.files[0];
+        if(f&&curView) saveViewBlob(f,curView.id,curView.label,{asCover:curView.id===coverId});
+      };
+      stage.append(loadingTip,imgEl);
+      if(views.length>1){
+        stage.append(
+          h('button',{type:'button',class:'lb-nav prev',title:'上一视角 (←)','aria-label':'上一视角',onclick:e=>{ e.stopPropagation(); stepView(-1); }},'‹'),
+          h('button',{type:'button',class:'lb-nav next',title:'下一视角 (→)','aria-label':'下一视角',onclick:e=>{ e.stopPropagation(); stepView(1); }},'›'));
+      }
+      applyTransform();
+    }
+
+    // 底部视角切换栏：已有视角 + 缺失预设视角快捷添加胶囊
+    const existIds=new Set(views.map(v=>v.id));
+    const viewTabs=h('div',{class:'lb-views',role:'tablist','aria-label':'产品视角切换'});
+    views.forEach(v=>{
+      const on=!isArmed&&v.id===LB_STATE.activeId;
+      viewTabs.append(h('button',{
+        type:'button',
+        role:'tab',
+        'aria-selected':String(on),
+        class:'lb-vtab'+(on?' on':''),
+        onclick:()=>{ LB_STATE.activeId=v.id; LB_STATE.armedId=''; LB_STATE.armedLabel=''; LB_STATE.zoom=1; LB_STATE.panX=0; LB_STATE.panY=0; draw(); },
+      },v.label,v.id===coverId?h('em',{class:'lb-cov-dot'},'封面'):null));
+    });
+    luPhotoViewPresets().forEach(p=>{
+      if(existIds.has(p.id)) return;
+      const armed=isArmed&&LB_STATE.armedId===p.id;
+      viewTabs.append(h('button',{
+        type:'button',
+        class:'lb-vtab ghost'+(armed?' on':''),
+        title:`添加「${p.label}」视角图（支持直接 ⌘/Ctrl+V 粘贴）`,
+        onclick:()=>{ LB_STATE.armedId=p.id; LB_STATE.armedLabel=p.label; draw(); },
+      },`+ ${p.label}`));
+    });
+    const customNext=nextCustomView();
+    const customArmed=isArmed&&LB_STATE.armedId===customNext.id;
+    viewTabs.append(h('button',{
+      type:'button',
+      class:'lb-vtab ghost'+(customArmed?' on':''),
+      title:'追加更多自定义视角图',
+      onclick:()=>{ LB_STATE.armedId=customNext.id; LB_STATE.armedLabel=customNext.label; draw(); },
+    },`+ 其他视角`));
+
+    const isCover=curView&&curView.id===coverId;
+    const acts=h('div',{class:'lb-acts'},
+      h('span',{class:'lb-hint'},'点击或滚轮缩放 · ←/→ 切换视角 · 可直接 ⌘/Ctrl+V 贴图'),
+      h('span',{class:'sp'}),
+      !isArmed&&curView?h('button',{
+        type:'button',
+        class:'btn sm'+(isCover?' ghost':''),
+        disabled:isCover,
+        title:'设为对阵卡片与导出的默认封面图',
+        onclick:async()=>{
+          const ok=await luSetCoverView(LB_STATE.model,curView.id);
+          if(ok){
+            toast(`已将「${curView.label}」设为「${LB_STATE.model}」封面图`);
+            notifyChanged();
+            draw();
+          }
+        },
+      },isCover?'✓ 当前封面':'设为卡片封面'):null,
+      !isArmed?h('button',{type:'button',class:'btn sm',onclick:()=>replaceInp.click()},'替换当前图'):null,
+      !isArmed&&curView?h('button',{
+        type:'button',
+        class:'btn sm danger-ghost',
+        onclick:async()=>{
+          const lbl=curView.label;
+          await luDeleteModelPhotoView(LB_STATE.model,curView.id);
+          toast(`已删除「${LB_STATE.model} · ${lbl}」`);
+          notifyChanged();
+          const left=luGetModelPhotoViews(LB_STATE.model);
+          if(!left.length){ closeModelPhotoLightbox(); return; }
+          LB_STATE.activeId=left[0].id;
+          LB_STATE.zoom=1; LB_STATE.panX=0; LB_STATE.panY=0;
+          draw();
+        },
+      },'删除此视角'):null,
+      h('a',{class:'btn sm ghost',href:searchQ,target:'_blank',rel:'noopener noreferrer'},'去搜图 ↗'));
+
+    const panel=h('div',{class:'lb-panel'},replaceInp,head,stage,h('div',{class:'lb-ft'},viewTabs,acts));
+    root.onclick=e=>{ if(e.target===root) closeModelPhotoLightbox(); };
+    root.append(panel);
+  };
+
+  draw();
+  root.hidden=false;
+}
+function luPhotoCountBadge(model){
+  const cnt=luGetModelPhotoCount(model);
+  return cnt>1?h('span',{class:'lu-ph-cnt-badge',title:`共 ${cnt} 个视角，点击查看大图与切换视角`},`${cnt}图`):null;
+}
+
 /* ---------- 单卡快捷配图浮层（支持 ⌘/Ctrl+V 直接贴图、拖图、选图、一键去搜图） ---------- */
 function openLineupCardPhotoPop(anchor,card,lu,onChanged){
   lu=lu||activeLineup();
@@ -1373,7 +2089,7 @@ function openLineupCardPhotoPop(anchor,card,lu,onChanged){
   const applyBlob=async blob=>{
     if(!blob) return;
     try{
-      const comp=await luCompressImageBlob(blob,{maxSide:480,trimWhite:LU_PHOTO_TRIM_WHITE});
+      const comp=await luCompressImageBlob(blob,{maxSide:480,hiResMaxSide:1280,trimWhite:LU_PHOTO_TRIM_WHITE});
       await luSetModelPhoto(model,brand,comp,{source:'card'});
       toast(`已为「${model}」设置产品实物图`);
       if(!$('#lineupView')?.hidden) renderLineupTab();
@@ -1384,6 +2100,7 @@ function openLineupCardPhotoPop(anchor,card,lu,onChanged){
     }
   };
   pasteFn=e=>{
+    if(LB_STATE.open) return;
     const popEl=$('#pop');
     if(!popEl||popEl.hidden){ cleanup(); return; }
     const items=e.clipboardData&&e.clipboardData.items;
@@ -1400,6 +2117,7 @@ function openLineupCardPhotoPop(anchor,card,lu,onChanged){
   const draw=()=>{
     p.innerHTML='';
     const curImg=luGetModelPhoto(model)||card.image||null;
+    const vCnt=luGetModelPhotoCount(model);
     const fInp=h('input',{type:'file',accept:'image/*',hidden:true});
     fInp.onchange=()=>{ if(fInp.files&&fInp.files[0]) applyBlob(fInp.files[0]); fInp.value=''; };
 
@@ -1408,7 +2126,7 @@ function openLineupCardPhotoPop(anchor,card,lu,onChanged){
         ? h('img',{src:curImg,alt:model,class:'lu-ph-prev-img'})
         : h('div',{class:'lu-wf-wrap',html:luWireframeSvgHtml(card.wireframe||AnyDLineup.buildWireframeSpec(card),0.74,false)}),
       h('div',{class:'lu-ph-mini-info'},
-        h('b',null,curImg?'已配实物图（可随时替换）':'尚未配置实物图（当前回退线框图）'),
+        h('b',null,curImg?(vCnt>1?`已配 ${vCnt} 个视角图（可进大图管理）`:'已配实物图（可随时替换或追加多视角）'):'尚未配置实物图（当前回退线框图）'),
         h('span',{class:'note'},'把图片拖到这里，或直接按 ⌘/Ctrl + V 粘贴已复制的产品图')));
     dropBox.ondragover=e=>{ e.preventDefault(); dropBox.classList.add('over'); };
     dropBox.ondragleave=()=>dropBox.classList.remove('over');
@@ -1434,6 +2152,7 @@ function openLineupCardPhotoPop(anchor,card,lu,onChanged){
         dropBox,
         h('div',{class:'lu-ph-pop-acts'},
           h('button',{type:'button',class:'btn sm primary',onclick:()=>fInp.click()},'选择图片…'),
+          curImg?h('button',{type:'button',class:'btn sm',onclick:()=>{ closePop(); openModelPhotoLightbox({model,brand,fallbackUrl:curImg,onChanged}); }},'🔍 大图 / 多视角'):null,
           trimTog,
           h('span',{class:'sp'}),
           curImg?h('button',{type:'button',class:'btn sm danger-ghost',onclick:async()=>{
@@ -1464,7 +2183,7 @@ function openLineupPhotoModal(lu,matrix){
   let showAllLib=false;
 
   const onPaste=async e=>{
-    if($('#modal').hidden) return;
+    if($('#modal').hidden||LB_STATE.open) return;
     const items=e.clipboardData&&e.clipboardData.items;
     if(!items) return;
     let imgFile=null;
@@ -1476,7 +2195,7 @@ function openLineupPhotoModal(lu,matrix){
     const target=pasteTarget||luPhotoStats(curMx).missingCards.map(c=>({model:c.repModel,brand:c.brand}))[0];
     if(!target){ toast('当前画板所有型号均已有图，请先点选要替换的型号'); return; }
     e.preventDefault();
-    const comp=await luCompressImageBlob(imgFile,{maxSide:480,trimWhite:LU_PHOTO_TRIM_WHITE});
+    const comp=await luCompressImageBlob(imgFile,{maxSide:480,hiResMaxSide:1280,trimWhite:LU_PHOTO_TRIM_WHITE});
     await luSetModelPhoto(target.model,target.brand,comp,{source:'paste'});
     toast(`已粘贴实物图给「${target.model}」`);
     pasteTarget=null;
@@ -1559,9 +2278,10 @@ function openLineupPhotoModal(lu,matrix){
             h('button',{type:'button',class:'btn sm primary',onclick:async()=>{
               if(!sel.value){ toast('请先选择一个目标型号'); return; }
               const bm=boardModels.find(x=>x.model===sel.value)||{model:sel.value,brand:''};
-              await luSetModelPhoto(bm.model,bm.brand,{dataUrl:uf.dataUrl,w:uf.w,h:uf.h},{source:'manual'});
+              const vInfo=AnyDLineup.detectPhotoView?AnyDLineup.detectPhotoView(uf.file):{viewId:'closed',viewLabel:'关门正面'};
+              await luSetModelPhotoView(bm.model,bm.brand,vInfo.viewId,vInfo.viewLabel,uf,{source:'manual'});
               unmatchedFiles.splice(idx,1);
-              toast(`已绑定给「${bm.model}」`);
+              toast(`已绑定给「${bm.model} · ${vInfo.viewLabel}」`);
               renderLineupTab();
               draw();
             }},'绑定'));
@@ -1586,7 +2306,7 @@ function openLineupPhotoModal(lu,matrix){
         const singleInp=h('input',{type:'file',accept:'image/*',hidden:true});
         singleInp.onchange=async()=>{
           if(!singleInp.files||!singleInp.files[0]) return;
-          const comp=await luCompressImageBlob(singleInp.files[0],{maxSide:480,trimWhite:LU_PHOTO_TRIM_WHITE});
+          const comp=await luCompressImageBlob(singleInp.files[0],{maxSide:480,hiResMaxSide:1280,trimWhite:LU_PHOTO_TRIM_WHITE});
           await luSetModelPhoto(c.repModel,c.brand,comp,{source:'manual'});
           toast(`已为「${c.repModel}」上传实物图`);
           renderLineupTab();
@@ -1624,17 +2344,18 @@ function openLineupPhotoModal(lu,matrix){
           h('div',{class:'lu-ph-miss-acts'},
             h('button',{type:'button',class:'btn sm ghost',onclick:()=>{ showAllLib=!showAllLib; draw(); }},showAllLib?'仅看本画板':`查看全部图库 (${stats.totalLib})`),
             h('button',{type:'button',class:'btn sm danger-ghost',onclick:async()=>{
-              if(typeof confirm==='function'&&!confirm(`确定清空本机全部 ${stats.totalLib} 张型号实物图吗？`)) return;
-              MODEL_PHOTOS={};
-              await saveModelPhotos();
+              if(typeof confirm==='function'&&!confirm(`确定清空本机全部 ${stats.totalLib} 款型号实物图（含全部视角）吗？`)) return;
+              await luClearAllModelPhotos();
               toast('已清空本机型号实物图库');
               renderLineupTab();
               draw();
             }},'清空图库'))));
       const grid=h('div',{class:'lu-ph-grid'},...entries.map(it=>h('div',{class:'lu-ph-tile'},
-        h('img',{src:it.dataUrl,alt:it.model}),
+        h('button',{type:'button',class:'lu-ph-tile-open',title:'点击查看大图与切换/管理多视角',onclick:()=>openModelPhotoLightbox({model:it.model,brand:it.brand||'',fallbackUrl:it.dataUrl,onChanged:draw})},
+          h('img',{src:it.dataUrl,alt:it.model}),
+          luPhotoCountBadge(it.model)),
         h('div',{class:'lu-ph-tile-m',title:`${it.brand} ${it.model}`},it.model),
-        h('button',{type:'button',class:'lu-ph-tile-del',title:'删除此图',onclick:async()=>{
+        h('button',{type:'button',class:'lu-ph-tile-del',title:'删除此型号全部图',onclick:async()=>{
           await luDeleteModelPhoto(it.model);
           renderLineupTab();
           draw();
@@ -1672,10 +2393,11 @@ function openLineupCardModal(card,mr,lu){
     const row=rowMap.get(activeModel);
     const brand=(row&&row.brand)||card.brand||'';
     const curImg=luGetModelPhoto(activeModel);
+    const vCnt=luGetModelPhotoCount(activeModel);
     const fInp=h('input',{type:'file',accept:'image/*',hidden:true});
     const setBlob=async b=>{
       if(!b) return;
-      const comp=await luCompressImageBlob(b,{maxSide:480,trimWhite:LU_PHOTO_TRIM_WHITE});
+      const comp=await luCompressImageBlob(b,{maxSide:480,hiResMaxSide:1280,trimWhite:LU_PHOTO_TRIM_WHITE});
       await luSetModelPhoto(activeModel,brand,comp,{source:'cardModal'});
       toast(`已为「${activeModel}」更新实物图`);
       showMember(activeModel);
@@ -1684,11 +2406,12 @@ function openLineupCardModal(card,mr,lu){
     fInp.onchange=()=>{ if(fInp.files&&fInp.files[0]) setBlob(fInp.files[0]); fInp.value=''; };
     photoBar.append(
       fInp,
-      h('span',{class:'lu-cpb-none'+(curImg?' ok':'')},curImg?'已配实物图':'线框图'),
-      h('span',{class:'lu-cpb-hint'},`型号 ${activeModel} · 可直接 ⌘/Ctrl+V 粘贴已复制的产品图`),
+      h('span',{class:'lu-cpb-none'+(curImg?' ok':'')},curImg?(vCnt>1?`已配 ${vCnt} 视角`:'已配实物图'):'线框图'),
+      h('span',{class:'lu-cpb-hint'},`型号 ${activeModel} · 点图放大/切视角，或 ⌘/Ctrl+V 贴图`),
       h('span',{class:'sp'}),
+      curImg?h('button',{type:'button',class:'btn sm',onclick:()=>openModelPhotoLightbox({model:activeModel,brand,fallbackUrl:curImg,onChanged:()=>showMember(activeModel)})},'🔍 大图 / 多视角'):null,
       h('a',{class:'btn sm ghost',href:luSearchPhotoUrl(brand,activeModel),target:'_blank',rel:'noopener noreferrer'},'去搜图 ↗'),
-      h('button',{type:'button',class:'btn sm',onclick:()=>fInp.click()},curImg?'替换实物图':'上传实物图'),
+      h('button',{type:'button',class:'btn sm',onclick:()=>fInp.click()},curImg?'替换封面图':'上传实物图'),
       curImg?h('button',{type:'button',class:'btn sm danger-ghost',onclick:async()=>{
         await luDeleteModelPhoto(activeModel);
         toast(`已清除「${activeModel}」实物图`);
@@ -1698,7 +2421,7 @@ function openLineupCardModal(card,mr,lu){
   };
 
   const onModalPaste=async e=>{
-    if($('#modal').hidden) return;
+    if($('#modal').hidden||LB_STATE.open) return;
     const items=e.clipboardData&&e.clipboardData.items;
     if(!items) return;
     for(const it of items){
@@ -1707,7 +2430,7 @@ function openLineupCardModal(card,mr,lu){
         if(f){
           e.preventDefault();
           const row=rowMap.get(activeModel);
-          const comp=await luCompressImageBlob(f,{maxSide:480,trimWhite:LU_PHOTO_TRIM_WHITE});
+          const comp=await luCompressImageBlob(f,{maxSide:480,hiResMaxSide:1280,trimWhite:LU_PHOTO_TRIM_WHITE});
           await luSetModelPhoto(activeModel,(row&&row.brand)||card.brand||'',comp,{source:'paste'});
           toast(`已为「${activeModel}」粘贴产品实物图`);
           showMember(activeModel);
@@ -3592,9 +4315,9 @@ function renderLineupMatrix(host,lu,mr,matrix,hiddenCount,hiddenModels){
             ?h('button',{
               type:'button',
               class:'lu-wf-wrap img'+(prefs.photoSize==='lg'?' lg':''),
-              title:'点击替换、粘贴或清除产品实物图',
-              onclick:e=>{ e.stopPropagation(); openLineupCardPhotoPop(e.currentTarget,card,lu); },
-            },h('img',{src:card.image,alt:card.displayName}))
+              title:'点击放大查看产品高清图与切换视角（右上角 📷 可快捷换图）',
+              onclick:e=>{ e.stopPropagation(); openModelPhotoLightbox({model:card.repModel,brand:card.brand||'',fallbackUrl:card.image}); },
+            },h('img',{src:card.image,alt:card.displayName}),luPhotoCountBadge(card.repModel))
             :(allowWf?h('div',{class:'lu-wf-wrap'+(prefs.photoSize==='lg'?' lg':'')+(prefs.wfTrueScale?' is-scaled':''),html:luWireframeSvgHtml(card.wireframe||AnyDLineup.buildWireframeSpec(card),wfScale,!!prefs.wfTrueScale)}):null);
           const infoNodes=lines.map(ln=>{
             if(ln.id==='model'){
@@ -3926,7 +4649,7 @@ function renderLineupPK(host,lu,mr,matrix){
         h('span',{class:'lu-pk-hd-l'},h('span',{class:'lu-pk-grip','aria-hidden':'true'},'⋮⋮'),h('span',{class:'lu-brand'},c.brand)),
         h('span',{class:'lu-pk-hd-r'},refCtrl,rmBtn)),
       (c.image&&luCardPrefs().visualMode!=='wf'&&luCardPrefs().visualMode!=='none')
-        ?h('div',{class:'lu-pk-photo'},h('img',{src:c.image,alt:c.displayName}))
+        ?h('button',{type:'button',class:'lu-pk-photo',title:'点击放大查看产品高清图与切换视角',onclick:e=>{ e.stopPropagation(); openModelPhotoLightbox({model:c.repModel,brand:c.brand||'',fallbackUrl:c.image}); }},h('img',{src:c.image,alt:c.displayName}),luPhotoCountBadge(c.repModel))
         :null,
       h('button',{type:'button',class:'lu-pk-hd-name lu-pk-hd-name-btn',title:'点击查看型号完整档案',onclick:e=>{ e.stopPropagation(); openLineupCardModal(c,mr,lu); }},c.displayName),
       c.members.length>1?h('div',{class:'lu-pk-hd-sub'},`${c.members.length} 款合并`):null);

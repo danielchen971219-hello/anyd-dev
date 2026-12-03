@@ -397,6 +397,8 @@ function restorePrevCfg(it){ if(!it.prevCfg) return; const c=it.cfg; it.cfg=it.p
 function openRulesMenu(anchor){
   if(WEB&&RULE_POLICY&&!projectRulesReady()){openRuleSaveRecovery();return;}
   if(RULE_POLICY){ const P=RULE_POLICY, nh=(P.history||[]).length;   // 3.6.0：口径跟项目走，可修改，每次应用是新的一版
+    const normRs=x=>AnyDVersion.stable(Object.assign({},x,{id:'',name:'',builtin:false}));
+    const diffBuiltin=normRs(P.ruleset)!==normRs(BUILTIN_RULESET);
     menu(anchor,{title:'项目分类口径 · 第 '+(P.version||1)+' 版',sub:P.ruleset.name},[
       ['查看规则',()=>openRuleEditor(P.ruleset)],
       {label:'复制并修改…',hint:'先看影响，再应用为新版本',fn:()=>ruleDraft(P.ruleset)},
@@ -404,6 +406,7 @@ function openRulesMenu(anchor){
       {label:'分类检查',hint:'覆盖率、没覆盖的型号',fn:openRuleCheck},
       nh>1&&{label:'版本历史…',hint:nh+' 版',fn:openRuleHistory},
       '-',
+      diffBuiltin&&{label:'切换至内置「'+BUILTIN_RULESET.name+'」…',hint:'先对比影响，再应用为新版本',fn:()=>ruleDraft(BUILTIN_RULESET,{keepName:true,exact:true})},
       {label:'导入口径文件…',hint:'先对比再应用',fn:importRuleFile},
       {label:'导出口径文件',hint:'.json，发给同事',fn:()=>exportRuleFile(P.ruleset)},
       '-',

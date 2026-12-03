@@ -1089,9 +1089,37 @@ function sortColumns(cols, axisMode, focusValue){ return sortAxisItems(cols, axi
 function normModelKey(s){
   return String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
 }
+const PHOTO_VIEW_PRESETS = [
+  { id: 'closed', label: '关门正面' },
+  { id: 'open',   label: '开门内部' },
+  { id: 'side',   label: '侧面/斜角' },
+  { id: 'detail', label: '细节展示' },
+];
+function detectPhotoView(filename){
+  const stem = String(filename || '').replace(/^.*[\\/]/, '').replace(/\.[^.]+$/, '').trim();
+  if(!stem) return { viewId: 'closed', viewLabel: '关门正面' };
+  const hasTok = re => re.test(stem);
+  if(hasTok(/(?:^|[\s._\-\(\[])(?:open|inside|interior)(?:$|[\s._\-\)\]])/i) || /(?:开门|内部|内饰)/.test(stem)){
+    return { viewId: 'open', viewLabel: '开门内部' };
+  }
+  if(hasTok(/(?:^|[\s._\-\(\[])(?:side|angle|profile)(?:$|[\s._\-\)\]])/i) || /(?:侧面|斜角)/.test(stem)){
+    return { viewId: 'side', viewLabel: '侧面/斜角' };
+  }
+  if(hasTok(/(?:^|[\s._\-\(\[])(?:detail|panel|display|drawer)(?:$|[\s._\-\)\]])/i) || /(?:细节|面板|抽屉)/.test(stem)){
+    return { viewId: 'detail', viewLabel: '细节展示' };
+  }
+  if(hasTok(/(?:^|[\s._\-\(\[])(?:closed|front|main|hero|packshot)(?:$|[\s._\-\)\]])/i) || /(?:关门|正视图|正面图|正面|主图)/.test(stem)){
+    return { viewId: 'closed', viewLabel: '关门正面' };
+  }
+  const mNum = /(?:[\s._-]\(?|\(\s*|\[\s*)([2-9])(?:\s*\)|\s*\])?$/.exec(stem);
+  if(mNum){
+    return { viewId: 'view_' + mNum[1], viewLabel: '视角 ' + mNum[1] };
+  }
+  return { viewId: 'closed', viewLabel: '关门正面' };
+}
 function stripPhotoFilename(filename){
   let s = String(filename || '').replace(/^.*[\\/]/, '').replace(/\.[^.]+$/, '').trim();
-  const suffixRe = /(?:[\s._-]*(?:front|main|hero|packshot|product|open|closed|side|view|img|image|photo|pic|white|bg|hd|hr|lr|thumb|orig|original|正视图|正面图|正面|主图|白底图|白底|实物图|产品图|\(\d+\)|\[\d+\]|_\d{1,2}|-\d{1,2}))+$/i;
+  const suffixRe = /(?:[\s._-]*(?:front|main|hero|packshot|product|open|closed|inside|interior|side|angle|profile|detail|panel|display|drawer|view|img|image|photo|pic|white|bg|hd|hr|lr|thumb|orig|original|正视图|正面图|正面|主图|白底图|白底|实物图|产品图|关门|开门|内部|内饰|侧面|斜角|细节|面板|抽屉|\(\d+\)|\[\d+\]|_\d{1,2}|-\d{1,2}))+$/i;
   let prev = '';
   while(s && s !== prev){
     prev = s;
@@ -1106,6 +1134,8 @@ function matchPhotoFilename(filename, candidates){
   const baseKey = normModelKey(cleanStem);
   const rawKey = normModelKey(rawStem);
   if(baseKey.length < 3 && rawKey.length < 3) return null;
+  const view = detectPhotoView(filename);
+  const wrap = (model, brand, confidence) => ({ model, brand, confidence, viewId: view.viewId, viewLabel: view.viewLabel });
 
   const list = [];
   const seen = new Set();
@@ -1122,13 +1152,13 @@ function matchPhotoFilename(filename, candidates){
 
   // Tier 1: 精确匹配（含去掉品牌前缀后的精确匹配）
   for(const c of list){
-    if(baseKey === c.key || rawKey === c.key) return {model: c.model, brand: c.brand, confidence: 'exact'};
+    if(baseKey === c.key || rawKey === c.key) return wrap(c.model, c.brand, 'exact');
     if(c.brandKey && c.brandKey.length >= 2){
       if(baseKey.startsWith(c.brandKey) && baseKey.slice(c.brandKey.length) === c.key){
-        return {model: c.model, brand: c.brand, confidence: 'exact'};
+        return wrap(c.model, c.brand, 'exact');
       }
       if(rawKey.startsWith(c.brandKey) && rawKey.slice(c.brandKey.length) === c.key){
-        return {model: c.model, brand: c.brand, confidence: 'exact'};
+        return wrap(c.model, c.brand, 'exact');
       }
     }
   }
@@ -1145,7 +1175,7 @@ function matchPhotoFilename(filename, candidates){
   if(containsHits.length){
     containsHits.sort((a, b) => (b.brandHit - a.brandHit) || (b.c.key.length - a.c.key.length));
     const best = containsHits[0].c;
-    return {model: best.model, brand: best.brand, confidence: 'contains'};
+    return wrap(best.model, best.brand, 'contains');
   }
 
   // Tier 3: 唯一前缀匹配（允许末尾差 <= 3 位颜色/后缀码）
@@ -1153,7 +1183,7 @@ function matchPhotoFilename(filename, candidates){
     const prefixHits = list.filter(c => c.key.length >= 6 && Math.abs(c.key.length - baseKey.length) <= 3 && (c.key.startsWith(baseKey) || baseKey.startsWith(c.key)));
     if(prefixHits.length === 1){
       const best = prefixHits[0];
-      return {model: best.model, brand: best.brand, confidence: 'prefix'};
+      return wrap(best.model, best.brand, 'prefix');
     }
   }
   return null;
@@ -1851,6 +1881,8 @@ const api = {
   formatColStatLabel,
   formatFeatureTags,
   normModelKey,
+  PHOTO_VIEW_PRESETS,
+  detectPhotoView,
   stripPhotoFilename,
   matchPhotoFilename,
   autoPickTopPerCell,
