@@ -48,6 +48,23 @@ function buildAppMenu({ getMainWindow, openActiveWorkspace, exportWindowPdf }) {
     {
       label: '视图',
       submenu: [
+        {
+          label: '快速命令面板…',
+          accelerator: 'CmdOrCtrl+K',
+          click: () => {
+            const win = getMainWindow();
+            if (win) win.webContents.executeJavaScript('window.AnyD?.openCommandPalette?.()').catch(() => {});
+          },
+        },
+        {
+          label: '折叠 / 展开右侧栏',
+          accelerator: '[',
+          click: () => {
+            const win = getMainWindow();
+            if (win) win.webContents.executeJavaScript('window.AnyD?.toggleActiveWorkspaceNav?.()').catch(() => {});
+          },
+        },
+        { type: 'separator' },
         { role: 'zoomIn', label: '放大' },
         { role: 'zoomOut', label: '缩小' },
         { role: 'resetZoom', label: '重置缩放' },

@@ -102,8 +102,8 @@ function afterDataChange(){
   if(mktCol()&&CUR_MKT!=='ALL'&&!mktCol().labels.includes(CUR_MKT)) CUR_MKT='ALL';
   STATE=normCfg(STATE); dropStaleFilters();
   const bd=$('#dataBadge'); bd.textContent=DS.source.embedded?`附带数据 · 导出于 ${String(DS.source.exportedAt||'').slice(0,10)}`:'示例数据'; bd.hidden=!(DS.source.type==='sample'||DS.source.embedded); $('#btnImport').classList.toggle('primary',DS.source.type==='sample');
-  $('#btnInfo').title=`${nf0.format(DS.n)} 行 · ${ymText(ymOfA(DS.baseA))} – ${ymText(ymOfA(DS.baseA+DS.span-1))}`;
-  $('#btnRules').hidden=!F('SEG');
+  if($('#btnInfo')) $('#btnInfo').title=`${nf0.format(DS.n)} 行 · ${ymText(ymOfA(DS.baseA))} – ${ymText(ymOfA(DS.baseA+DS.span-1))}`;
+  if($('#btnRules')) $('#btnRules').hidden=!F('SEG');
   if(chart){ chart.dispose(); chart=null; }
   updateBoardCount(); updateLineupCount(); render(); if(!$('#board').hidden) renderBoard(); if(!$('#lineupView').hidden) renderLineupTab(); if(!$('#overviewView').hidden) renderOverviewTab();
 }
@@ -172,8 +172,42 @@ function qualityNotes(q,ds){
   if(ds&&RULESET){ const ag=pbandAgreement(ds,RULESET); if(ag&&ag.rate<0.995) L.push(`按口径算的价位段和导入表里的价位段（${ag.from} 年起）按销量 ${pct(ag.rate)} 一致；不一致最多的：${ag.top.map(x=>`导入「${x.imported}」→ 算出「${x.computed}」（${pct(x.share)}）`).join('、')}。如果是分档定义不同：口径 → 复制并修改 → 价位段`); }
   return L;
 }
-let MODAL_ON_CLOSE=null;
-function closeModal(){ $('#modal').hidden=true;delete $('#modalBody').dataset.web; $('#modal .modal-box').classList.remove('xl','card-sheet','lu-cal-sheet','lu-photo-sheet'); disposeCharts($('#modalBody')); const cb=MODAL_ON_CLOSE; MODAL_ON_CLOSE=null; if(typeof cb==='function'){ try{ cb(); }catch{} } }
+let MODAL_ON_CLOSE=null, MODAL_PREV_FOCUS=null;
+function bindFocusTrap(container,onEsc){
+  if(!container) return ()=>{};
+  const sel='button:not([disabled]),[href],input:not([disabled]):not([type="hidden"]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';
+  const handler=e=>{
+    if(e.key==='Escape'&&typeof onEsc==='function'){ e.preventDefault(); onEsc(); return; }
+    if(e.key!=='Tab') return;
+    const list=[...container.querySelectorAll(sel)].filter(el=>el.offsetParent!==null||el.getClientRects?.().length);
+    if(!list.length) return;
+    const first=list[0], last=list[list.length-1];
+    if(e.shiftKey){ if(document.activeElement===first||!container.contains(document.activeElement)){ e.preventDefault(); last.focus(); } }
+    else{ if(document.activeElement===last||!container.contains(document.activeElement)){ e.preventDefault(); first.focus(); } }
+  };
+  container.addEventListener('keydown',handler);
+  return ()=>container.removeEventListener('keydown',handler);
+}
+let MODAL_UNTRAP=null;
+function showModalBox(){
+  const m=$('#modal'); if(!m) return;
+  if(m.hidden){ MODAL_PREV_FOCUS=document.activeElement||null; }
+  m.hidden=false;
+  if(MODAL_UNTRAP){ MODAL_UNTRAP(); MODAL_UNTRAP=null; }
+  const box=$('#modal .modal-box');
+  if(box) MODAL_UNTRAP=bindFocusTrap(box,closeModal);
+}
+function closeModal(){
+  $('#modal').hidden=true;
+  if(MODAL_UNTRAP){ MODAL_UNTRAP(); MODAL_UNTRAP=null; }
+  delete $('#modalBody').dataset.web;
+  $('#modal .modal-box').classList.remove('xl','card-sheet','lu-cal-sheet','lu-photo-sheet','cmdk-box');
+  disposeCharts($('#modalBody'));
+  const cb=MODAL_ON_CLOSE; MODAL_ON_CLOSE=null;
+  if(typeof cb==='function'){ try{ cb(); }catch{} }
+  const prev=MODAL_PREV_FOCUS; MODAL_PREV_FOCUS=null;
+  if(prev&&prev.isConnected&&typeof prev.focus==='function'){ try{ prev.focus({preventScroll:true}); }catch{} }
+}
 /* 4.0.0：国家 × 月份 行数表（月份从新到旧） */
 function marketMonthGrid(ds){
   const MC=ds.cols.COUNTRY; if(!MC||ds.source.type==='sample') return null;
@@ -184,7 +218,7 @@ function marketMonthGrid(ds){
 }
 function openInfo(){
   const ds=DS, r=ds.report, q=ds.quality, sample=ds.source.type==='sample';
-  const rpm=[...ds.rowsPerMonth].map((n,i)=>`<td>${ymText(ymOfA(ds.baseA+i))}</td><td style="text-align:right">${nf0.format(n)}</td>`);
+  const rpm=[...ds.rowsPerMonth].map((n,i)=>`<td>${ymText(ymOfA(ds.baseA+i))}</td><td class="u-r">${nf0.format(n)}</td>`);
   const rpmRows=[]; for(let i=0;i<rpm.length;i+=4) rpmRows.push('<tr>'+rpm.slice(i,i+4).join('')+'</tr>');
   const known=Object.keys(ds.cols).filter(k=>!k.startsWith('X:')).length, unk=Object.keys(ds.cols).filter(k=>k.startsWith('X:')).map(k=>k.slice(2));
   const missing=r.files.length?r.files[r.files.length-1].missing:[];
@@ -206,7 +240,7 @@ function openInfo(){
   ${sample?'':`<h3>文件</h3><table><thead><tr><th>文件 / 工作表</th><th>行数</th><th>市场</th><th>月份</th></tr></thead><tbody>${r.files.map(f=>`<tr><td>${esc(f.name)}</td><td>${nf0.format(f.rows)}</td><td>${mktCell(f)}</td><td>${ymText(f.from)} – ${ymText(f.to)}</td></tr>`).join('')}</tbody></table>`}
   ${r.skipped.length?`<h3>已跳过</h3><ul>${r.skipped.map(x=>`<li>${esc(x)}</li>`).join('')}</ul>`:''}
   <h3>分类口径：${esc(RULESET?RULESET.name:'—')}</h3>
-  ${ds.dcols.SEG?`<p class="note" style="margin:0 0 6px">兜底（${esc(RULESET.fallback||'other')}）占销量 ${fmt(ht?hits[hits.length-1]/ht:NaN,'pct')}${rec?`；和导入的「分类1」按销量 ${fmt(rec.rate,'pct')} 一致`:''}</p>
+  ${ds.dcols.SEG?`<p class="note u-mb-sm">兜底（${esc(RULESET.fallback||'other')}）占销量 ${fmt(ht?hits[hits.length-1]/ht:NaN,'pct')}${rec?`；和导入的「分类1」按销量 ${fmt(rec.rate,'pct')} 一致`:''}</p>
     ${rec&&rec.top.length?`<table><thead><tr><th>导入的分类1</th><th>规则算出的分类</th><th>销量占比</th></tr></thead><tbody>${rec.top.map(x=>`<tr><td>${esc(x.imported)}</td><td>${esc(x.rule)}</td><td>${fmt(x.share,'pct')}</td></tr>`).join('')}</tbody></table>`:''}`
     :'<p class="note">缺少门数 / 宽度 / 冷冻位置等原始字段，暂用导入的「分类1」。</p>'}
   <h3>质量</h3>
@@ -222,13 +256,13 @@ function openInfo(){
   <h3>每月行数（全部市场）</h3>
   <table><tbody>${rpmRows.join('')}</tbody></table>
   <h3>数据格式</h3>
-  <p class="note" style="margin:0 0 8px">必须有「月份」和「销量」两列；其他 GfK 标准列能识别多少用多少，表头认不出来时导入会弹出列对应窗口。</p>
+  <p class="note u-mb">必须有「月份」和「销量」两列；其他 GfK 标准列能识别多少用多少，表头认不出来时导入会弹出列对应窗口。</p>
   <p><button id="btnTpl" class="btn">下载标准模板（含字段说明）</button>${LAST_CHECK?' <button id="btnLastCk" class="btn">查看上次导入检查</button>':''}</p>
   <h3>转发给同事</h3>
-  <p class="note" style="margin:0 0 8px">导出一个带数据的工作台文件：对方双击打开，直接看到这份数据和你的常用分析、看板、分类口径，不用再导入。文件包含全部导入数据，请只在公司内部转发。</p>
-  <p style="display:flex;gap:8px;align-items:center"><button id="btnExportData" class="btn primary">导出带数据的工作台</button><span class="note" style="margin:0">${nf0.format(ds.n)} 行，约需几秒</span></p>
-  <p style="margin-top:16px;display:flex;gap:8px"><button id="btnClearCache" class="btn"${EMB?'':' hidden'}>${EMB?'清除本地改动（恢复附带数据）':'清除缓存（恢复示例数据）'}</button><button id="btnClearBoard" class="btn">全部移出看板</button></p>`;
-  $('#modal').hidden=false;
+  <p class="note u-mb">导出一个带数据的工作台文件：对方双击打开，直接看到这份数据和你的常用分析、看板、分类口径，不用再导入。文件包含全部导入数据，请只在公司内部转发。</p>
+  <p class="u-flex"><button id="btnExportData" class="btn primary">导出带数据的工作台</button><span class="note u-m0">${nf0.format(ds.n)} 行，约需几秒</span></p>
+  <p class="u-flex u-mt"><button id="btnClearCache" class="btn"${EMB?'':' hidden'}>${EMB?'清除本地改动（恢复附带数据）':'清除缓存（恢复示例数据）'}</button><button id="btnClearBoard" class="btn">全部移出看板</button></p>`;
+  showModalBox();
   $('#btnTpl').onclick=downloadTemplate; if($('#btnLastCk')) $('#btnLastCk').onclick=()=>showImportCheck(LAST_CHECK);
   $('#btnExportData').onclick=()=>{ closeModal(); exportWithData(); };
   $('#btnImpAcc').onclick=()=>{ closeModal(); pickImport('accumulate'); };   // 4.0.0
@@ -510,7 +544,7 @@ function openZoomPop(anchor){
   draw();
 }
 
-/* ---------- 顶栏全局撤销 / 重做分发器（自动联动当前页面） ---------- */
+/* ---------- 顶栏全局撤销 / 重做分发器（统一 HistoryBus 注册表） ---------- */
 function curActiveTab(){
   if(typeof curTab==='function') return curTab();
   if($('#overviewView')&&!$('#overviewView').hidden) return 'overview';
@@ -519,58 +553,61 @@ function curActiveTab(){
   if($('#lineupView')&&!$('#lineupView').hidden) return 'lineup';
   return 'explore';
 }
-function getGlobalHistState(){
-  const tab=curActiveTab();
-  if(tab==='explore'){
-    const u=typeof EXPLORE_HIST_I==='number'&&EXPLORE_HIST_I>0;
-    const r=typeof EXPLORE_HIST_I==='number'&&typeof EXPLORE_HIST!=='undefined'&&EXPLORE_HIST_I<EXPLORE_HIST.length-1;
-    return {
-      canUndo:u, canRedo:r,
-      undoTip:u?'撤销上一步分析操作 (⌘/Ctrl+Z)':'分析页暂无可撤销操作 (⌘/Ctrl+Z)',
-      redoTip:r?'重做下一步分析操作 (⌘/Ctrl+Shift+Z)':'分析页暂无可重做操作 (⌘/Ctrl+Shift+Z)',
-      undo:typeof exploreUndo==='function'?exploreUndo:null,
-      redo:typeof exploreRedo==='function'?exploreRedo:null,
-    };
-  }
-  if(tab==='lineup'){
-    const uArr=typeof LU_UNDO!=='undefined'?LU_UNDO:[], rArr=typeof LU_REDO!=='undefined'?LU_REDO:[];
-    const u=uArr.length>0, r=rArr.length>0;
-    return {
-      canUndo:u, canRedo:r,
-      undoTip:u?`撤销：${uArr[uArr.length-1].label} (⌘/Ctrl+Z)`:'对阵页暂无可撤销操作 (⌘/Ctrl+Z)',
-      redoTip:r?`重做：${rArr[rArr.length-1].label} (⌘/Ctrl+Shift+Z)`:'对阵页暂无可重做操作 (⌘/Ctrl+Shift+Z)',
-      undo:typeof luUndo==='function'?luUndo:null,
-      redo:typeof luRedo==='function'?luRedo:null,
-    };
-  }
-  if(tab==='overview'){
-    const uArr=typeof OV_UNDO!=='undefined'?OV_UNDO:[], rArr=typeof OV_REDO!=='undefined'?OV_REDO:[];
-    const u=uArr.length>0, r=rArr.length>0;
-    return {
-      canUndo:u, canRedo:r,
-      undoTip:u?`撤销：${uArr[uArr.length-1].label} (⌘/Ctrl+Z)`:'大盘页暂无可撤销操作 (⌘/Ctrl+Z)',
-      redoTip:r?`重做：${rArr[rArr.length-1].label} (⌘/Ctrl+Shift+Z)`:'大盘页暂无可重做操作 (⌘/Ctrl+Shift+Z)',
-      undo:typeof ovUndo==='function'?ovUndo:null,
-      redo:typeof ovRedo==='function'?ovRedo:null,
-    };
-  }
-  if(tab==='report'){
-    const uArr=typeof REPORT_UNDO!=='undefined'?REPORT_UNDO:[], rArr=typeof REPORT_REDO!=='undefined'?REPORT_REDO:[];
-    const u=uArr.length>0, r=rArr.length>0;
-    return {
-      canUndo:u, canRedo:r,
-      undoTip:u?`撤销：${uArr[uArr.length-1].label} (⌘/Ctrl+Z)`:'报告页暂无可撤销操作 (⌘/Ctrl+Z)',
-      redoTip:r?`重做：${rArr[rArr.length-1].label} (⌘/Ctrl+Shift+Z)`:'报告页暂无可重做操作 (⌘/Ctrl+Shift+Z)',
-      undo:typeof reportUndo==='function'?reportUndo:null,
-      redo:typeof reportRedo==='function'?reportRedo:null,
-    };
-  }
+const HIST_ADAPTERS={};
+function registerHistAdapter(tab,fn){ if(tab&&typeof fn==='function') HIST_ADAPTERS[tab]=fn; }
+registerHistAdapter('explore',()=>{
+  const u=typeof EXPLORE_HIST_I==='number'&&EXPLORE_HIST_I>0;
+  const r=typeof EXPLORE_HIST_I==='number'&&typeof EXPLORE_HIST!=='undefined'&&EXPLORE_HIST_I<EXPLORE_HIST.length-1;
   return {
-    canUndo:false, canRedo:false,
-    undoTip:'看板页删除可在「回收站」恢复',
-    redoTip:'看板页暂无可重做操作',
-    undo:null, redo:null,
+    canUndo:u, canRedo:r,
+    undoTip:u?'撤销上一步分析操作 (⌘/Ctrl+Z)':'分析页暂无可撤销操作 (⌘/Ctrl+Z)',
+    redoTip:r?'重做下一步分析操作 (⌘/Ctrl+Shift+Z)':'分析页暂无可重做操作 (⌘/Ctrl+Shift+Z)',
+    undo:typeof exploreUndo==='function'?exploreUndo:null,
+    redo:typeof exploreRedo==='function'?exploreRedo:null,
   };
+});
+registerHistAdapter('lineup',()=>{
+  const uArr=typeof LU_UNDO!=='undefined'?LU_UNDO:[], rArr=typeof LU_REDO!=='undefined'?LU_REDO:[];
+  const u=uArr.length>0, r=rArr.length>0;
+  return {
+    canUndo:u, canRedo:r,
+    undoTip:u?`撤销：${uArr[uArr.length-1].label} (⌘/Ctrl+Z)`:'对阵页暂无可撤销操作 (⌘/Ctrl+Z)',
+    redoTip:r?`重做：${rArr[rArr.length-1].label} (⌘/Ctrl+Shift+Z)`:'对阵页暂无可重做操作 (⌘/Ctrl+Shift+Z)',
+    undo:typeof luUndo==='function'?luUndo:null,
+    redo:typeof luRedo==='function'?luRedo:null,
+  };
+});
+registerHistAdapter('overview',()=>{
+  const uArr=typeof OV_UNDO!=='undefined'?OV_UNDO:[], rArr=typeof OV_REDO!=='undefined'?OV_REDO:[];
+  const u=uArr.length>0, r=rArr.length>0;
+  return {
+    canUndo:u, canRedo:r,
+    undoTip:u?`撤销：${uArr[uArr.length-1].label} (⌘/Ctrl+Z)`:'大盘页暂无可撤销操作 (⌘/Ctrl+Z)',
+    redoTip:r?`重做：${rArr[rArr.length-1].label} (⌘/Ctrl+Shift+Z)`:'大盘页暂无可重做操作 (⌘/Ctrl+Shift+Z)',
+    undo:typeof ovUndo==='function'?ovUndo:null,
+    redo:typeof ovRedo==='function'?ovRedo:null,
+  };
+});
+registerHistAdapter('report',()=>{
+  const uArr=typeof REPORT_UNDO!=='undefined'?REPORT_UNDO:[], rArr=typeof REPORT_REDO!=='undefined'?REPORT_REDO:[];
+  const u=uArr.length>0, r=rArr.length>0;
+  return {
+    canUndo:u, canRedo:r,
+    undoTip:u?`撤销：${uArr[uArr.length-1].label} (⌘/Ctrl+Z)`:'报告页暂无可撤销操作 (⌘/Ctrl+Z)',
+    redoTip:r?`重做：${rArr[rArr.length-1].label} (⌘/Ctrl+Shift+Z)`:'报告页暂无可重做操作 (⌘/Ctrl+Shift+Z)',
+    undo:typeof reportUndo==='function'?reportUndo:null,
+    redo:typeof reportRedo==='function'?reportRedo:null,
+  };
+});
+registerHistAdapter('board',()=>({
+  canUndo:false, canRedo:false,
+  undoTip:'看板页删除可在「回收站」恢复',
+  redoTip:'看板页暂无可重做操作',
+  undo:null, redo:null,
+}));
+function getGlobalHistState(){
+  const fn=HIST_ADAPTERS[curActiveTab()]||HIST_ADAPTERS.board;
+  return fn();
 }
 function syncGlobalUndoBar(){
   const bu=$('#btnUndo'), br=$('#btnRedo');
@@ -578,6 +615,113 @@ function syncGlobalUndoBar(){
   const s=getGlobalHistState();
   if(bu){ bu.disabled=!s.canUndo; bu.dataset.tip=s.undoTip; bu.setAttribute('aria-label',s.undoTip); }
   if(br){ br.disabled=!s.canRedo; br.dataset.tip=s.redoTip; br.setAttribute('aria-label',s.redoTip); }
+}
+
+/* ---------- 统一外观主题切换 + 工作区菜单（#btnMore）+ 全局 ⌘K 命令面板 ---------- */
+function setAppTheme(mode){
+  const root=document.documentElement;
+  if(mode==='auto'||!mode){
+    delete root.dataset.theme;
+    ls.set('theme',null);
+  }else{
+    root.dataset.theme=mode==='dark'?'dark':'light';
+    ls.set('theme',root.dataset.theme);
+  }
+  rerenderAll();
+}
+function openWorkspaceMenu(anchor,toggleFsFn,isFsFn){
+  const curTheme=ls.get('theme',null)||'auto';
+  const zoomTxt=($('#btnZoom')&&$('#btnZoom').textContent)||'100%';
+  const dsHint=DS?`${nf0.format(DS.n)} 行`:'';
+  const rebuild=()=>openWorkspaceMenu(anchor,toggleFsFn,isFsFn);
+  menu(anchor,{title:'工作区菜单',sub:DS?`${ymText(ymOfA(DS.baseA))} – ${ymText(ymOfA(DS.baseA+DS.span-1))}`:'系统与外观设置'},[
+    {label:'快速命令面板…',hint:'⌘K',fn:openCommandPalette},
+    {label:'数据概况、模板与转发…',hint:dsHint,fn:openInfo},
+    '-',
+    {label:(typeof isFsFn==='function'&&isFsFn())?'退出全屏工作台':'全屏工作台',hint:'F',fn:()=>{ if(typeof toggleFsFn==='function') toggleFsFn(); }},
+    {label:'页面与内容缩放…',hint:zoomTxt,fn:()=>openZoomPop($('#btnZoom')||anchor)},
+    {seg:true,label:'外观主题',value:curTheme,options:[['light','浅色'],['dark','深色'],['auto','自动']],pick:v=>setAppTheme(v)},
+    {label:'图片导出偏好…',fn:()=>openImageExportPrefs()},
+    '-',
+    !window.GFK_LAYOUT?{seg:true,label:'分析页配置方式',value:LAYOUT,options:[['B','句式'],['C','拖拽']],pick:v=>setLayout(v)}:null,
+    {label:'折叠 / 展开右侧栏',hint:'[',fn:()=>{ if(typeof toggleActiveWorkspaceNav==='function') toggleActiveWorkspaceNav(); }},
+    {label:'重播品牌开场动画',fn:()=>{ if(typeof playIntro==='function') playIntro(true); }},
+    {label:'使用说明与联系…',fn:openHelp},
+  ],{rebuild});
+}
+function openCommandPalette(){
+  const box=$('#modalBody'), shell=$('#modal .modal-box');
+  if(!box||!shell) return;
+  closePop();
+  disposeCharts(box);
+  shell.classList.remove('xl','card-sheet','lu-cal-sheet','lu-photo-sheet');
+  shell.classList.add('cmdk-box');
+  const items=[];
+  [['overview','大盘 · 国家与区域故事板'],['explore','分析 · 多维图表与型号榜'],['board','看板 · 主题卡片墙'],['report','报告 · 三层自动总结'],['lineup','对阵 · 价格矩阵与参数 PK']].forEach(([t,l])=>{
+    items.push({grp:'切换板块',label:l,sub:t,keys:l+' '+t,run:()=>setTab(t)});
+  });
+  if(DS&&mktCol()){
+    mktCol().labels.filter(x=>x!==EMPTY).forEach(m=>{
+      items.push({grp:'切换市场',label:`大盘查看：${m}`,sub:'大盘',keys:`市场 国家 大盘 ${m}`,run:()=>navigateWithContext('overview',{market:m})});
+      items.push({grp:'切换市场',label:`对阵查看：${m}`,sub:'对阵',keys:`市场 国家 对阵 ${m}`,run:()=>navigateWithContext('lineup',{market:m})});
+    });
+  }
+  if(DS&&DS.cols&&DS.cols.BRAND){
+    const bList=(typeof dim==='function'?dim('BRAND',0,{}).labels:DS.cols.BRAND.labels).filter(x=>x!==EMPTY).slice(0,20);
+    bList.forEach(b=>items.push({grp:'关注品牌',label:`在分析页看品牌：${b}`,sub:'分析',keys:`品牌 brand ${b}`,run:()=>navigateWithContext('explore',{brand:b,brandScope:'num',x:'T_M'})}));
+  }
+  COMMON.filter(k=>typeof F==='function'&&F(k)).forEach(k=>{
+    const f=F(k);
+    items.push({grp:'按字段分组',label:`按「${f.sl}」分组分析`,sub:k,keys:`字段 ${f.sl} ${f.l} ${k}`,run:()=>{ STATE.x=k; setTab('explore'); render(); }});
+  });
+  (typeof LIB!=='undefined'&&LIB.items?LIB.items:[]).slice(0,20).forEach(it=>{
+    items.push({grp:'常用分析',label:it.name,sub:folderName(it.folder),keys:`分析 收藏 ${it.name} ${folderName(it.folder)}`,run:()=>{ setTab('explore'); applyItem(it); render(); }});
+  });
+  (typeof LINEUPS!=='undefined'?LINEUPS:[]).slice(0,15).forEach(lu=>{
+    items.push({grp:'产品对阵阵容',label:lu.name,sub:`${(lu.items||[]).length} 系列`,keys:`对阵 阵容 ${lu.name}`,run:()=>navigateWithContext('lineup',{lineupId:lu.id})});
+  });
+  items.push(
+    {grp:'快捷操作',label:'导入新数据（Excel / CSV）',sub:'导入',keys:'导入 excel csv 数据',run:()=>$('#btnImport')?.click()},
+    {grp:'快捷操作',label:'数据概况与导出带数据工作台',sub:'数据',keys:'数据 模板 转发',run:openInfo},
+    {grp:'快捷操作',label:'切换深色 / 浅色外观',sub:'主题',keys:'主题 深色 浅色 dark light',run:()=>{ const d=document.documentElement.dataset.theme==='dark'; setAppTheme(d?'light':'dark'); }},
+    {grp:'快捷操作',label:'重置缩放为 100%',sub:'⌘0',keys:'缩放 zoom 100%',run:()=>{ setAppZoom(1,'manual',{announce:true}); setContentZoom(curActiveTab(),1,{announce:false}); }},
+    {grp:'快捷操作',label:'折叠 / 展开右侧边栏',sub:'[',keys:'侧栏 沉浸 折叠',run:()=>{ if(typeof toggleActiveWorkspaceNav==='function') toggleActiveWorkspaceNav(); }},
+    {grp:'快捷操作',label:'打开使用说明',sub:'帮助',keys:'帮助 说明 快捷键',run:openHelp}
+  );
+  let activeIdx=0, filtered=items.slice(0,16);
+  const inp=h('input',{id:'cmdkInput',type:'text',class:'cmdk-inp',placeholder:'搜索板块、国家、品牌、字段、保存的分析或操作…',autocomplete:'off','aria-label':'命令面板搜索'});
+  const listEl=h('div',{class:'cmdk-list',role:'listbox'});
+  const runAt=idx=>{ const it=filtered[idx]; if(!it) return; closeModal(); it.run(); };
+  const draw=()=>{
+    const q=inp.value.trim().toLowerCase();
+    filtered=(q?items.filter(it=>it.keys.toLowerCase().includes(q)):items).slice(0,18);
+    if(activeIdx>=filtered.length) activeIdx=Math.max(0,filtered.length-1);
+    listEl.innerHTML='';
+    if(!filtered.length){ listEl.append(h('div',{class:'cmdk-empty'},'没有匹配的命令或对象')); return; }
+    let lastG='';
+    filtered.forEach((it,idx)=>{
+      if(it.grp!==lastG){ lastG=it.grp; listEl.append(h('div',{class:'cmdk-grp'},it.grp)); }
+      listEl.append(h('button',{
+        type:'button',role:'option',class:'cmdk-it'+(idx===activeIdx?' on':''),
+        onmouseenter:()=>{ activeIdx=idx; $$('.cmdk-it',listEl).forEach((el,i)=>el.classList.toggle('on',i===idx)); },
+        onclick:()=>runAt(idx),
+      },h('span',null,it.label),h('span',{class:'cmdk-it-sub'},it.sub||'')));
+    });
+  };
+  inp.oninput=()=>{ activeIdx=0; draw(); };
+  inp.onkeydown=e=>{
+    if(e.key==='ArrowDown'){ e.preventDefault(); if(filtered.length){ activeIdx=(activeIdx+1)%filtered.length; draw(); } }
+    else if(e.key==='ArrowUp'){ e.preventDefault(); if(filtered.length){ activeIdx=(activeIdx-1+filtered.length)%filtered.length; draw(); } }
+    else if(e.key==='Enter'){ e.preventDefault(); runAt(activeIdx); }
+  };
+  box.replaceChildren(
+    h('div',{class:'cmdk-hd'},uiIcEl('search',15),inp,h('span',{class:'cmdk-kbd'},'Esc')),
+    listEl,
+    h('div',{class:'cmdk-ft'},h('span',null,'↑↓ 选择 · Enter 执行 · [ 折叠侧栏'),h('span',null,'⌘/Ctrl+K 快速唤起'))
+  );
+  draw();
+  showModalBox();
+  setTimeout(()=>{ try{ inp.focus(); }catch{} },10);
 }
 
 function wire(){
@@ -592,14 +736,14 @@ function wire(){
   $('#btnCopy').onclick=async()=>{ const tsv=matrix().map(r=>r.join('\t')).join('\n'); try{ await navigator.clipboard.writeText(tsv); }catch(e){ const ta=document.createElement('textarea'); ta.value=tsv; document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove(); } toast('已复制，可直接粘贴到 Excel'); };
   $('#btnImport').onclick=async()=>{ if(!EMB&&!WEB&&window.showDirectoryPicker&&confirm('示例模式不保存导入的数据。先选择工作文件夹，导入的数据就会保存在里面。\n\n确定：先选文件夹　取消：只看看，不保存')){ try{ await enterFolder(await pickProjectFolder()); }catch(e){ if(e.name!=='AbortError') toast(e.message); return; } } pickImport('accumulate'); };
   $('#fileInput').onchange=async e=>{const fl=[...e.target.files],mode=e.target.dataset.mode||'accumulate';e.target.value='';delete e.target.dataset.mode;if(fl.length)try{await handleFiles(fl,{mode});}catch(error){toast('导入未完成：'+error.message);}};
-  $('#btnInfo').onclick=openInfo;
+  if($('#btnInfo')) $('#btnInfo').onclick=openInfo;
   syncWorkspaceNav('board');
   $('#btnBoardReport').onclick=()=>openReport({type:'folder',folder:BOARD_FOLDER||''});
   $('#btnNewReport').onclick=()=>openReport();
   $('#btnBoardExport').onclick=()=>exportBoardPage();
-  $('#btnHelp').onclick=openHelp;
-  $('#btnLink').onclick=openLinkHelp;
-  $('#btnFolder').onclick=e=>folderMenu(e.currentTarget);
+  if($('#btnHelp')) $('#btnHelp').onclick=openHelp;
+  if($('#btnLink')) $('#btnLink').onclick=openLinkHelp;
+  if($('#btnFolder')) $('#btnFolder').onclick=e=>folderMenu(e.currentTarget);
   const FS_SVG_ENTER='<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10"/></svg>';
   const FS_SVG_EXIT='<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 2.5V6H2.5M13.5 6H10V2.5M10 13.5V10h3.5M2.5 10H6v3.5"/></svg>';
   const isAppFs=()=>!!(document.fullscreenElement||document.webkitFullscreenElement);
@@ -631,10 +775,11 @@ function wire(){
   syncGlobalUndoBar();
   if($('#btnZoom')) $('#btnZoom').onclick=e=>openZoomPop(e.currentTarget);
   if($('#btnFull')) $('#btnFull').onclick=toggleAppFs;
+  if($('#btnMore')) $('#btnMore').onclick=e=>openWorkspaceMenu(e.currentTarget,toggleAppFs,isAppFs);
   const onFsChange=()=>{ syncFsBtn(); setTimeout(()=>{ if(APP_ZOOM.mode==='auto') applyAppZoom(APP_ZOOM,{skipSave:true,announce:false}); else resizeVisibleCharts(); },120); };
   document.addEventListener('fullscreenchange',onFsChange);
   document.addEventListener('webkitfullscreenchange',onFsChange);
-  $('#btnTheme').onclick=()=>{ const root=document.documentElement; const dark=root.dataset.theme?root.dataset.theme==='dark':matchMedia('(prefers-color-scheme: dark)').matches; root.dataset.theme=dark?'light':'dark'; ls.set('theme',root.dataset.theme); rerenderAll(); };
+  if($('#btnTheme')) $('#btnTheme').onclick=()=>{ const root=document.documentElement; const dark=root.dataset.theme?root.dataset.theme==='dark':matchMedia('(prefers-color-scheme: dark)').matches; setAppTheme(dark?'light':'dark'); };
   try{ matchMedia('(prefers-color-scheme: dark)').addEventListener('change',()=>rerenderAll()); }catch(e){}
   $('.modal-x').onclick=closeModal;
   $('#modal').onclick=e=>{ if(e.target.id==='modal') closeModal(); };
@@ -660,10 +805,20 @@ function wire(){
         return;
       }
     }
+    if((e.metaKey||e.ctrlKey)&&!e.altKey&&String(e.key||'').toLowerCase()==='k'){
+      if(!$('#loading').hidden||!$('#intro').hidden) return;
+      e.preventDefault();
+      if(!$('#modal').hidden&&$('#cmdkInput')){ closeModal(); return; }
+      openCommandPalette();
+      return;
+    }
     if((e.metaKey||e.ctrlKey)&&!e.altKey&&!editing&&$('#modal').hidden){
       const k=String(e.key||'').toLowerCase();
       if(k==='z'&&!e.shiftKey){ const s=getGlobalHistState(); if(s.canUndo&&s.undo){ e.preventDefault(); s.undo(); return; } }
       if((k==='z'&&e.shiftKey)||k==='y'){ const s=getGlobalHistState(); if(s.canRedo&&s.redo){ e.preventDefault(); s.redo(); return; } }
+    }
+    if(e.key==='['&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&!editing&&$('#modal').hidden&&$('#loading').hidden){
+      if(typeof toggleActiveWorkspaceNav==='function'&&toggleActiveWorkspaceNav()){ e.preventDefault(); return; }
     }
     if((e.key==='f'||e.key==='F')&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&!e.repeat){
       if(editing||!$('#loading').hidden||!$('#intro').hidden) return;

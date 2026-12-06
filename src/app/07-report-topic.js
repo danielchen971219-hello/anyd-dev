@@ -724,7 +724,7 @@ function openReport(preset){
   const gv=(()=>{ const C=col('GROUPF')||col('GROUP'); return C?C.labels.filter(l=>l!==EMPTY&&l!=='other'):[]; })().slice().sort(natCmp);
   const type=preset.type||'full';
   $('#modalBody').innerHTML=`<h2>分析报告</h2>
-  <p class="note" style="margin:0 0 12px">报告里的图和数字都按工作台当前的数据、市场（${esc(marketText())}）和分类口径计算。生成后可以预览、下载 HTML 或 Word；在预览页点「存为 PDF」得到 PDF。想要带解读的报告，可以在智小能里说「出一份……的分析报告」。</p>
+  <p class="note u-mb">报告里的图和数字都按工作台当前的数据、市场（${esc(marketText())}）和分类口径计算。生成后可以预览、下载 HTML 或 Word；在预览页点「存为 PDF」得到 PDF。想要带解读的报告，可以在智小能里说「出一份……的分析报告」。</p>
   <div class="rp-opts">
     <label class="rp-o"><input type="radio" name="rpType" value="full"${type==='full'?' checked':''}><span><b>全面诊断</b><em>按数据自动排章节，覆盖大盘、竞争、形态结构、价格、规格、卖点配置、外观、新品、铺货与爆款，并自动生成执行摘要与行动建议</em></span></label>
     <div class="rp-sub" data-for="full">
@@ -740,7 +740,7 @@ function openReport(preset){
     <label class="rp-o"><input type="radio" name="rpType" value="items"${type==='items'?' checked':''}${LIB.items.length?'':' disabled'}><span><b>自选常用分析</b><em>勾选要放进报告的分析</em></span></label>
     <div class="rp-sub rp-items" data-for="items">${LIB.items.map(it=>`<label><input type="checkbox" value="${it.id}"> ${esc(it.name)} <span class="note">${esc(folderName(it.folder))}</span></label>`).join('')}</div>
   </div>
-  <div class="row" style="padding:0;margin:12px 0"><label style="width:auto">标题</label><input id="rpTitle" placeholder="不填则自动生成" style="flex:1"></div>
+  <div class="row u-row-tight"><label class="u-lbl-auto">标题</label><input id="rpTitle" placeholder="不填则自动生成" class="u-flex1"></div>
   <p><button id="rpGo" class="btn primary">生成报告</button></p>
   <div id="rpOut"></div>`;
   const sync=()=>{ const t=$('input[name=rpType]:checked').value; $$('.rp-sub').forEach(e=>e.hidden=e.dataset.for!==t); }; sync();
@@ -772,8 +772,8 @@ async function saveReport(rp,formats){   // 已连接 → 写进 AnyD导出/<文
 function reportDone(rp,saved){
   const box=$('#rpOut'); if(!box) return;
   const url=URL.createObjectURL(new Blob([rp.html],{type:'text/html'})), base=dirSafe(rp.title);
-  box.innerHTML=`<div class="ck-row" style="margin-top:6px"><span class="ck-i ok">✓</span><div>已生成「${esc(rp.title)}」，${rp.sections.length} 节${rp.errors.length?`（${rp.errors.length} 节因数据缺字段跳过）`:''}${saved.length?`<br><span class="note">已保存到共享文件夹：${saved.map(esc).join('<br>')}</span>`:''}</div></div>
-    <p style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px"><button class="btn primary" id="rpView">打开预览（可存为 PDF）</button><button class="btn" id="rpPptx">下载 PPT</button><button class="btn" id="rpHtml">下载 HTML</button><button class="btn" id="rpDoc">下载 Word</button></p>`;
+  box.innerHTML=`<div class="ck-row u-mt-sm"><span class="ck-i ok">✓</span><div>已生成「${esc(rp.title)}」，${rp.sections.length} 节${rp.errors.length?`（${rp.errors.length} 节因数据缺字段跳过）`:''}${saved.length?`<br><span class="note">已保存到共享文件夹：${saved.map(esc).join('<br>')}</span>`:''}</div></div>
+    <p class="u-flex-wrap u-mt"><button class="btn primary" id="rpView">打开预览（可存为 PDF）</button><button class="btn" id="rpPptx">下载 PPT</button><button class="btn" id="rpHtml">下载 HTML</button><button class="btn" id="rpDoc">下载 Word</button></p>`;
   $('#rpView').onclick=()=>window.open(url,'_blank');
   $('#rpPptx').onclick=()=>{ const ppt=window.AnyDPPT.buildReportPptxBlob(rp); exportOut('report',base+'.pptx',ppt.blob,rp.folder); };
   $('#rpHtml').onclick=()=>exportOut('report',base+'.html',new Blob([rp.html],{type:'text/html'}),rp.folder);
@@ -1026,7 +1026,8 @@ function renderReportTab(){
       parts.push(`<div class="rv-ch-row"><h2 class="rv-ch" id="${entry.chapter.id}">${esc(entry.chapter.label)}</h2>${delChBtn}</div>`+axNoteHtml(lv.autoSummary,s.chapter));
     }
     const no=entry.label.split(' ')[0],txt=(r.texts||{})[s.title]||'',oldTxt=txt&&(r.staleTexts||{})[s.title];
-    const editBtn=s.cfg||s.live?(stale?`<button class="btn sm" disabled title="历史快照报告不能单独修改一节：先点「按最新数据生成新版」">查看 / 修改</button>`:`<button class="btn sm" data-edit="${i}" title="在分析页查看这张图的完整设置和数据表，也可以修改（维度、指标、条件），保存后回到这一节；来自常用分析的会同步到看板">查看 / 修改</button>`):'';
+    const luBackBtn=(s.lineupMatrix||s.pkTable)&&s.lineupId?`<button type="button" class="btn sm" data-open-lu="${esc(s.lineupId)}" title="跳转到「对阵」页继续编辑该产品阵容">回到对阵编辑 ↗</button>`:'';
+    const editBtn=s.cfg||s.live?(stale?`<button class="btn sm" disabled title="历史快照报告不能单独修改一节：先点「按最新数据生成新版」">查看 / 修改</button>`:`<button class="btn sm" data-edit="${i}" title="在分析页查看这张图的完整设置和数据表，也可以修改（维度、指标、条件），保存后回到这一节；来自常用分析的会同步到看板">查看 / 修改</button>`):luBackBtn;
     const delSecBtn=lv.sections.length>1?`<button type="button" class="btn sm ghost rv-del-btn" data-del-sec="${i}" title="从本报告删除这一节（可从顶栏撤销）">删除</button>`:'';
     const shActs=(editBtn||delSecBtn)?`<div class="rv-sh-acts">${editBtn}${delSecBtn}</div>`:'';
     parts.push(`<section class="card rv-sec" id="${outline[i].id}" data-i="${i}"><div class="rv-sh"><div><h3>${no} ${esc(s.title)}</h3><p class="note">${esc(s.period)} · ${esc(s.market)}${s.viewTitle&&s.viewTitle!==s.title?' · '+esc(s.viewTitle):''}</p></div>${shActs}</div>
@@ -1058,6 +1059,7 @@ function renderReportTab(){
     el.style.height=(sp.tall?tallHeight(sp,el.clientWidth,340,1100):sp.horiz?Math.max(260,Math.min(900,sp.NX*(s.live.cfg.s?24:20)+80)):340)+'px';
     const ec=echarts.init(el,null,{renderer:'canvas'}); const opt=Object.assign({},sp.option,{animation:false}); ec.setOption(opt,true); REPORT_CHARTS.push(watchChart(ec)); });   // 3.4.1：点图只看提示，不再跳到分析页
   $$('[data-edit]',body).forEach(b=>b.onclick=()=>startEdit({from:'report',report:r,index:+b.dataset.edit}));
+  $$('[data-open-lu]',body).forEach(b=>b.onclick=()=>{ if(typeof navigateWithContext==='function') navigateWithContext('lineup',{lineupId:b.dataset.openLu}); else setTab('lineup'); });
   $$('[data-del-sec]',body).forEach(b=>b.onclick=()=>deleteReportSection(r,+b.dataset.delSec));
   $$('[data-del-ch]',body).forEach(b=>b.onclick=()=>deleteReportChapter(r,b.dataset.chName,+b.dataset.delCh));
   const textMark=(i,clear)=>{ const t=lv.sections[i].title; if(clear&&r.texts) delete r.texts[t]; if(r.staleTexts) delete r.staleTexts[t]; r.updatedAt=new Date().toISOString(); saveReports(); renderReportTab(); };
@@ -1213,7 +1215,7 @@ function openTopicSettings(fid,fromBoard){
   const opt=(v,t,sel)=>`<option value="${esc(v)}"${sel?' selected':''}>${esc(t)}</option>`;
   $('#modal .modal-box').classList.remove('xl');
   $('#modalBody').innerHTML=`<h2>主题设置</h2>
-    <p class="note" style="margin:0 0 12px">主题 = 常用分析里的一个文件夹 = 看板的一页 = 导出目录 AnyD导出/主题名/。这里的设置对这个主题里的看板卡片、主题报告、整页导出生效；从这个主题打开分析时也会切到统一市场。</p>
+    <p class="note u-mb">主题 = 常用分析里的一个文件夹 = 看板的一页 = 导出目录 AnyD导出/主题名/。这里的设置对这个主题里的看板卡片、主题报告、整页导出生效；从这个主题打开分析时也会切到统一市场。</p>
     <div class="row" style="padding:0;margin-bottom:8px"><label>名称</label><input id="tpName" class="inp" value="${esc(folderName(fid))}"${f?'':' disabled'} style="flex:1"></div>
     <div class="row" style="padding:0;margin-bottom:8px"><label>说明</label><input id="tpDesc" class="inp" value="${esc(f?f.desc||'':LIB.looseDesc||'')}" placeholder="一句话说明这个主题看什么，如「四国竞品月度跟踪」" style="flex:1"></div>
     <div class="row" style="padding:0;margin-bottom:8px"><label>统一市场</label><select id="tpMkt">${opt('','不统一（跟随当前市场）',!marketOf(fid))}${C&&C.labels.length>1?C.labels.slice().sort(natCmp).map(l=>opt(l,l,marketOf(fid)===l)).join(''):''}</select></div>

@@ -328,34 +328,51 @@ function appendScopeChips(box){
     chips.length>=2?h('button',{type:'button',class:'link muted',onclick:()=>{ if(CUR_MKT!=='ALL'){ CUR_MKT='ALL'; ls.set('market','ALL'); RANKS.clear(); } STATE.filters=[]; schedule(); }},'清空筛选'):null);
   box.append(bar);
 }
-function renderScope(res){
-  const box=$('#scope'); box.innerHTML='';
-  const M=res.M, show=res.show, nu=activeOf('num').map(f=>filterText(f)), [lo,hi]=[res.lo,res.hi];
-  const den=[marketText(),periodText(lo,hi),...activeOf('both').map(f=>filterText(f))].join(' · ');
+function openExploreCaliberPop(anchor,res,den){
+  const p=openPop(anchor,'wide');
+  const M=res.M, show=res.show, nu=activeOf('num').map(f=>filterText(f));
   const Xs=STATE.x?fieldName(STATE.x):'', Ss=STATE.s?fieldName(STATE.s):'';
   const nT=M.val(res.A.nT), dT=M.val(res.A.dT), k=M.fmt;
-  const tagN=t=>h('span',{class:'tag num',title:t},'分子：'+t), tagD=t=>h('span',{class:'tag den',title:t},'分母：'+t);
-  const add=(...k)=>box.append(...k.filter(Boolean));   // 原生 append 会把 null 写成文字「null」，先过滤
-  if(LAYOUT==='B'){ scopeFraction(box,res,den); appendScopeChips(box); return; }
-  if(show==='pct_total'||(show==='value'&&nu.length&&M.share)){
-    const frac=h('span',{class:'frac'},h('span',{class:'eq'},show==='pct_total'&&!nu.length?'份额 =':'份额 ='),
-      h('span',{class:'nu'},nu.length?tagN(nu.join(' · ')):h('span',null,STATE.x?`每个${Xs}的`:'合计'),h('span',null,M.label),nu.length?h('b',null,fmt(nT,k,true)):null),
-      h('span',{class:'de'},tagD(den),h('b',null,fmt(dT,k,true))));
-    box.append(frac);
-    if(nu.length&&dT>0) box.append(h('span',{class:'res'},'= '+fmt(nT/dT,'pct')));
+  const b=h('div',{class:'pop-b'});
+  p.append(h('div',{class:'pop-h'},'当前图表计算口径',h('button',{type:'button',class:'link muted',onclick:closePop},'关闭')));
+  const fbox=h('div',{class:'scope'});
+  if(LAYOUT==='B'){ scopeFraction(fbox,res,den); }
+  else if(show==='pct_total'||(show==='value'&&nu.length&&M.share)){
+    fbox.append(h('span',{class:'frac'},h('span',{class:'eq'},'份额 ='),
+      h('span',{class:'nu'},nu.length?h('span',{class:'tag num'},'分子：'+nu.join(' · ')):h('span',null,STATE.x?`每个${Xs}的`:'合计'),h('span',null,M.label),nu.length?h('b',null,fmt(nT,k,true)):null),
+      h('span',{class:'de'},h('span',{class:'tag den'},'分母：'+den),h('b',null,fmt(dT,k,true)))));
+    if(nu.length&&dT>0) fbox.append(h('span',{class:'res'},'= '+fmt(nT/dT,'pct')));
   }else if(show==='pct_x'){
-    add(h('span',{class:'say'},STATE.s?`每个${Xs}内：各${Ss} ÷ 该${Xs}合计，每组合计 100%`:nu.length?`每个${Xs}内：关注对象 ÷ 该${Xs}的总量`:`没有关注对象时每项都是 100%，可以在右侧加关注对象，或加一个分色`),
-      nu.length?tagN(nu.join(' · ')):null,tagD(den));
+    fbox.append(h('span',{class:'say'},STATE.s?`每个${Xs}内：各${Ss} ÷ 该${Xs}合计（每组 100%）`:nu.length?`每个${Xs}内：关注对象 ÷ 该${Xs}总量`:`统计范围：${den}`));
   }else if(show==='pct_s'){
-    add(h('span',{class:'say'},`每个${Ss}内：各${Xs} ÷ 该${Ss}合计，每个${Ss}合计 100%`),nu.length?tagN(nu.join(' · ')):null,tagD(den));
+    fbox.append(h('span',{class:'say'},`每个${Ss}内：各${Xs} ÷ 该${Ss}合计（每列 100%）`));
   }else{
-    // 显示「数值」时不做除法，没有分子分母，只说明算的是哪个范围
-    add(h('span',{class:'say'},`显示数值（不算份额）：${M.label}`),
-      h('span',{class:'tag den',title:den},'统计范围：'+den),
-      nu.length?h('span',{class:'tag num',title:nu.join(' · ')},'只算：'+nu.join(' · ')):null,
-      M.additive?h('span',{class:'say'},'合计 ',h('b',null,fmt(nT,k,true))):null);
+    fbox.append(h('span',{class:'say'},`显示数值：${M.label}（${den}）`+(M.additive?`，合计 ${fmt(nT,k,true)}`:'')));
   }
-  box.append(h('div',{class:'read'},h('b',null,'怎么读：'),viewSentence(res)));
+  b.append(fbox,h('div',{class:'read u-mt-sm'},h('b',null,'怎么读：'),viewSentence(res)));
+  p.append(b); placePop(p,anchor);
+}
+function renderScope(res){
+  const box=$('#scope'); if(!box) return;
+  box.innerHTML='';
+  const M=res.M, show=res.show, nu=activeOf('num').map(f=>filterText(f,3)), [lo,hi]=[res.lo,res.hi];
+  const den=[marketText(),periodText(lo,hi),...activeOf('both').map(f=>filterText(f,3))].join(' · ');
+  const nat=key=>fieldName(key).replace(/补全$/,'');
+  const Xs=res.cfg.x?nat(res.cfg.x):'', Ss=res.cfg.s?nat(res.cfg.s):'';
+  const nT=M.val(res.A.nT), dT=M.val(res.A.dT), k=M.fmt;
+  let brief='';
+  if(show==='value'){
+    brief=`数值口径 · ${M.label}${nu.length?'（'+nu.join('、')+'）':''} · ${den}`+(M.additive?` · 合计 ${fmt(nT,k,true)}`:'');
+  }else{
+    const numBrief=(Xs?(Ss?`每${Xs}·${Ss} `:`每${Xs} `):'')+(nu.length?nu.join('、'):'全部')+M.label;
+    const denBrief=show==='pct_x'&&Xs?`该${Xs}合计（${den}）`:show==='pct_s'&&Ss?`该${Ss}合计（${den}）`:`${den}`;
+    brief=`份额 = ${numBrief} ÷ ${denBrief}`+(nu.length&&dT>0?` = ${fmt(nT/dT,'pct')}`:'');
+  }
+  const pill=h('button',{
+    type:'button',class:'scope-pill',title:'点击查看完整分子/分母计算口径与读法',
+    onclick:e=>openExploreCaliberPop(e.currentTarget,res,den),
+  },h('span',{class:'scope-pill-ic','aria-hidden':'true'},'口径'),h('span',{class:'scope-pill-txt'},brief),h('span',{'aria-hidden':'true'},'▾'));
+  box.append(pill);
   appendScopeChips(box);
 }
 /* 图表下方实时「自动数据要点」条 + 一键复制 */

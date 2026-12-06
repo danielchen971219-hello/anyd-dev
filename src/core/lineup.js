@@ -1090,32 +1090,16 @@ function normModelKey(s){
   return String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
 }
 const PHOTO_VIEW_PRESETS = [
-  { id: 'closed', label: '关门正面' },
-  { id: 'open',   label: '开门内部' },
-  { id: 'side',   label: '侧面/斜角' },
-  { id: 'detail', label: '细节展示' },
+  { id: 'closed', label: '关门图' },
+  { id: 'open',   label: '开门图' },
 ];
 function detectPhotoView(filename){
   const stem = String(filename || '').replace(/^.*[\\/]/, '').replace(/\.[^.]+$/, '').trim();
-  if(!stem) return { viewId: 'closed', viewLabel: '关门正面' };
-  const hasTok = re => re.test(stem);
-  if(hasTok(/(?:^|[\s._\-\(\[])(?:open|inside|interior)(?:$|[\s._\-\)\]])/i) || /(?:开门|内部|内饰)/.test(stem)){
-    return { viewId: 'open', viewLabel: '开门内部' };
+  if(!stem) return { viewId: 'closed', viewLabel: '关门图' };
+  if(/(?:^|[\s._\-\(\[])(?:open|inside|interior)(?:$|[\s._\-\)\]])/i.test(stem) || /(?:开门|内部|内饰)/.test(stem)){
+    return { viewId: 'open', viewLabel: '开门图' };
   }
-  if(hasTok(/(?:^|[\s._\-\(\[])(?:side|angle|profile)(?:$|[\s._\-\)\]])/i) || /(?:侧面|斜角)/.test(stem)){
-    return { viewId: 'side', viewLabel: '侧面/斜角' };
-  }
-  if(hasTok(/(?:^|[\s._\-\(\[])(?:detail|panel|display|drawer)(?:$|[\s._\-\)\]])/i) || /(?:细节|面板|抽屉)/.test(stem)){
-    return { viewId: 'detail', viewLabel: '细节展示' };
-  }
-  if(hasTok(/(?:^|[\s._\-\(\[])(?:closed|front|main|hero|packshot)(?:$|[\s._\-\)\]])/i) || /(?:关门|正视图|正面图|正面|主图)/.test(stem)){
-    return { viewId: 'closed', viewLabel: '关门正面' };
-  }
-  const mNum = /(?:[\s._-]\(?|\(\s*|\[\s*)([2-9])(?:\s*\)|\s*\])?$/.exec(stem);
-  if(mNum){
-    return { viewId: 'view_' + mNum[1], viewLabel: '视角 ' + mNum[1] };
-  }
-  return { viewId: 'closed', viewLabel: '关门正面' };
+  return { viewId: 'closed', viewLabel: '关门图' };
 }
 function stripPhotoFilename(filename){
   let s = String(filename || '').replace(/^.*[\\/]/, '').replace(/\.[^.]+$/, '').trim();
@@ -1315,11 +1299,14 @@ function autoPickTopPerCell(allRows, opt){
   const bands = Array.isArray(opt.bands) && opt.bands.length ? opt.bands : getPriceBands(opt.priceConfig || opt.ladder || 'standard', opt.rulesetBands, allRows);
   const perCell = Math.max(1, Math.min(4, Number(opt.perCell) || 1));
   const rankBy = opt.rankBy || 'both'; // 'units' | 'eur' | 'both'
-  const maxCols = opt.unlimitedCols ? Infinity : (Number(opt.maxCols) || (colAxis === 'price' ? 12 : (colAxis === 'fb_segg' ? 10 : 8)));
+  const explicitMaxCols = (opt.maxCols != null && Number.isFinite(Number(opt.maxCols))) ? Math.max(1, Number(opt.maxCols)) : null;
   const maxRows = Number(opt.maxRows) || (rowAxis === 'price' ? 30 : 12);
   const pickColSet = toPickSet(opt.pickColKeys);
   const pickSubSet = subColAxis ? toPickSet(opt.pickSubKeys) : null;
   const pickRowSet = toPickSet(opt.pickRowKeys);
+  const hasFilter = !!(opt.hasFilter || opt.hasSuperFilter || opt.hasSubFilter);
+  const hasPick = !!(pickColSet || pickSubSet || pickRowSet);
+  const uncappedCols = !!(opt.unlimitedCols || hasFilter || hasPick);
 
   // 统计横/纵轴各大盘体量
   const colTotals = new Map();
@@ -1356,9 +1343,17 @@ function autoPickTopPerCell(allRows, opt){
 
   let keepCols;
   if(subColAxis){
-    // 3D 智能均衡配额：若用户指定了列1/列2定向对象或开启无限列，严格按选定/全量项不截断；否则默认 Top 4 × Top 3（关注置顶）
-    const maxSuper = opt.unlimitedCols ? Infinity : (Number(opt.maxSuperCols) || (opt.hasSuperFilter ? 99 : 4));
-    const maxSub = opt.unlimitedCols ? Infinity : (Number(opt.maxSubCols) || (opt.hasSubFilter ? 99 : 3));
+    // 3D 按实际筛选与限选列全量排布填卡；仅无筛选无限选且总列超 30 列时均衡保底取 ≤24 列防卡顿
+    const expSuper = (opt.maxSuperCols != null && Number.isFinite(Number(opt.maxSuperCols))) ? Math.max(1, Number(opt.maxSuperCols)) : null;
+    const expSub = (opt.maxSubCols != null && Number.isFinite(Number(opt.maxSubCols))) ? Math.max(1, Number(opt.maxSubCols)) : null;
+    let maxSuper = Infinity, maxSub = Infinity;
+    if(expSuper != null || expSub != null){
+      maxSuper = expSuper != null ? expSuper : Infinity;
+      maxSub = expSub != null ? expSub : Infinity;
+    }else if(!uncappedCols && colTotals.size > 30){
+      maxSuper = Math.min(superTotals.size, 6);
+      maxSub = Math.max(1, Math.floor(24 / Math.max(1, maxSuper)));
+    }
     const keepSupers = pickColSet
       ? new Set([...superTotals.values()].filter(s => matchAxisPick(s, pickColSet, colAxis)).map(s => s.key))
       : new Set(sortAxisItems([...superTotals.values()], colAxis, opt.focusValue).slice(0, maxSuper).map(s => s.key));
@@ -1373,9 +1368,12 @@ function autoPickTopPerCell(allRows, opt){
       topSubs.forEach(s => keepCols.add(s.fullKey));
     }
   }else{
+    const effMaxCols = explicitMaxCols != null
+      ? explicitMaxCols
+      : ((uncappedCols || colTotals.size <= 30) ? Infinity : 24);
     keepCols = pickColSet
       ? new Set([...colTotals.values()].filter(c => matchAxisPick(c, pickColSet, colAxis)).map(c => c.key))
-      : new Set(sortAxisItems([...colTotals.values()], colAxis, opt.focusValue).slice(0, maxCols).map(c => c.key));
+      : new Set(sortAxisItems([...colTotals.values()], colAxis, opt.focusValue).slice(0, effMaxCols).map(c => c.key));
   }
   if(opt.includeCols && !pickColSet && !pickSubSet) opt.includeCols.forEach(k => keepCols.add(k));
   const keepRows = pickRowSet
@@ -1437,7 +1435,6 @@ function buildMatrix(items, allScopeRows, opt){
   const pickColSet = toPickSet(opt.pickColKeys);
   const pickSubSet = subColAxis ? toPickSet(opt.pickSubKeys) : null;
   const pickRowSet = toPickSet(opt.pickRowKeys);
-  const extraColSet = opt.extraColKeys ? new Set([...opt.extraColKeys].map(s => String(s || '').trim()).filter(Boolean)) : null;
   const pickDenomMode = opt.pickDenomMode === 'picked' ? 'picked' : 'market';
   const hasAnyPicks = !!(pickColSet || pickSubSet || pickRowSet);
   const hasPricePick = !!((colAxis === 'price' && pickColSet) || (subColAxis === 'price' && pickSubSet) || (rowAxis === 'price' && pickRowSet));
@@ -1530,10 +1527,8 @@ function buildMatrix(items, allScopeRows, opt){
 
   let activeCols;
   const usedSupers = subColAxis ? new Set([...colMap.values()].filter(c => usedCols.has(c.key)).map(c => c.superKey)) : null;
-  const isExtraCol = c => !!(extraColSet && (extraColSet.has(c.key) || (subColAxis && c.superKey && extraColSet.has(c.superKey))));
   const rawActiveCols = (pickColSet || pickSubSet)
     ? [...colMap.values()].filter(c => {
-        if(isExtraCol(c)) return true;
         const okCol = !pickColSet || matchAxisPick(subColAxis ? c.superMeta : c, pickColSet, colAxis);
         const okSub = !pickSubSet || matchAxisPick(c.subMeta, pickSubSet, subColAxis);
         if(!okCol || !okSub) return false;
@@ -1542,7 +1537,7 @@ function buildMatrix(items, allScopeRows, opt){
         if(pickColSet && !pickSubSet) return !usedCols.size || usedCols.has(c.key);
         return !usedSupers.size || usedSupers.has(c.superKey);
       })
-    : [...colMap.values()].filter(c => usedCols.has(c.key) || isExtraCol(c));
+    : [...colMap.values()].filter(c => usedCols.has(c.key));
   if(subColAxis){
     // 3D 分层排序：先按一级分组（colAxis）排序，再在每个一级组内按二级子列（subColAxis，关注对象置顶）排序
     const bySuper = new Map();

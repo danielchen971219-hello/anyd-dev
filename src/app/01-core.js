@@ -40,6 +40,8 @@ const UI_IC={
   link:'<path d="M6.8 9.2l2.4-2.4M5.4 10.6a2.6 2.6 0 0 1 0-3.7l1.5-1.5a2.6 2.6 0 0 1 3.7 3.7l-.7.7M10.6 5.4a2.6 2.6 0 0 1 0 3.7l-1.5 1.5a2.6 2.6 0 0 1-3.7-3.7l.7-.7"/>',
   help:'<circle cx="8" cy="8" r="5.8"/><path d="M6.3 6.2a1.8 1.8 0 0 1 3.4.7c0 1.1-1.7 1.4-1.7 2.4"/><circle cx="8" cy="11.6" r=".6" fill="currentColor" stroke="none"/>',
   theme:'<circle cx="8" cy="8" r="5.6"/><path d="M8 2.4v11.2a5.6 5.6 0 0 0 0-11.2z" fill="currentColor" stroke="none"/>',
+  gear:'<circle cx="8" cy="8" r="2.2"/><path d="M8 2.2v1.4M8 12.4v1.4M2.2 8h1.4M12.4 8h1.4M3.9 3.9l1 1M11.1 11.1l1 1M12.1 3.9l-1 1M4.9 11.1l-1 1"/>',
+  search:'<circle cx="7.2" cy="7.2" r="4.6"/><path d="M10.7 10.7L13.8 13.8"/>',
 };
 const uiIc=(k,sz=14)=>UI_IC[k]?`<svg class="ui-ic" width="${sz}" height="${sz}" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${UI_IC[k]}</svg>`:'';
 const uiIcEl=(k,sz=14)=>h('span',{class:'ui-ic-w','aria-hidden':'true',html:uiIc(k,sz)});
@@ -55,7 +57,7 @@ const LOC=(()=>{ try{ const u=new URL(location.href), path=decodeURIComponent(u.
   return {key:u.protocol+'//'+u.host+dir, dir:(u.host?u.host:'')+dir, file:path.split('/').pop()||'', folder:parts[parts.length-1]||''}; }catch(e){ return {key:'',dir:'',file:'',folder:''}; } })();
 const NS=EMB?'':'p'+AnyDVersion.sha256(LOC.key||'default').slice(0,12);
 const LSP=EMB?`gfk34x-${EMB.id}-`:`gfk35-${NS}-`, DSKEY=EMB?`dataset-${EMB.id}`:`dataset-${NS}`;
-const UI_KEYS=new Set(['theme','onboardOff','imageExport','imageExportAsk','boardNavCollapsed','reportNavCollapsed','explorePaneCollapsed','exploreFactsCollapsed','modelAllCols','lineupCardPrefs','exportAskSave','overviewShareMode']), UIP='gfk-ui-';
+const UI_KEYS=new Set(['theme','onboardOff','hasUsedFolder','imageExport','imageExportAsk','boardNavCollapsed','reportNavCollapsed','explorePaneCollapsed','exploreFactsCollapsed','modelAllCols','lineupCardPrefs','exportAskSave','overviewShareMode']), UIP='gfk-ui-';
 const MEM=new Map();   // 示例模式（没选工作文件夹）时的设置：只在内存里，关掉页面就丢
 const ls={ get(k,d){ try{ if(UI_KEYS.has(k)){ const v=localStorage.getItem(UIP+k); return v==null?d:JSON.parse(v); }
     if(WEB)return k in WEB.settings?WEB.settings[k]:d;

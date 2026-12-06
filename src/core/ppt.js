@@ -181,7 +181,7 @@ function decodeDataUrl(url){
   return {ext, bytes, w, h};
 }
 
-function fitContain(boxX, boxY, boxW, boxH, imgW, imgH){
+function fitContain(boxX, boxY, boxW, boxH, imgW, imgH, valign){
   const rBox = boxW / boxH, rImg = (imgW || 16) / (imgH || 9);
   let w = boxW, h = boxH;
   if(rImg > rBox){
@@ -189,9 +189,12 @@ function fitContain(boxX, boxY, boxW, boxH, imgW, imgH){
   }else{
     w = Math.round(boxH * rImg);
   }
+  const y = valign === 'b'
+    ? Math.round(boxY + (boxH - h))
+    : Math.round(boxY + (boxH - h) / 2);
   return {
     x: Math.round(boxX + (boxW - w) / 2),
-    y: Math.round(boxY + (boxH - h) / 2),
+    y,
     w: Math.max(1, w),
     h: Math.max(1, h),
   };
@@ -422,7 +425,7 @@ function makeSlideBuilder(mediaList){
         rel = {id: `rId${rels.length + 2}`, type: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/image', target: targetPath}; // rId1 固定给 slideLayout1
         rels.push(rel);
       }
-      const fitted = fitContain(box.x, box.y, box.w, box.h, entry.w, entry.h);
+      const fitted = fitContain(box.x, box.y, box.w, box.h, entry.w, entry.h, box.valign);
       target.push(picShape(nextId++, name, rel.id, {...fitted, stroke: box.stroke, strokeW: box.strokeW}));
       return true;
     },
@@ -2041,8 +2044,23 @@ function buildLineupSlideRenderers(mediaList, matrix, opt, appVer){
 
             const imgOffX = (isFocusCard ? 0.036 : 0.008) * sc;
             if(hasPhoto){
+              const wfSpec = card.wireframe || (LU ? LU.buildWireframeSpec(card) : null);
+              const slotBx = sx + imgOffX, slotBy = sy + 0.008 * sc;
+              const slotBw = Math.max(0.02, visualW - 0.014 * sc), slotBh = Math.max(0.03, cardH - 0.016 * sc);
+              const wfBox = (LU && LU.computeWireframeBox && wfSpec)
+                ? LU.computeWireframeBox(wfSpec, slotBx, slotBy, slotBw, slotBh, !!prefs.wfTrueScale)
+                : {fx: slotBx, fy: slotBy, fw: slotBw, fh: slotBh, floorY: slotBy + slotBh};
+              if(prefs.wfTrueScale){
+                const flW = Math.min(slotBw, Math.max(wfBox.fw + 0.03 * sc, slotBw * 0.86));
+                g.addRect(`LuImgFl_${ri}_${ci}_${ki}`, {
+                  x: inEmu(slotBx + (slotBw - flW) / 2), y: inEmu(wfBox.floorY - 0.004 * sc),
+                  w: inEmu(flW), h: inEmu(Math.max(0.004, 0.009 * sc)),
+                  fill: 'CBD5E1',
+                });
+              }
               g.addImage(`LuImg_${ri}_${ci}_${ki}`, card.image, {
-                x: inEmu(sx + imgOffX), y: inEmu(sy + 0.008 * sc), w: inEmu(Math.max(0.02, visualW - 0.014 * sc)), h: inEmu(Math.max(0.02, cardH - 0.016 * sc)),
+                x: inEmu(wfBox.fx), y: inEmu(wfBox.fy), w: inEmu(Math.max(0.02, wfBox.fw)), h: inEmu(Math.max(0.02, wfBox.fh)),
+                valign: prefs.wfTrueScale ? 'b' : 'ctr',
                 dedup: true,
               });
             }else if(hasWf){

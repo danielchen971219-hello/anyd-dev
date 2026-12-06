@@ -1,0 +1,86 @@
+/* AnyD v4 · 00-tokens.css — 全站设计令牌（瑞士精工冷石灰 · 暗色语义令牌 · 四级字号 · z-index 阶梯） */
+:root{
+  color-scheme:light;
+  --font:system-ui,-apple-system,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+  --page:#f5f6f8;--surface:#ffffff;--surface-2:#f3f5f8;--surface-3:#e8ecf1;--ink:#12151c;--ink-2:#444b59;--muted:#626b7a;
+  --grid:#e7eaf0;--axis:#c6cdd9;--border:rgba(18,21,28,.085);--border-2:rgba(18,21,28,.155);--hover:rgba(18,21,28,.04);
+  --accent:#1b65c4;--accent-ink:#fff;--accent-soft:#eaf2fd;--accent-line:#a7c6ef;
+  --den:#555e6e;--den-soft:#eef1f6;
+  --up:#0a7a3e;--down:#c93333;--note-bg:#f6f3e8;
+  --s1:#1b65c4;--s2:#e3642f;--s3:#159a6b;--s4:#d99100;--s5:#d86996;--s6:#0b7a35;--s7:#5242b3;--s8:#d63e3e;
+  --other:#b4bac4;--hl-mute:#cfd4dc;--seq-lo:#d6e7fb;--seq-hi:#0d366b;--div-neg:#d63e3e;--div-mid:#eff1f5;--div-pos:#1b65c4;
+  --brand-ink:#011843;--brand-bar:#0150ff;
+  --wl-navy:#011843;--wl-blue:#0150ff;--wl-soft:#edf3ff;--wl-btn-ink:#ffffff;
+  --tone-warn:#b45309;--tone-warn-ink:#92400e;--tone-warn-soft:#fffbeb;--tone-warn-line:#fde68a;--tone-warn-add:#92400e;
+  --tone-green:#15803d;--tone-blue:#2563eb;--tone-orange:#d97706;--tone-teal:#0f766e;--tone-violet:#6d28d9;--tone-indigo:#4338ca;--tone-slate:#334155;
+  --tone-violet-bg:#f3e8ff;--tone-violet-line:#d8b4fe;
+  --lu-wf-cab:#e2e8f0;--lu-wf-cab-top:#cbd5e1;--lu-wf-cab-bd:#94a3b8;--lu-wf-fill:#f8fafc;--lu-wf-floor:#cbd5e1;
+  --lu-img-bg:transparent;--lu-img-pad:0px;--lu-card-focus:#015aaa;--lu-bar-track:rgba(15,23,42,.08);--lu-pct-hover:rgba(15,23,42,.08);
+  --shadow-sm:0 1px 2px rgba(15,23,42,.04),0 0 0 1px rgba(15,23,42,.02);
+  --shadow:0 12px 32px rgba(15,23,42,.14),0 2px 6px rgba(15,23,42,.06);
+  --shadow-float:0 4px 16px rgba(15,23,42,.14);
+  --shadow-card-hover:0 4px 14px rgba(15,23,42,.1);
+  --shadow-seg-on:0 1px 2px rgba(15,23,42,.08);
+  --fs-xs:12px;--fs-sm:13px;--fs-md:15px;--fs-lg:18px;
+  --r:14px;--r-md:10px;--r-sm:7px;
+  --ease:cubic-bezier(0.22,1,0.36,1);
+  --z-sticky:20;--z-header:30;--z-fab:40;--z-modal:60;--z-lightbox:70;--z-pop:80;--z-tip:90;--z-toast:100;
+}
+@media (prefers-color-scheme:dark){
+  :root:not([data-theme="light"]){
+    color-scheme:dark;
+    --page:#0e1015;--surface:#161922;--surface-2:#1d212d;--surface-3:#262b3a;--ink:#f1f3f8;--ink-2:#bcc3d2;--muted:#8b94a6;
+    --grid:#252a38;--axis:#363d52;--border:rgba(255,255,255,.09);--border-2:rgba(255,255,255,.17);--hover:rgba(255,255,255,.06);
+    --accent:#5299f2;--accent-ink:#fff;--accent-soft:#182942;--accent-line:#2d5c99;
+    --den:#9ea7b8;--den-soft:#222633;
+    --up:#34c772;--down:#f06e6e;--note-bg:#26241d;
+    --s1:#5299f2;--s2:#e5713d;--s3:#26b582;--s4:#dba01d;--s5:#df6996;--s6:#36ab4c;--s7:#9489ec;--s8:#eb6c6c;
+    --other:#5d6473;--hl-mute:#424857;--seq-lo:#1d2a3c;--seq-hi:#9ec5f4;--div-neg:#eb6c6c;--div-mid:#2c3242;--div-pos:#5299f2;
+    --brand-ink:#e9edf7;--brand-bar:#4b86ff;
+    --wl-navy:#edf2ff;--wl-blue:#75a2ff;--wl-soft:#17243c;--wl-btn-ink:#07162f;
+    --tone-warn:#fbbf24;--tone-warn-ink:#fcd34d;--tone-warn-soft:rgba(180,83,9,.16);--tone-warn-line:rgba(251,191,36,.35);--tone-warn-add:#fde68a;
+    --tone-green:#4ade80;--tone-blue:#60a5fa;--tone-orange:#fbbf24;--tone-teal:#2dd4bf;--tone-violet:#c4b5fd;--tone-indigo:#818cf8;--tone-slate:#cbd5e1;
+    --tone-violet-bg:#2d2552;--tone-violet-line:#4c3d82;
+    --lu-wf-cab:#334155;--lu-wf-cab-top:#475569;--lu-wf-cab-bd:#64748b;--lu-wf-fill:#1e293b;--lu-wf-floor:#475569;
+    --lu-img-bg:#ffffff;--lu-img-pad:2px;--lu-card-focus:#4b93ea;--lu-bar-track:rgba(255,255,255,.08);--lu-pct-hover:rgba(255,255,255,.12);
+    --shadow-sm:0 1px 2px rgba(0,0,0,.35);
+    --shadow:0 12px 32px rgba(0,0,0,.58);
+    --shadow-float:0 6px 22px rgba(0,0,0,.5);
+    --shadow-card-hover:0 4px 14px rgba(0,0,0,.38);
+    --shadow-seg-on:0 1px 3px rgba(0,0,0,.4);
+  }
+}
+:root[data-theme="dark"]{
+  color-scheme:dark;
+  --page:#0e1015;--surface:#161922;--surface-2:#1d212d;--surface-3:#262b3a;--ink:#f1f3f8;--ink-2:#bcc3d2;--muted:#8b94a6;
+  --grid:#252a38;--axis:#363d52;--border:rgba(255,255,255,.09);--border-2:rgba(255,255,255,.17);--hover:rgba(255,255,255,.06);
+  --accent:#5299f2;--accent-ink:#fff;--accent-soft:#182942;--accent-line:#2d5c99;
+  --den:#9ea7b8;--den-soft:#222633;
+  --up:#34c772;--down:#f06e6e;--note-bg:#26241d;
+  --s1:#5299f2;--s2:#e5713d;--s3:#26b582;--s4:#dba01d;--s5:#df6996;--s6:#36ab4c;--s7:#9489ec;--s8:#eb6c6c;
+  --other:#5d6473;--hl-mute:#424857;--seq-lo:#1d2a3c;--seq-hi:#9ec5f4;--div-neg:#eb6c6c;--div-mid:#2c3242;--div-pos:#5299f2;
+  --brand-ink:#e9edf7;--brand-bar:#4b86ff;
+  --wl-navy:#edf2ff;--wl-blue:#75a2ff;--wl-soft:#17243c;--wl-btn-ink:#07162f;
+  --tone-warn:#fbbf24;--tone-warn-ink:#fcd34d;--tone-warn-soft:rgba(180,83,9,.16);--tone-warn-line:rgba(251,191,36,.35);--tone-warn-add:#fde68a;
+  --tone-green:#4ade80;--tone-blue:#60a5fa;--tone-orange:#fbbf24;--tone-teal:#2dd4bf;--tone-violet:#c4b5fd;--tone-indigo:#818cf8;--tone-slate:#cbd5e1;
+  --tone-violet-bg:#2d2552;--tone-violet-line:#4c3d82;
+  --lu-wf-cab:#334155;--lu-wf-cab-top:#475569;--lu-wf-cab-bd:#64748b;--lu-wf-fill:#1e293b;--lu-wf-floor:#475569;
+  --lu-img-bg:#ffffff;--lu-img-pad:2px;--lu-card-focus:#4b93ea;--lu-bar-track:rgba(255,255,255,.08);--lu-pct-hover:rgba(255,255,255,.12);
+  --shadow-sm:0 1px 2px rgba(0,0,0,.35);
+  --shadow:0 12px 32px rgba(0,0,0,.58);
+  --shadow-float:0 6px 22px rgba(0,0,0,.5);
+  --shadow-card-hover:0 4px 14px rgba(0,0,0,.38);
+  --shadow-seg-on:0 1px 3px rgba(0,0,0,.4);
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--page);color:var(--ink);font:var(--fs-sm)/1.5 var(--font);-webkit-font-smoothing:antialiased}
+button,select,input{font:inherit;color:inherit}
+[hidden]{display:none!important}
+svg{flex-shrink:0}
+.ui-ic-w{display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;line-height:1}
+.ui-ic{display:block;flex-shrink:0}
+:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+@media (prefers-reduced-motion:reduce){
+  *,*::before,*::after{transition-duration:.01ms!important;animation-duration:.01ms!important;scroll-behavior:auto!important}
+}

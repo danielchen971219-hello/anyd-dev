@@ -219,6 +219,79 @@ function importLib(){
   fi.click();
 }
 
+/* 统一演示模式管理器（大盘 / 对阵互斥，单入口退出） */
+function exitPresent(){
+  if(typeof LINEUP_PRESENT!=='undefined'&&LINEUP_PRESENT&&typeof setLineupPresent==='function') setLineupPresent(false);
+  if(typeof OV!=='undefined'&&OV.present&&typeof setOverviewPresent==='function') setOverviewPresent(false);
+}
+function enterPresent(tab){
+  const t=tab||(typeof curTab==='function'?curTab():'explore');
+  exitPresent();
+  if(t==='lineup'&&typeof setLineupPresent==='function') setLineupPresent(true);
+  else if(t==='overview'&&typeof setOverviewPresent==='function') setOverviewPresent(true);
+}
+/* 统一右侧抽屉折叠入口（快捷键 [ ，分析 / 看板 / 报告一致） */
+function toggleActiveWorkspaceNav(){
+  const t=typeof curTab==='function'?curTab():'explore';
+  if(t==='explore'&&typeof toggleExplorePane==='function'){ toggleExplorePane(); return true; }
+  if(t==='board'||t==='report'){ toggleWorkspaceNav(t); return true; }
+  return false;
+}
+/* 五板块统一上下文深链跳转（市场 / 期间 / 品类 / 价位带 / 品牌 / 对阵 ID） */
+function navigateWithContext(tab,ctx){
+  ctx=ctx||{};
+  if(tab==='lineup'){
+    if(ctx.lineupId&&typeof LINEUPS!=='undefined'&&LINEUPS.some(x=>x.id===ctx.lineupId)){
+      LINEUP_ACTIVE=ctx.lineupId;
+    }
+    const lu=typeof activeLineup==='function'?activeLineup():null;
+    if(lu){
+      if(ctx.market) lu.market=ctx.market;
+      if(ctx.period) lu.period=clone(ctx.period);
+      if(typeof saveLineups==='function') saveLineups();
+    }
+    setTab('lineup');
+    return true;
+  }
+  if(tab==='overview'){
+    if(typeof OV!=='undefined'){
+      if(ctx.market) OV.market=ctx.market;
+      if(ctx.period) OV.period=clone(ctx.period);
+    }
+    setTab('overview');
+    return true;
+  }
+  if(tab==='explore'){
+    if(ctx.market){ CUR_MKT=ctx.market; ls.set('market',CUR_MKT); RANKS.clear(); }
+    if(ctx.cfg){
+      STATE=normCfg(clone(ctx.cfg));
+    }else{
+      const next=clone(STATE);
+      if(ctx.period) next.period=clone(ctx.period);
+      if(ctx.x&&F(ctx.x)) next.x=ctx.x;
+      if(ctx.s!==undefined) next.s=ctx.s&&F(ctx.s)?ctx.s:null;
+      const filters=(next.filters||[]).filter(f=>{
+        if(ctx.seg&&f.key==='SEG') return false;
+        if(ctx.priceBand&&(f.key==='PBAND'||f.key==='PRICE')) return false;
+        if(ctx.brand&&f.key==='BRAND') return false;
+        return true;
+      });
+      if(ctx.seg&&F('SEG')) filters.push({id:uid(),key:'SEG',type:'values',values:[String(ctx.seg)],exclude:false,scope:'both'});
+      if(ctx.priceBand&&F('PBAND')) filters.push({id:uid(),key:'PBAND',type:'values',values:[String(ctx.priceBand)],exclude:false,scope:'both'});
+      if(ctx.priceRange&&Array.isArray(ctx.priceRange)&&F('PRICE')) filters.push({id:uid(),key:'PRICE',type:'range',min:ctx.priceRange[0],max:ctx.priceRange[1],scope:'both'});
+      if(ctx.brand&&F('BRAND')) filters.push({id:uid(),key:'BRAND',type:'values',values:[String(ctx.brand)],exclude:false,scope:ctx.brandScope==='num'?'num':'both'});
+      next.filters=filters;
+      STATE=normCfg(next);
+    }
+    ACTIVE_ITEM=null;
+    dropStaleFilters();
+    setTab('explore');
+    render();
+    return true;
+  }
+  setTab(tab);
+  return true;
+}
 /* ============================== 看板页：一个文件夹一页 ============================== */
 function setTab(t){
   if(WEB&&!projectRulesReady()&&!WEB.restoring&&t!=='explore'){openProjectRules();return;}

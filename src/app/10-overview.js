@@ -818,6 +818,7 @@ window.addEventListener('keydown', e => {
 
 /* ---------- 跳转到分析页深钻 / 对阵页 ---------- */
 function ovJumpToExplore(mkt, cfg){
+  if(typeof navigateWithContext === 'function') return navigateWithContext('explore', { market: mkt, cfg });
   if(mkt) { CUR_MKT = mkt; ls.set('market', CUR_MKT); RANKS.clear(); }
   if(cfg) STATE = normCfg(clone(cfg));
   ACTIVE_ITEM = null;
@@ -826,6 +827,7 @@ function ovJumpToExplore(mkt, cfg){
   render();
 }
 function ovJumpToLineup(mkt, per){
+  if(typeof navigateWithContext === 'function') return navigateWithContext('lineup', { market: mkt, period: per });
   const lu = typeof activeLineup === 'function' ? activeLineup() : null;
   if(lu && mkt){ lu.market = mkt; if(per) lu.period = clone(per); if(typeof saveLineups === 'function') saveLineups(); }
   setTab('lineup');

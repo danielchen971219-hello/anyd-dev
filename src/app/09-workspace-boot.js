@@ -105,9 +105,9 @@ function showImportCheck(ck){
   ck.notes.forEach(s=>parts.push(li('ok',esc(s))));
   $('#modal .modal-box').classList.remove('xl');
   $('#modalBody').innerHTML=`<h2>导入检查</h2>
-    ${ck.files.length?`<table style="margin-bottom:10px"><thead><tr><th>文件 / 工作表</th><th>行数</th><th>市场</th><th>月份</th></tr></thead><tbody>${ck.files.map(f=>`<tr><td>${esc(f.name)}</td><td>${nf0.format(f.rows)}</td><td>${esc((f.markets||[]).join('、'))}</td><td>${f.from} – ${f.to}</td></tr>`).join('')}</tbody></table>`:''}
+    ${ck.files.length?`<table class="u-mb"><thead><tr><th>文件 / 工作表</th><th>行数</th><th>市场</th><th>月份</th></tr></thead><tbody>${ck.files.map(f=>`<tr><td>${esc(f.name)}</td><td>${nf0.format(f.rows)}</td><td>${esc((f.markets||[]).join('、'))}</td><td>${f.from} – ${f.to}</td></tr>`).join('')}</tbody></table>`:''}
     <div class="ck">${parts.join('')}</div>
-    <p style="margin-top:14px;display:flex;gap:8px"><button class="btn primary" id="ckOk">知道了</button><button class="btn" id="ckTpl">下载标准模板</button></p>`;
+    <p class="u-flex u-mt"><button class="btn primary" id="ckOk">知道了</button><button class="btn" id="ckTpl">下载标准模板</button></p>`;
   $('#modal').hidden=false;
   $('#ckOk').onclick=closeModal; $('#ckTpl').onclick=downloadTemplate; if($('#ckRules')) $('#ckRules').onclick=openRuleCheck; if($('#ckAdjust')) $('#ckAdjust').onclick=()=>ruleDraft(RULE_POLICY.ruleset);
 }
@@ -273,7 +273,7 @@ async function webConnectInner(dir,opt={}){
   operationStage(3,'保存连接状态并生成索引…');await tick();
   await bWrite('anyd_info.json',window.AnyD.info());await bWrite('anyd_current.json',Object.assign({at:new Date().toISOString()},bridgeResult()));await webPulse(w);
   if(old&&!sharedLease)await webRelease(old);
-  WEB_SAVED_HANDLE=dir;try{if(window.__ANYD_DESKTOP__?.saveDirHandle)await window.__ANYD_DESKTOP__.saveDirHandle(WEB_HANDLE_KEY,dir);else await idb.set(WEB_HANDLE_KEY,dir);}catch{toast('已打开；当前浏览器无法记住文件夹，下次需重新选择。');}window.__ANYD_DESKTOP__?.notifyWorkspace?.(dir);
+  WEB_SAVED_HANDLE=dir;ls.set('hasUsedFolder',true);try{if(window.__ANYD_DESKTOP__?.saveDirHandle)await window.__ANYD_DESKTOP__.saveDirHandle(WEB_HANDLE_KEY,dir);else await idb.set(WEB_HANDLE_KEY,dir);}catch{toast('已打开；当前浏览器无法记住文件夹，下次需重新选择。');}window.__ANYD_DESKTOP__?.notifyWorkspace?.(dir);
   DEMO=false;SAMPLE_OK=false;WELCOME_STEP=null;success=true;
   toast(old&&!sharedLease?`已切换到「${dir.name}」。如需智小能继续操作，请同步切换它的工作文件夹。`:`已打开「${dir.name}」，内容自动保存到文件夹。`);
  }catch(e){
@@ -425,7 +425,7 @@ function playIntro(replay=false){
  const box=$('#intro');if(!box)return;
  const reduced=window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
  let seen=false;try{seen=sessionStorage.getItem('anyd-intro-v3')==='1';sessionStorage.setItem('anyd-intro-v3','1');}catch{}
- if(reduced||!replay&&seen)return;
+ if(reduced||(!replay&&(seen||ls.get('hasUsedFolder',false)||WEB_SAVED_HANDLE)))return;
  if(INTRO_FINISH)INTRO_FINISH();const previous=document.activeElement,skip=$('#introSkip');let timer;
  const key=e=>{if(e.key==='Escape'){e.preventDefault();finish();}else if(e.key==='Tab'){e.preventDefault();skip.focus();}};
  const finish=()=>{clearTimeout(timer);box.hidden=true;box.classList.remove('playing');document.removeEventListener('keydown',key,true);INTRO_FINISH=null;if(document.activeElement===skip&&previous?.isConnected)previous.focus({preventScroll:true});};
@@ -447,31 +447,31 @@ function renderWelcome(){
  const box=$('#welcome');if(!box)return;const step=WELCOME_STEP;
  if(!step){box.hidden=true;box.replaceChildren();return;}
  const index={start:0,nodata:1}[step],hasData=!!WEB&&DS?.source.type==='file';
- const icons={folder:'<path d="M3 7h7l2 2h9v11H3z"/><path d="M3 7V4h7l2 3"/>',rules:'<path d="M7 5h14M7 12h14M7 19h14"/><path d="m2 5 1 1 2-2m-3 8 1 1 2-2m-3 8 1 1 2-2"/>',data:'<path d="M5 3h10l4 4v14H5z"/><path d="M14 3v5h5M8 12h8M8 16h8M11 11v7"/>'};
- const icon=key=>h('span',{class:'wl-config-icon','aria-hidden':'true',html:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">'+icons[key]+'</svg>'});
- const definitions=[{key:'folder',name:'工作文件夹',desc:'数据与成果保存在哪里',done:!!WEB,summary:WEB?.dir.name},
- {key:'data',name:'分析数据',desc:'导入 Excel 或 CSV',done:hasData,summary:hasData?nf0.format(DS.n)+' 行数据':null}];
- const logo=$('.brand .logo'),head=h('div',{class:'wl-head'},logo?logo.cloneNode(true):null,h('div',null,h('h1',null,'AnyD'),h('p',null,'Any Dimension')));
- const rail=h('ol',{class:'wl-setup-steps','aria-label':'项目配置进度'},...definitions.map((d,i)=>{
-  const state=d.done?'done':i===index?'current':'pending';return h('li',{'data-state':state,'data-kind':d.key,'aria-current':i===index?'step':null},h('span',{class:'wl-step-number','aria-hidden':'true'},d.done?'✓':String(i+1).padStart(2,'0')),h('div',{class:'wl-step-copy'},h('b',null,d.name),h('span',null,d.summary||d.desc)),h('span',{class:'wl-step-state'},d.done?'已完成':i===index?'当前步骤':'待配置'));
+ const definitions=[{key:'folder',name:'工作文件夹',done:!!WEB,summary:WEB?.dir.name},{key:'data',name:'分析数据',done:hasData,summary:hasData?nf0.format(DS.n)+' 行数据':null}];
+ const logo=$('.brand .logo');
+ const brandBar=h('div',{class:'wl-single-hd'},logo?logo.cloneNode(true):null,h('div',{class:'wl-single-brand'},h('h1',null,'AnyD'),h('span',null,'GfK 多维分析工作台')));
+ const progress=h('ol',{class:'wl-progress','aria-label':'项目配置进度'},...definitions.map((d,i)=>{
+  const state=d.done?'done':i===index?'current':'pending';
+  return h('li',{'data-state':state,'aria-current':i===index?'step':null},h('span',{class:'wl-pdot','aria-hidden':'true'},d.done?'✓':String(i+1)),h('span',{class:'wl-plbl'},d.name),d.summary?h('span',{class:'wl-psum'},d.summary):null);
  }));
- const hero=h('section',{class:'wl-hero'},h('div',{class:'wl-kicker'},h('span',{class:'wl-brand-dot'}),'GfK 数据分析工作台'),head,h('h2',{class:'wl-headline'},'换个维度，',h('br'),h('span',null,'看清市场。')),h('p',{class:'wl-story'},'两个步骤，建立你的分析工作空间。'),rail);
  const big=(t,sub,fn,primary)=>h('button',{class:'wl-btn'+(primary?' primary':''),onclick:async()=>{try{await fn();}catch(e){if(e.name!=='AbortError')toast(e.message);}}},h('span',{class:'wl-btn-copy'},h('b',null,t),sub?h('span',null,sub):null),h('span',{class:'wl-btn-arrow','aria-hidden':'true'},'↗'));
- const content=h('section',{class:'wl-main','data-step':step}),card=h('div',{class:'wl-card','data-step':step,role:'dialog','aria-modal':'true','aria-label':'欢迎使用 AnyD'},h('div',{class:'wl-layout'},hero,content));
- const intro=(title,desc)=>content.append(h('div',{class:'wl-current-heading'},icon(definitions[index].key),h('div',null,h('div',{class:'wl-step'},'第 '+(index+1)+' 步 / 共 2 步'),h('b',{class:'wl-current-label'},definitions[index].name))),h('h2',{class:'wl-title',tabindex:'-1'},title),h('p',{class:'wl-lead'},desc));
+ const content=h('section',{class:'wl-main wl-single-body','data-step':step});
+ const intro=(title,desc)=>content.append(h('h2',{class:'wl-title',tabindex:'-1'},title),h('p',{class:'wl-lead'},desc));
  if(step==='start'){
-  intro(WEB_SAVED_HANDLE?'继续你的分析项目':'先选一个工作文件夹','选择已有项目，或用空文件夹开始。数据、分类口径、看板和报告将保存在这里；新项目默认按「'+BUILTIN_RULESET.name+'」分类，之后可在「口径」里调整。');
+  intro(WEB_SAVED_HANDLE?'继续你的分析项目':'选择工作文件夹开始分析','数据、分类口径、看板和报告均保存在本地工作文件夹中；新项目默认采用「'+BUILTIN_RULESET.name+'」口径。');
   const acts=h('div',{class:'wl-acts'});
   if(WEB_SAVED_HANDLE)acts.append(big(`继续上次的文件夹「${WEB_SAVED_HANDLE.name}」`,'读取已保存的数据、口径和分析成果',connectXiaoneng,true));
-  acts.append(big(WEB_SAVED_HANDLE?'选择其他文件夹…':'选择工作文件夹…','已有 3.x 项目会直接恢复；新文件夹下一步导入数据',async()=>{const d=await pickProjectFolder();await enterFolder(d);},!WEB_SAVED_HANDLE));
-  content.append(acts,h('button',{class:'wl-demo-link',onclick:()=>{DEMO=true;syncWelcome();}},'先看示例数据'),h('p',{class:'wl-reassurance'},'示例模式的改动不保存。正式分析前，先选一个工作文件夹。'));
+  acts.append(big(WEB_SAVED_HANDLE?'选择其他文件夹…':'选择工作文件夹…','已有项目直接恢复；空文件夹下一步导入数据',async()=>{const d=await pickProjectFolder();await enterFolder(d);},!WEB_SAVED_HANDLE));
+  content.append(acts,h('div',{class:'wl-sub-row'},h('button',{class:'wl-demo-link',onclick:()=>{DEMO=true;syncWelcome();}},'先看示例数据'),h('span',{class:'wl-reassurance'},'示例模式仅内存预览，改动不落盘')));
   if(!window.showDirectoryPicker)content.append(h('p',{class:'wl-warn'},'当前浏览器只能查看示例。要保存项目，请用新版 Edge 或 Chrome 打开。'));
  }else if(step==='nodata'){
-  content.append(h('p',{class:'wl-completion',role:'status'},'✓ 工作文件夹已连接 · '+WEB.dir.name));
-  intro('最后一步，导入分析数据','选择 GfK 明细，导入后即可进入分析。数据会保存到「'+WEB.dir.name+'」。');
-  content.append(h('div',{class:'wl-data-ready'},h('span',null,'分类口径'),h('b',null,RULESET.name+(RULE_POLICY?' · 第 '+(RULE_POLICY.version||1)+' 版':'')),h('small',null,'导入后会显示覆盖情况，可随时在顶部「口径」里调整')),h('div',{class:'wl-import-zone'},icon('data'),h('b',null,'Excel / CSV 数据文件'),h('span',null,'支持一次选择多个文件'),big('导入数据','导入完成后自动进入分析',()=>$('#fileInput').click(),true)),h('button',{class:'wl-demo-link',onclick:()=>{SAMPLE_OK=true;ls.set('sampleOk',true);syncWelcome();}},'先用示例数据看看'));
+  intro('导入 GfK 分析数据','数据会保存到「'+WEB.dir.name+'」，默认使用「'+RULESET.name+(RULE_POLICY?' · 第 '+(RULE_POLICY.version||1)+' 版':'')+'」分类口径。');
+  const acts=h('div',{class:'wl-acts'},big('导入 Excel / CSV 数据文件','支持一次选择多个文件，导入后自动进入工作台',()=>$('#fileInput').click(),true));
+  content.append(acts,h('div',{class:'wl-sub-row'},h('button',{class:'wl-demo-link',onclick:()=>{SAMPLE_OK=true;ls.set('sampleOk',true);syncWelcome();}},'先用示例数据看看')));
  }
- card.append(h('footer',{class:'wl-footer'},welcomeContact(),h('div',{class:'wl-footer-tools'},h('span',{class:'wl-version'},'v'+AnyDVersion.app),h('button',{class:'wl-replay',onclick:()=>playIntro(true)},'重播开场'))));
+ const card=h('div',{class:'wl-card wl-single','data-step':step,role:'dialog','aria-modal':'true','aria-label':'欢迎使用 AnyD'},
+  brandBar,progress,content,
+  h('footer',{class:'wl-footer'},welcomeContact(),h('div',{class:'wl-footer-tools'},h('span',{class:'wl-version'},'v'+AnyDVersion.app),h('button',{class:'wl-replay',onclick:()=>playIntro(true)},'重播开场'))));
  box.replaceChildren(card);box.hidden=false;
 }
 /* 进入一个文件夹：示例模式里的改动不带进去（只在内存里，直接清掉） */
@@ -513,8 +513,9 @@ async function init(){
   await webInit();
   syncWelcome();
 }
-window.GFK41=window.GFK40=window.GFK39=window.GFK38=window.GFK37=window.GFK36=window.GFK35=window.GFK34=window.GFK33=window.GFK32=window.GFK30=window.GFK29=window.GFK28=window.GFK27=window.GFK26=window.GFK25=window.GFK24=window.GFK23=window.GFK22=window.GFK21=window.GFK15=window.GFK14=window.GFK13=window.GFK12=window.GFK11=window.GFK10=window.GFK9=window.GFK8=window.GFK7=window.GFK6=window.GFK5=window.GFK4={get chart(){return chart;},get DS(){return DS;},get STATE(){return STATE;},set STATE(v){ STATE=normCfg(v); schedule(); },get market(){return CUR_MKT;},set market(v){ setMarket(v); },
-  compute,enrich,modelRank,classifyRows,setLayout,setRuleset,render,get REPORTS(){return REPORTS;},openReportById};
+window.GFK4={get chart(){return chart;},get DS(){return DS;},get STATE(){return STATE;},set STATE(v){ STATE=normCfg(v); schedule(); },get market(){return CUR_MKT;},set market(v){ setMarket(v); },
+  compute,enrich,modelRank,classifyRows,setLayout,setRuleset,render,get REPORTS(){return REPORTS;},openReportById,setTab,setAppTheme,navigateWithContext,openCommandPalette,toggleActiveWorkspaceNav,enterPresent,exitPresent,registerHistAdapter};
+Object.assign(window.AnyD=window.AnyD||{},window.GFK4);
 /* Excel 公式和条件编辑共用同一表达式。 */
 function openFormulaRuleEditor(rs,isNew,opt={}){
  const project=!!(WEB&&RULE_POLICY),ver=RULE_POLICY?.version||0,draft=clone(rs),box=$('#modalBody'),shell=$('#modal .modal-box');shell.classList.add('xl');

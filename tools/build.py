@@ -34,9 +34,13 @@ DEFAULT_TARGET = ROOT.parent / ".agents" / "skills" / "anyd-gfk-html"
 VENDOR = ["echarts.min.js", "xlsx.full.min.js"]
 CORE = ["binning.js", "engine.js", "classify.js", "geo-map.js", "chart.js", "sample.js",
         "versioning.js", "desktop-bridge.js", "browser-runtime.js", "lineup.js", "ppt.js"]
+STYLES = ["00-tokens.css", "01-shell.css", "02-explore.css",
+          "03-board-report.css", "04-overview.css", "05-lineup.css"]
 APP = ["01-core.js", "02-config-chart.js", "03-table-filter.js", "04-board-rules.js",
        "05-data-export.js", "06-bridge-actions.js", "07-report-topic.js",
-       "08-lineup.js", "10-overview.js", "09-workspace-boot.js"]
+       "08a-photo-store.js", "08b-photo-ui.js", "08c-lineup-render.js",
+       "08d-lineup-popovers.js", "08e-lineup-export-bridge.js",
+       "10-overview.js", "09-workspace-boot.js"]
 SKILL_FILES = ["SKILL.md", "references/HTML联动协议.md", "references/新手引导.md",
                "references/设置码协议.md", "scripts/get_app.py", "scripts/html_bridge.py",
                "scripts/html_bridge.mjs"]
@@ -57,8 +61,12 @@ def app_bundle():
     return rd(SRC / "app/_prologue.js") + "".join(rd(SRC / "app" / n) for n in APP) + rd(SRC / "app/_epilogue.js")
 
 
+def styles_bundle():
+    return "\n".join(rd(SRC / "styles" / n) for n in STYLES) + "\n"
+
+
 def build_html():
-    p = [rd(SRC / "template/head.html"), rd(SRC / "styles/main.css"), rd(SRC / "template/body.html")]
+    p = [rd(SRC / "template/head.html"), styles_bundle(), rd(SRC / "template/body.html")]
     p.append("<script>\n" + rd(SRC / "vendor/echarts.min.js") + "\n</script>\n")
     p.append("<script>" + rd(SRC / "vendor/xlsx.full.min.js") + "\n</script>\n")
     p.append(rd(SRC / "template/layout.html"))
@@ -133,6 +141,12 @@ def cmd_verify(a):
     for n in CORE:
         if "/* src/%s */" % n not in html:
             errs.append("缺少核心模块标记 src/%s" % n)
+    for n in STYLES:
+        sf = SRC / "styles" / n
+        if not sf.is_file():
+            errs.append("缺少样式模块: " + n)
+        elif re.search(r"transition\s*:\s*all\b", rd(sf), re.I):
+            errs.append("样式模块含 transition:all: " + n)
     for n in APP:
         if html.count("/* ===== BEGIN %s ===== */" % n) != 1 or html.count("/* ===== END %s ===== */" % n) != 1:
             errs.append("应用模块边界异常: " + n)
@@ -318,7 +332,7 @@ def cmd_desktop_sync(a=None):
 def dev_index():
     head = rd(SRC / "template/head.html")
     assert head.endswith("<style>\n")
-    head = head[:-len("<style>\n")] + '<link rel="stylesheet" href="/src/styles/main.css">\n'
+    head = head[:-len("<style>\n")] + "".join('<link rel="stylesheet" href="/src/styles/%s">\n' % n for n in STYLES)
     body = rd(SRC / "template/body.html")
     assert body.startswith("</style>\n")
     body = body[len("</style>\n"):]
