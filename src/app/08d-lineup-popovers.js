@@ -97,10 +97,16 @@ function openLineupBandInfoPop(anchor,lu,opt){
   draw();
 }
 
-/* 对阵专属独立细分类别筛选浮层：自由/嵌入、分类大类、细分类、集团、品牌、关注对象 */
+/* 对阵专属独立多维筛选浮层：双标签（品类与品牌 / 产品规格与更多） */
 function openLineupFilterPop(anchor,lu){
   const p=openPop(anchor,'wide lu-fp-pop');
-  const qMap={seg:'', group:'', brand:''};
+  const qMap={};
+  let activeTab='basic';
+  const initF=normLineupFilters(lu.filters);
+  const extraOrder=[...new Set([
+    ...Object.keys(initF.extra||{}),
+    ...Object.keys(initF.ranges||{}).filter(fk=>!LU_PINNED_FIELD_SET.has(fk)),
+  ])];
   const baseMr=withLineupScope(lu,cfg=>modelRank(cfg,[]),{ignoreFilters:true});
   const baseRows=(baseMr&&baseMr.rows)||[];
 
@@ -108,11 +114,11 @@ function openLineupFilterPop(anchor,lu){
     const prevKey=JSON.stringify(normLineupFilters(lu.filters));
     const cleanNext=normLineupFilters(nextFilters);
     const filtersChanged=prevKey!==JSON.stringify(cleanNext);
-    luPushUndo(undoLabel||'调整对阵分类筛选');
+    luPushUndo(undoLabel||'调整对阵筛选');
     lu.filters=cleanNext;
     if(nextFocus!==undefined) lu.focus=String(nextFocus||'').trim();
     if(filtersChanged){
-      luAfterDimensionChange(lu,undoLabel||'已更新分类筛选');
+      luAfterDimensionChange(lu,undoLabel||'已更新对阵筛选');
     }else{
       LINEUP_SEL.clear();
       LINEUP_PK_ORDER=[];
@@ -136,54 +142,99 @@ function openLineupFilterPop(anchor,lu){
     return [...m.entries()].sort((a,b)=>b[1]-a[1]);
   };
 
-  const draw=()=>{
+  const getFieldEntries=fk=>{
+    const fd=typeof F==='function'?F(fk):null;
+    if(!fd) return [];
+    const vs=withLineupScope(lu,cfg=>valueShares(cfg,fk));
+    if(!vs||!vs.d) return [];
+    const {d,cnt}=vs;
+    const rows=[];
+    for(let c=0;c<d.labels.length;c++){
+      const lab=String(d.labels[c]==null?'':d.labels[c]).trim();
+      const u=cnt[c]||0;
+      if(!lab||lab===EMPTY||lab===OTHER||lab.toLowerCase()==='other'||!(u>0)) continue;
+      rows.push([lab,u,d.rank?d.rank[c]:c]);
+    }
+    rows.sort(d.ord?(a,b)=>a[2]-b[2]:(a,b)=>b[1]-a[1]);
+    return rows.map(([lab,u])=>[lab,u]);
+  };
+
+  const draw=(focusFk)=>{
+    const prevScroll=$('.lu-fp-body',p)?.scrollTop||0;
     p.innerHTML='';
     const f=normLineupFilters(lu.filters);
     const foc=luEffectiveFocus(lu);
     const curMr=withLineupScope(lu,cfg=>modelRank(cfg,[]));
     const hitModels=(curMr&&curMr.rows.length)||0;
     const hitUnits=(curMr&&curMr.rows.reduce((s,r)=>s+(r.u||0),0))||0;
+    const tabCnt=luFilterTabCounts(lu);
 
     p.append(h('div',{class:'pop-h lu-pp-hd'},
-      h('span',null,'细分类别筛选（独立于分析页）'),
+      h('span',null,'对阵筛选（独立于分析页）'),
       h('span',{class:'lu-exp-meta'},`命中 ${nf0.format(hitModels)} 款 · ${AnyDLineup.formatUnitsShort(hitUnits)} 台`)));
+
+    const tabs=h('div',{class:'lu-fp-tabs',role:'tablist'},
+      h('button',{
+        type:'button',role:'tab','data-tab':'basic',
+        class:'lu-fp-tab'+(activeTab==='basic'?' on':''),
+        onclick:()=>{ activeTab='basic'; draw(); placePop(p,$('#luFilterBtn')||anchor); },
+      },'品类与品牌',tabCnt.basic?h('em',{class:'lu-fp-badge'},String(tabCnt.basic)):null),
+      h('button',{
+        type:'button',role:'tab','data-tab':'spec',
+        class:'lu-fp-tab'+(activeTab==='spec'?' on':''),
+        onclick:()=>{ activeTab='spec'; draw(); placePop(p,$('#luFilterBtn')||anchor); },
+      },'产品规格与更多',tabCnt.spec?h('em',{class:'lu-fp-badge'},String(tabCnt.spec)):null));
+    p.append(tabs);
 
     const body=h('div',{class:'pop-b lu-fp-body'});
 
-    const fbList=countBy(baseRows,r=>String(r.fb||'').toUpperCase());
-    const seggRows=f.fb.length?baseRows.filter(r=>f.fb.includes(String(r.fb||'').toUpperCase())):baseRows;
-    const seggList=countBy(seggRows,r=>r.segg);
-    const segRows=seggRows.filter(r=>!f.segg.length||f.segg.includes(String(r.segg||'')));
-    const segList=countBy(segRows,r=>r.seg);
-    const grpList=countBy(baseRows,r=>r.group);
-    const brandRows=f.group.length?baseRows.filter(r=>f.group.includes(String(r.group||''))):baseRows;
-    const brandList=countBy(brandRows,r=>r.brand);
+    const mkSec=({key,fk,label,entries,displayFn,searchable,removable})=>{
+      const isPinned=!!key;
+      const selected=new Set(isPinned?(f[key]||[]):(f.extra[fk]||[]));
+      const curRange=fk?f.ranges[fk]:null;
+      const fd=fk&&typeof F==='function'?F(fk):null;
+      const isNum=!!(fd&&fd.kind==='num');
+      if(!entries.length&&!selected.size&&!curRange&&!isNum&&!removable) return null;
 
-    const mkSec=(key,label,entries,displayFn,searchable)=>{
-      if(!entries.length&&!f[key].length) return null;
-      const selected=new Set(f[key]);
       const merged=[...entries];
       selected.forEach(v=>{ if(!merged.some(([k])=>k===v)) merged.unshift([v,0]); });
-      const qStr=searchable?(qMap[key]||'').trim().toLowerCase():'';
+      const qKey=key||fk;
+      const qStr=searchable?(qMap[qKey]||'').trim().toLowerCase():'';
       const shown=qStr?merged.filter(([k])=>String(k).toLowerCase().includes(qStr)):merged.slice(0,searchable?18:24);
 
+      const activeBadge=curRange
+        ?h('em',{class:'lu-fp-cnt'},luFormatRange(fk,curRange))
+        :(selected.size?h('em',{class:'lu-fp-cnt'},`已选 ${selected.size}`):null);
+
+      const clearThis=()=>{
+        const nf=normLineupFilters(lu.filters);
+        if(isPinned) nf[key]=[];
+        else if(fk&&nf.extra) delete nf.extra[fk];
+        if(fk&&nf.ranges) delete nf.ranges[fk];
+        applyFilters(nf,undefined,`清空${label}筛选`);
+      };
+
       const hd=h('div',{class:'lu-fp-sh'},
-        h('span',{class:'lu-sp-lab'},label,selected.size?h('em',{class:'lu-fp-cnt'},`已选 ${selected.size}`):null),
-        selected.size?h('button',{type:'button',class:'link',onclick:()=>{
-          const nf=normLineupFilters(lu.filters); nf[key]=[];
-          applyFilters(nf,undefined,`清空${label}筛选`);
-        }},'不限'):null);
+        h('span',{class:'lu-sp-lab'},label,activeBadge),
+        h('span',{class:'lu-fp-sh-acts'},
+          (selected.size||curRange)?h('button',{type:'button',class:'link',onclick:clearThis},'不限'):null,
+          removable?h('button',{type:'button',class:'link muted',onclick:()=>{
+            const i=extraOrder.indexOf(fk); if(i>=0) extraOrder.splice(i,1);
+            if(selected.size||curRange){ clearThis(); } else { draw(); placePop(p,$('#luFilterBtn')||anchor); }
+          }},'移除'):null));
 
       let searchInp=null;
       if(searchable&&merged.length>12){
-        searchInp=h('input',{class:'inp sm lu-fp-search',value:qMap[key]||'',placeholder:`搜${label}（共 ${merged.length} 项）…`});
-        searchInp.oninput=()=>{ qMap[key]=searchInp.value; draw(); setTimeout(()=>{ const el=$('.lu-fp-search',p); if(el) el.focus(); },0); };
+        searchInp=h('input',{class:'inp sm lu-fp-search','data-fk':qKey,value:qMap[qKey]||'',placeholder:`搜${label}（共 ${merged.length} 项）…`});
+        searchInp.oninput=()=>{
+          qMap[qKey]=searchInp.value;
+          draw(qKey);
+        };
       }
-      const chips=h('div',{class:'lu-fp-chips'},
-        h('button',{type:'button',class:'chipb'+(!selected.size?' on':''),onclick:()=>{
-          if(!selected.size) return;
-          const nf=normLineupFilters(lu.filters); nf[key]=[];
-          applyFilters(nf,undefined,`重置${label}为全部`);
+      const chips=merged.length?h('div',{class:'lu-fp-chips'},
+        h('button',{type:'button',class:'chipb'+(!selected.size&&!curRange?' on':''),onclick:()=>{
+          if(!selected.size&&!curRange) return;
+          clearThis();
         }},'全部'),
         ...shown.map(([val])=>{
           const on=selected.has(val);
@@ -192,50 +243,311 @@ function openLineupFilterPop(anchor,lu){
             class:'chipb'+(on?' on':''),
             onclick:()=>{
               const nf=normLineupFilters(lu.filters);
-              if(on) nf[key]=nf[key].filter(x=>x!==val);
-              else nf[key]=[...nf[key],val];
-              applyFilters(nf,undefined,`${on?'取消':'筛选'}${label}：${val}`);
+              if(fk&&nf.ranges) delete nf.ranges[fk];
+              if(isPinned){
+                if(on) nf[key]=nf[key].filter(x=>x!==val);
+                else nf[key]=[...nf[key],val];
+              }else{
+                const curList=nf.extra[fk]||[];
+                nf.extra[fk]=on?curList.filter(x=>x!==val):[...curList,val];
+                if(!nf.extra[fk].length) delete nf.extra[fk];
+              }
+              applyFilters(nf,undefined,`${on?'取消':'筛选'}${label}：${displayFn?displayFn(val):val}`);
             },
           },displayFn?displayFn(val):val);
         }),
-        !qStr&&merged.length>shown.length?h('span',{class:'lu-inline-pop-hint'},`+${merged.length-shown.length} 项可搜索`):null);
-      return h('div',{class:'lu-fp-grp'},hd,searchInp,chips);
+        !qStr&&merged.length>shown.length?h('span',{class:'lu-inline-pop-hint'},`+${merged.length-shown.length} 项可搜索`):null):null;
+
+      let rangeRow=null;
+      if(isNum){
+        const dm=typeof numDomain==='function'?numDomain(fk):{count:0};
+        const unit=(typeof UNITS_OF!=='undefined'&&UNITS_OF[fk])||'';
+        const isPct=!!(fd&&fd.pct);
+        const minV=curRange&&curRange.min!=null?(isPct?+(curRange.min*100).toPrecision(6):curRange.min):'';
+        const maxV=curRange&&curRange.max!=null?(isPct?+(curRange.max*100).toPrecision(6):curRange.max):'';
+        const minInp=h('input',{class:'inp sm',type:'number',inputmode:'decimal',step:'any',placeholder:'最小',value:String(minV),'aria-label':`${label}最小值`});
+        const maxInp=h('input',{class:'inp sm',type:'number',inputmode:'decimal',step:'any',placeholder:'最大',value:String(maxV),'aria-label':`${label}最大值`});
+        const errEl=h('span',{class:'lu-fp-err',hidden:true});
+        const submitRange=()=>{
+          const rawMin=minInp.value.trim(), rawMax=maxInp.value.trim();
+          const nMin=rawMin===''?null:(isPct?Number(rawMin)/100:Number(rawMin));
+          const nMax=rawMax===''?null:(isPct?Number(rawMax)/100:Number(rawMax));
+          if((rawMin!==''&&!Number.isFinite(nMin))||(rawMax!==''&&!Number.isFinite(nMax))){
+            errEl.textContent='请输入有效数字'; errEl.hidden=false; return;
+          }
+          const msg=typeof numericRangeError==='function'?numericRangeError(fk,nMin,nMax):'';
+          if(msg){ errEl.textContent=msg; errEl.hidden=false; return; }
+          errEl.hidden=true;
+          const nf=normLineupFilters(lu.filters);
+          if(isPinned) nf[key]=[];
+          else if(nf.extra) delete nf.extra[fk];
+          if(nMin==null&&nMax==null){
+            delete nf.ranges[fk];
+            applyFilters(nf,undefined,`取消${label}区间`);
+          }else{
+            nf.ranges[fk]={min:nMin,max:nMax};
+            applyFilters(nf,undefined,`筛选${label}：${luFormatRange(fk,{min:nMin,max:nMax})}`);
+          }
+        };
+        [minInp,maxInp].forEach(inp=>{ inp.onkeydown=e=>{ if(e.key==='Enter'){ e.preventDefault(); submitRange(); } }; });
+        rangeRow=h('div',{class:'lu-fp-range-wrap'},
+          h('div',{class:'lu-fp-range'},
+            h('span',{class:'lu-fp-rlab'},'精确区间'),
+            minInp,
+            h('span',{class:'lu-fp-sep'},'–'),
+            maxInp,
+            unit?h('span',{class:'lu-fp-unit'},isPct?'%':unit):null,
+            h('button',{type:'button',class:'btn sm',onclick:submitRange},'应用'),
+            dm.count?h('span',{class:'lu-fp-domain'},`${isPct?+(dm.lo*100).toPrecision(4):dm.lo}–${isPct?+(dm.hi*100).toPrecision(4):dm.hi}`):null),
+          errEl);
+      }
+      return h('div',{class:'lu-fp-grp'},hd,searchInp,chips,rangeRow);
     };
 
-    const fbDisp=v=>v==='FS'?'FS 自由式':v==='BI'?'BI 嵌入式':v;
-    const secs=[
-      mkSec('fb','自由 / 嵌入',fbList,fbDisp,false),
-      mkSec('segg','分类大类',seggList,null,false),
-      mkSec('seg','细分类',segList,null,true),
-      mkSec('group','集团',grpList,null,true),
-      mkSec('brand','品牌',brandList,null,true),
-    ].filter(Boolean);
-    body.append(...secs);
+    if(activeTab==='basic'){
+      const fbList=countBy(baseRows,r=>String(r.fb||'').toUpperCase());
+      const seggRows=f.fb.length?baseRows.filter(r=>f.fb.includes(String(r.fb||'').toUpperCase())):baseRows;
+      const seggList=countBy(seggRows,r=>r.segg);
+      const segRows=seggRows.filter(r=>!f.segg.length||f.segg.includes(String(r.segg||'')));
+      const segList=countBy(segRows,r=>r.seg);
+      const grpList=countBy(baseRows,r=>r.group);
+      const brandRows=f.group.length?baseRows.filter(r=>f.group.includes(String(r.group||''))):baseRows;
+      const brandList=countBy(brandRows,r=>r.brand);
+      const fbDisp=v=>v==='FS'?'FS 自由式':v==='BI'?'BI 嵌入式':v;
+      const secs=[
+        mkSec({key:'fb',label:'自由 / 嵌入',entries:fbList,displayFn:fbDisp,searchable:false}),
+        mkSec({key:'segg',label:'分类大类',entries:seggList,searchable:false}),
+        mkSec({key:'seg',label:'细分类',entries:segList,searchable:true}),
+        mkSec({key:'group',label:'集团',entries:grpList,searchable:true}),
+        mkSec({key:'brand',label:'品牌',entries:brandList,searchable:true}),
+      ].filter(Boolean);
+      body.append(...secs);
 
-    // 独立关注对象（我方高亮 & 价格档我方份额）
-    const focPool=[...new Set([...grpList.slice(0,8).map(x=>x[0]), ...brandList.slice(0,6).map(x=>x[0])])];
-    if(foc&&!focPool.includes(foc)) focPool.unshift(foc);
-    body.append(h('div',{class:'lu-fp-grp'},
-      h('div',{class:'lu-fp-sh'},
-        h('span',{class:'lu-sp-lab'},'关注对象（我方高亮与行头份额）')),
-      h('div',{class:'lu-fp-chips'},
-        h('button',{type:'button',class:'chipb'+(!foc?' on':''),onclick:()=>{ if(foc) applyFilters(lu.filters,'','取消关注对象'); }},'自动'),
-        ...focPool.slice(0,12).map(val=>h('button',{
-          type:'button',
-          class:'chipb'+(foc.toLowerCase()===val.toLowerCase()?' on':''),
-          onclick:()=>applyFilters(lu.filters,foc.toLowerCase()===val.toLowerCase()?'':val,`关注对象：${val}`),
-        },val)))));
+      // 独立关注对象（我方高亮 & 价格档我方份额）
+      const focPool=[...new Set([...grpList.slice(0,8).map(x=>x[0]), ...brandList.slice(0,6).map(x=>x[0])])];
+      if(foc&&!focPool.includes(foc)) focPool.unshift(foc);
+      body.append(h('div',{class:'lu-fp-grp'},
+        h('div',{class:'lu-fp-sh'},
+          h('span',{class:'lu-sp-lab'},'关注对象（我方高亮与行头份额）')),
+        h('div',{class:'lu-fp-chips'},
+          h('button',{type:'button',class:'chipb'+(!foc?' on':''),onclick:()=>{ if(foc) applyFilters(lu.filters,'','取消关注对象'); }},'自动'),
+          ...focPool.slice(0,12).map(val=>h('button',{
+            type:'button',
+            class:'chipb'+(foc.toLowerCase()===val.toLowerCase()?' on':''),
+            onclick:()=>applyFilters(lu.filters,foc.toLowerCase()===val.toLowerCase()?'':val,`关注对象：${val}`),
+          },val)))));
+    }else{
+      for(const [k,lbl,fk] of LU_SPEC_FILTER_KEYS){
+        if(typeof F==='function'&&!F(fk)) continue;
+        const sec=mkSec({
+          key:k,fk,label:lbl,
+          entries:getFieldEntries(fk),
+          displayFn:fk==='WIDTH'?luWidthBandLabel:null,
+          searchable:fk==='LAUNCHY',
+        });
+        if(sec) body.append(sec);
+      }
+      for(const fk of extraOrder){
+        if(typeof F==='function'&&!F(fk)) continue;
+        const fd=F(fk);
+        const sec=mkSec({
+          fk,label:(fd&&(fd.sl||fd.l))||fk,
+          entries:getFieldEntries(fk),
+          searchable:true,
+          removable:true,
+        });
+        if(sec) body.append(sec);
+      }
+      // ＋ 更多字段选择器
+      if(typeof FIELDS!=='undefined'&&FIELDS&&typeof FIELDS.values==='function'){
+        const used=new Set([...LU_PINNED_FIELD_SET,...LU_EXTRA_SKIP_SET,...extraOrder]);
+        const groups=new Map();
+        for(const fd of FIELDS.values()){
+          if(!fd||fd.hide||used.has(fd.k)) continue;
+          const g=fd.g||'其他字段';
+          if(!groups.has(g)) groups.set(g,[]);
+          groups.get(g).push(fd);
+        }
+        if(groups.size){
+          const sel=h('select',{class:'inp sm lu-fp-add-sel','aria-label':'添加更多筛选字段'},
+            h('option',{value:''},'＋ 添加更多字段（颜色 / 材质 / 门数 / 变频 / 0°保鲜…）'));
+          const orderList=typeof GROUP_ORDER!=='undefined'?GROUP_ORDER:[...groups.keys()];
+          for(const g of [...orderList,...[...groups.keys()].filter(x=>!orderList.includes(x))]){
+            const list=groups.get(g);
+            if(!list||!list.length) continue;
+            const og=h('optgroup',{label:g});
+            list.forEach(fd=>og.append(h('option',{value:fd.k},fd.l||fd.sl||fd.k)));
+            sel.append(og);
+          }
+          sel.onchange=()=>{
+            const fk=sel.value;
+            if(!fk) return;
+            if(!extraOrder.includes(fk)) extraOrder.push(fk);
+            draw();
+            const b=$('.lu-fp-body',p);
+            if(b) b.scrollTop=b.scrollHeight;
+            placePop(p,$('#luFilterBtn')||anchor);
+          };
+          body.append(h('div',{class:'lu-fp-add'},sel));
+        }
+      }
+    }
 
     const hasAny=luFilterCount(lu)>0||!!foc;
     const foot=h('div',{class:'pop-f lu-inline-pop-acts'},
       h('span',{class:'lu-inline-pop-hint'},'仅作用于当前对阵，不改动分析页'),
       h('span',{class:'sp'}),
-      hasAny?h('button',{type:'button',class:'btn sm ghost',onclick:()=>applyFilters(normLineupFilters(null),'','清空对阵分类筛选')},'清空筛选'):null,
+      hasAny?h('button',{type:'button',class:'btn sm ghost',onclick:()=>applyFilters(normLineupFilters(null),'','清空对阵筛选')},'清空筛选'):null,
       h('button',{type:'button',class:'btn sm primary',onclick:closePop},'完成'));
     p.append(body,foot);
+    if(prevScroll){ body.scrollTop=prevScroll; }
+    if(focusFk){
+      const el=$(`.lu-fp-search[data-fk="${focusFk}"]`,p);
+      if(el){ el.focus(); const len=el.value.length; try{ el.setSelectionRange(len,len); }catch(_){} }
+    }
     placePop(p,$('#luFilterBtn')||anchor);
   };
   draw();
+}
+
+/* 对阵页快捷搜索型号并直接加入当前阵容 */
+function openLineupSearchPop(anchor,lu){
+  lu=lu||activeLineup();
+  const p=openPop(anchor,'wide lu-srch-pop');
+  let query='';
+  let allMarket=false;
+  const scopedMr=withLineupScope(lu,cfg=>modelRank(cfg,[]));
+  const scopedRows=(scopedMr&&scopedMr.rows)||[];
+  const scopedSet=new Set(scopedRows.map(r=>r.model));
+  let allRowsCache=null;
+  const getAllRows=()=>{
+    if(!allRowsCache){
+      const mr=withLineupScope(lu,cfg=>modelRank(cfg,[]),{ignoreFilters:true});
+      allRowsCache=(mr&&mr.rows)||[];
+    }
+    return allRowsCache;
+  };
+  const hasFilter=luFilterCount(lu)>0;
+
+  const matchRows=rows=>{
+    const q=query.trim().toLowerCase();
+    const toks=q?q.split(/\s+/).filter(Boolean):[];
+    const list=toks.length?rows.filter(r=>{
+      const hay=`${r.model} ${r.brand} ${r.group} ${r.seg} ${r.segg||''} ${r.fb||''} ${r.eec||''} ${r.launch||''}`.toLowerCase();
+      return toks.every(t=>hay.includes(t));
+    }):rows.slice();
+    if(q){
+      list.sort((a,b)=>{
+        const am=String(a.model||'').toLowerCase(), bm=String(b.model||'').toLowerCase();
+        const as=am===q?3:am.startsWith(q)?2:am.includes(q)?1:0;
+        const bs=bm===q?3:bm.startsWith(q)?2:bm.includes(q)?1:0;
+        return (bs-as)||((a.rankU||9999)-(b.rankU||9999));
+      });
+    }
+    return list;
+  };
+
+  const addOrToggleModel=(model,isAdd)=>{
+    const curLu=activeLineup();
+    luPushUndo((isAdd?'加入型号：':'移出型号：')+model);
+    toggleModelInLineup(curLu.id,model,true);
+    if(isAdd){
+      const outScope=allMarket&&hasFilter&&!scopedSet.has(model);
+      toast(outScope?`已加入 ${model}（当前筛选外，调整筛选后显示）`:`已加入 ${model}`);
+    }else{
+      toast(`已移出 ${model}`);
+    }
+    draw(true);
+    placePop(p,$('#luSearchBtn')||anchor);
+  };
+
+  const draw=keepFocus=>{
+    const curLu=activeLineup();
+    const inSet=new Set(curLu.items.flatMap(it=>it.members));
+    const pool=(allMarket||!hasFilter)?(allMarket?getAllRows():scopedRows):scopedRows;
+    const hits=matchRows(pool);
+    const shown=hits.slice(0,30);
+
+    p.innerHTML='';
+    p.append(h('div',{class:'pop-h lu-pp-hd'},
+      h('span',null,'搜索型号加入对阵'),
+      h('span',{class:'lu-exp-meta'},`匹配 ${nf0.format(hits.length)} 款 · 已在阵容 ${inSet.size} 款`)));
+
+    const inp=h('input',{
+      id:'luSearchInput',
+      class:'inp sm',
+      value:query,
+      placeholder:'输入型号 / 品牌 / 分类，回车加入首条…',
+      'aria-label':'搜索型号',
+    });
+    inp.oninput=()=>{ query=inp.value; draw(true); };
+    inp.onkeydown=e=>{
+      if(e.key==='Enter'){
+        e.preventDefault();
+        const firstNew=hits.find(r=>!inSet.has(r.model));
+        if(firstNew) addOrToggleModel(firstNew.model,true);
+        else if(hits.length) toast('匹配型号均已在当前对阵中');
+      }else if(e.key==='Escape'){
+        e.preventDefault();
+        closePop();
+      }
+    };
+
+    const bar=h('div',{class:'lu-srch-bar'},
+      inp,
+      hasFilter?h('button',{
+        type:'button',
+        class:'chipb'+(allMarket?' on':''),
+        title:'切换仅看当前筛选或全市场型号',
+        onclick:()=>{ allMarket=!allMarket; draw(true); },
+      },allMarket?'全市场 ✓':'仅当前筛选'):null);
+
+    const list=h('div',{class:'lu-srch-list'});
+    if(!shown.length){
+      const empty=h('div',{class:'lu-srch-empty'},
+        h('span',null,query.trim()?`未找到匹配「${query.trim()}」的型号`:'当前范围暂无可选型号'),
+        (!allMarket&&hasFilter&&query.trim())?h('button',{
+          type:'button',class:'btn sm',
+          onclick:()=>{ allMarket=true; draw(true); },
+        },'在全市场中搜索 →'):null);
+      list.append(empty);
+    }else{
+      shown.forEach(r=>{
+        const on=inSet.has(r.model);
+        const outOfScope=allMarket&&hasFilter&&!scopedSet.has(r.model);
+        const specs=[r.brand,r.seg,r.width?`${r.width}cm`:'',r.vol?`${Math.round(r.vol)}L`:'',r.eec||''].filter(Boolean);
+        const actBtn=h('button',{
+          type:'button',
+          class:'btn sm'+(on?' on':' primary'),
+          onclick:()=>addOrToggleModel(r.model,!on),
+        },on?'✓ 已加入':'＋ 加入');
+        list.append(h('div',{class:'lu-srch-row'+(on?' on':'')},
+          h('div',{class:'lu-srch-main'},
+            h('div',{class:'lu-srch-name'},
+              h('b',null,r.model),
+              outOfScope?h('span',{class:'lu-srch-out'},'当前筛选外'):null),
+            h('div',{class:'lu-srch-sub'},specs.map(s=>h('span',{class:'lu-srch-tag'},s)))),
+          h('div',{class:'lu-srch-meta'},
+            h('span',null,fmt(r.asp,'eur0')),
+            h('span',{class:'muted'},`${AnyDLineup.formatUnitsShort(r.u)} 台`)),
+          actBtn));
+      });
+    }
+
+    const foot=h('div',{class:'pop-f lu-inline-pop-acts'},
+      h('span',{class:'lu-inline-pop-hint'},'回车加入首条，支持 ⌘/Ctrl+Z 撤销'),
+      h('span',{class:'sp'}),
+      h('button',{type:'button',class:'link',onclick:()=>{ closePop(); openLineupPicker(); }},'全量选型表 →'),
+      h('button',{type:'button',class:'btn sm primary',onclick:closePop},'完成'));
+
+    p.append(bar,list,foot);
+    placePop(p,$('#luSearchBtn')||anchor);
+    if(keepFocus!==false){
+      const el=$('#luSearchInput',p);
+      if(el){ el.focus(); const len=el.value.length; try{ el.setSelectionRange(len,len); }catch(_){} }
+    }
+  };
+  draw(true);
 }
 
 function luPriceBtnLabel(lu,matrix){

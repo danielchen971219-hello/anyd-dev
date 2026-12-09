@@ -435,18 +435,52 @@ body.lu-present .lu-cb,body.lu-present .lu-cacts,body.lu-present .lu-cell-add,bo
 .lu-fchip.pick-rule em{color:var(--muted)}
 .lu-fchip-edit{font-size:var(--fs-xs)!important;font-weight:650;color:var(--ink)!important;padding:0!important}
 .lu-fchip-edit:hover{color:var(--accent)!important;text-decoration:underline}
+.lu-fchip.spec{border-color:color-mix(in srgb,var(--tone-teal,#0f766e) 36%,var(--border));background:color-mix(in srgb,var(--tone-teal,#0f766e) 8%,var(--surface))}
+.lu-fchip.spec em{color:var(--tone-teal,#0f766e)}
 .lu-fchip button{border:0;background:none;padding:0 2px;font-size:var(--fs-sm);line-height:1;color:var(--muted);cursor:pointer}
 .lu-fchip button:hover{color:var(--down)}
 .lu-fbar-clr{font-size:var(--fs-xs);margin-left:4px}
 
-.lu-fp-pop{min-width:380px;max-width:500px}
-.lu-fp-body{padding:10px 12px;display:flex;flex-direction:column;gap:10px;max-height:62vh;overflow:auto}
+.lu-fp-pop{min-width:410px;max-width:520px}
+.lu-fp-tabs{display:flex;gap:4px;padding:6px 12px 0;border-bottom:1px solid var(--grid);background:var(--surface-2)}
+.lu-fp-tab{display:inline-flex;align-items:center;gap:5px;padding:6px 10px;border:0;border-bottom:2px solid transparent;background:none;font-size:var(--fs-xs);font-weight:600;color:var(--muted);cursor:pointer}
+.lu-fp-tab:hover{color:var(--ink)}
+.lu-fp-tab.on{color:var(--accent);border-bottom-color:var(--accent)}
+.lu-fp-badge{font-style:normal;display:inline-flex;align-items:center;justify-content:center;min-width:16px;height:16px;padding:0 4px;border-radius:999px;background:var(--accent-soft);color:var(--accent);font-size:var(--fs-xs);font-weight:700}
+.lu-fp-body{padding:10px 12px;display:flex;flex-direction:column;gap:10px;max-height:58vh;overflow:auto}
 .lu-fp-grp{display:flex;flex-direction:column;gap:6px;padding-bottom:8px;border-bottom:1px solid var(--grid)}
 .lu-fp-grp:last-child{padding-bottom:0;border-bottom:0}
 .lu-fp-sh{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.lu-fp-sh-acts{display:inline-flex;align-items:center;gap:8px}
 .lu-fp-cnt{font-style:normal;margin-left:6px;font-size:var(--fs-xs);font-weight:650;color:var(--accent)}
 .lu-fp-search{width:100%;max-width:260px}
 .lu-fp-chips{display:flex;flex-wrap:wrap;gap:5px;align-items:center}
+.lu-fp-range-wrap{display:flex;flex-direction:column;gap:3px;margin-top:2px}
+.lu-fp-range{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+.lu-fp-rlab{font-size:var(--fs-xs);color:var(--muted)}
+.lu-fp-range .inp{width:72px;text-align:right}
+.lu-fp-sep,.lu-fp-unit{font-size:var(--fs-xs);color:var(--muted)}
+.lu-fp-domain{font-size:var(--fs-xs);color:var(--muted);margin-left:auto}
+.lu-fp-err{font-size:var(--fs-xs);color:var(--down)}
+.lu-fp-add{padding-top:4px}
+.lu-fp-add-sel{width:100%}
+
+.lu-search-btn{flex-shrink:0}
+.lu-srch-pop{min-width:440px;max-width:560px}
+.lu-srch-bar{display:flex;align-items:center;gap:6px;padding:8px 12px;border-bottom:1px solid var(--grid);background:var(--surface-2)}
+.lu-srch-bar .inp{flex:1;min-width:180px}
+.lu-srch-list{max-height:52vh;overflow:auto;padding:6px 8px;display:flex;flex-direction:column;gap:4px}
+.lu-srch-row{display:flex;align-items:center;gap:10px;padding:7px 9px;border-radius:var(--r-sm,8px);border:1px solid transparent;background:var(--surface)}
+.lu-srch-row:hover{background:var(--surface-2);border-color:var(--border)}
+.lu-srch-row.on{background:var(--accent-soft);border-color:var(--accent-line)}
+.lu-srch-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}
+.lu-srch-name{display:flex;align-items:center;gap:6px;font-size:var(--fs-sm);color:var(--ink)}
+.lu-srch-name b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lu-srch-out{font-size:var(--fs-xs);padding:1px 6px;border-radius:999px;background:var(--surface-3);color:var(--muted);flex-shrink:0}
+.lu-srch-sub{display:flex;flex-wrap:wrap;gap:4px}
+.lu-srch-tag{font-size:var(--fs-xs);color:var(--muted);background:var(--surface-2);padding:1px 5px;border-radius:4px}
+.lu-srch-meta{display:flex;flex-direction:column;align-items:flex-end;gap:1px;font-size:var(--fs-xs);font-variant-numeric:tabular-nums;flex-shrink:0}
+.lu-srch-empty{padding:24px 12px;text-align:center;color:var(--muted);font-size:var(--fs-sm);display:flex;flex-direction:column;align-items:center;gap:10px}
 
 .lu-yhead.clickable{cursor:pointer;transition:background-color 140ms var(--ease)}
 .lu-yhead.clickable:hover{background:color-mix(in srgb,var(--accent) 8%,var(--surface-2))}

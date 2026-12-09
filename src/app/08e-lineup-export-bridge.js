@@ -725,23 +725,53 @@ ACTIONS.buildLineup=async c=>{
   if(!DS||!DS.cols||!DS.cols.MODEL) throw new Error('当前数据缺少型号（MODEL）列，无法生成对阵图');
   c=c||{};
   // 1. 构建完全独立的对阵口径（绝不改动分析页 STATE / CUR_MKT）
-  const nextFilters=normLineupFilters(c.filters);
-  const mapScopeField=(fKey,vals)=>{
-    const k=String(fKey||'').trim().toUpperCase();
+  let nextFilters=normLineupFilters(c.filters);
+  const pinnedMap={
+    FB:'fb', 'F/B':'fb', '自由/嵌入':'fb',
+    SEGG:'segg', '分类大类':'segg', '大类':'segg',
+    SEG:'seg', '分类':'seg', '细分类':'seg',
+    GROUPF:'group', GROUP:'group', '集团':'group',
+    BRAND:'brand', '品牌':'brand',
+    EEC:'eec', '能效等级':'eec', '能效':'eec',
+    WIDTH:'width', '宽度':'width',
+    HEIGHT:'height', '高度段':'height', '高度':'height',
+    VOL:'vol', '总容积段':'vol', '总容积':'vol', '容积':'vol',
+    NOFROST:'nofrost', '无霜':'nofrost',
+    MOUNT:'mount', '嵌入式安装方式':'mount', '安装方式':'mount',
+    LAUNCHY:'launchy', '上市年份':'launchy',
+  };
+  const pinnedFieldMap={eec:'EEC',width:'WIDTH',height:'HEIGHT',vol:'VOL',nofrost:'NOFROST',mount:'MOUNT',launchy:'LAUNCHY'};
+  const resolveExtraKey=rawKey=>{
+    if(typeof FIELDS==='undefined'||!FIELDS) return '';
+    if(FIELDS.has(rawKey)) return rawKey;
+    for(const fd of FIELDS.values()){
+      if(fd&&((fd.l&&fd.l.toUpperCase()===rawKey)||(fd.sl&&fd.sl.toUpperCase()===rawKey))) return fd.k;
+    }
+    return '';
+  };
+  const mapScopeField=(fKey,vals,rangeSpec)=>{
+    const raw=String(fKey||'').trim();
+    const k=raw.toUpperCase();
+    const pKey=pinnedMap[k]||pinnedMap[raw];
+    const fk=pKey?(pinnedFieldMap[pKey]||k):resolveExtraKey(k);
+    if(rangeSpec&&(rangeSpec.min!=null||rangeSpec.max!=null)&&fk){
+      nextFilters.ranges[fk]={min:rangeSpec.min==null?null:+rangeSpec.min,max:rangeSpec.max==null?null:+rangeSpec.max};
+      return;
+    }
     const list=[].concat(vals||[]).map(v=>String(v||'').trim()).filter(Boolean);
     if(!list.length) return;
-    if(k==='FB'||k==='F/B'||k==='自由/嵌入') nextFilters.fb=[...new Set([...nextFilters.fb,...list])];
-    else if(k==='SEGG'||k==='分类大类'||k==='大类') nextFilters.segg=[...new Set([...nextFilters.segg,...list])];
-    else if(k==='SEG'||k==='分类'||k==='细分类') nextFilters.seg=[...new Set([...nextFilters.seg,...list])];
-    else if(k==='GROUPF'||k==='GROUP'||k==='集团') nextFilters.group=[...new Set([...nextFilters.group,...list])];
-    else if(k==='BRAND'||k==='品牌') nextFilters.brand=[...new Set([...nextFilters.brand,...list])];
+    if(pKey) nextFilters[pKey]=[...new Set([...nextFilters[pKey],...list])];
+    else if(fk&&!LU_PINNED_FIELD_SET.has(fk)&&!LU_EXTRA_SKIP_SET.has(fk)){
+      nextFilters.extra[fk]=[...new Set([...(nextFilters.extra[fk]||[]),...list])];
+    }
   };
-  if(Array.isArray(c.scope)) c.scope.forEach(f=>f&&mapScopeField(f.field||f.key,f.values));
+  if(Array.isArray(c.scope)) c.scope.forEach(f=>f&&mapScopeField(f.field||f.key,f.values,(f.min!=null||f.max!=null)?{min:f.min,max:f.max}:null));
   if(Array.isArray(c.fb)&&c.fb.length) mapScopeField('FB',c.fb);
   if(Array.isArray(c.segg)&&c.segg.length) mapScopeField('SEGG',c.segg);
   if(Array.isArray(c.seg)&&c.seg.length) mapScopeField('SEG',c.seg);
   if(Array.isArray(c.groups)&&c.groups.length) mapScopeField('GROUPF',c.groups);
   if(Array.isArray(c.brands)&&c.brands.length) mapScopeField('BRAND',c.brands);
+  nextFilters=normLineupFilters(nextFilters);
 
   const nextMarket=(()=>{
     if(!c.market||c.market==='ALL'||c.market==='全部'||c.market==='全部市场') return 'ALL';

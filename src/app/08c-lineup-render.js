@@ -264,17 +264,125 @@ const LU_FILTER_KEYS=[
   ['group','集团','GROUPF'],
   ['brand','品牌','BRAND'],
 ];
+const LU_SPEC_FILTER_KEYS=[
+  ['eec','能效等级','EEC'],
+  ['width','宽度','WIDTH'],
+  ['height','高度段','HEIGHT'],
+  ['vol','总容积段','VOL'],
+  ['nofrost','无霜','NOFROST'],
+  ['mount','安装方式','MOUNT'],
+  ['launchy','上市年份','LAUNCHY'],
+];
+const LU_ALL_FILTER_KEYS=[...LU_FILTER_KEYS, ...LU_SPEC_FILTER_KEYS];
+const LU_BASIC_FILTER_KEYS=new Set(LU_FILTER_KEYS.map(x=>x[0]));
+const LU_PINNED_FIELD_SET=new Set(['FB','SEGG','SEG','GROUPF','GROUP','BRAND','EEC','WIDTH','HEIGHT','VOL','NOFROST','MOUNT','LAUNCHY']);
+const LU_EXTRA_SKIP_SET=new Set(['COUNTRY','MONTH','MODEL','CAT1','CAT2','UNITS','UNITSPCT','EUR','EURPCT','T_Y','T_H','T_Q','T_M','T_MOY']);
+const LU_WIDTH_BINS=[57,63,77,87,94];
+function luWidthBandLabel(v){
+  const m={'<57':'<57 (55级)','57–63':'57–63 (60级)','63–77':'63–77 (70级)','77–87':'77–87 (83级)','87–94':'87–94 (90级)','≥94':'≥94 (100级)'};
+  return m[v]||v;
+}
 function normLineupFilters(raw){
-  const out={fb:[], segg:[], seg:[], group:[], brand:[]};
+  const out={fb:[], segg:[], seg:[], group:[], brand:[], eec:[], width:[], height:[], vol:[], nofrost:[], mount:[], launchy:[], ranges:{}, extra:{}};
   if(!raw||typeof raw!=='object') return out;
-  for(const [k] of LU_FILTER_KEYS){
+  for(const [k] of LU_ALL_FILTER_KEYS){
     if(Array.isArray(raw[k])) out[k]=[...new Set(raw[k].map(v=>String(v||'').trim()).filter(Boolean))];
+  }
+  if(raw.ranges&&typeof raw.ranges==='object'){
+    for(const [fk,rv] of Object.entries(raw.ranges)){
+      if(!rv||typeof rv!=='object') continue;
+      const K=String(fk||'').trim().toUpperCase();
+      if(!K||LU_EXTRA_SKIP_SET.has(K)) continue;
+      let min=(rv.min!=null&&rv.min!==''&&Number.isFinite(+rv.min))?+rv.min:null;
+      let max=(rv.max!=null&&rv.max!==''&&Number.isFinite(+rv.max))?+rv.max:null;
+      if(min==null&&max==null) continue;
+      if(min!=null&&max!=null&&min>max){ const t=min; min=max; max=t; }
+      out.ranges[K]={min,max};
+    }
+  }
+  if(raw.extra&&typeof raw.extra==='object'){
+    for(const [fk,arr] of Object.entries(raw.extra)){
+      if(!Array.isArray(arr)) continue;
+      const K=String(fk||'').trim().toUpperCase();
+      if(!K||LU_PINNED_FIELD_SET.has(K)||LU_EXTRA_SKIP_SET.has(K)) continue;
+      const clean=[...new Set(arr.map(v=>String(v||'').trim()).filter(Boolean))];
+      if(clean.length) out.extra[K]=clean;
+    }
+  }
+  // 同一字段的精确区间与离散分段胶囊互斥
+  for(const [k,,fk] of LU_ALL_FILTER_KEYS){
+    if(out.ranges[fk]) out[k]=[];
+  }
+  for(const K of Object.keys(out.extra)){
+    if(out.ranges[K]) delete out.extra[K];
+  }
+  return out;
+}
+function luFormatRange(fk,r){
+  if(!r) return '';
+  const fd=typeof F==='function'?F(fk):null;
+  const rawUnit=(typeof UNITS_OF!=='undefined'&&UNITS_OF[fk])||'';
+  const isPct=!!(fd&&fd.pct);
+  const unit=isPct?'%':rawUnit;
+  const fmtV=v=>{
+    const num=isPct?+(v*100).toPrecision(6):v;
+    return unit==='€'?`€${num}`:`${num}`;
+  };
+  const tail=unit&&unit!=='€'?` ${unit}`:'';
+  if(r.min!=null&&r.max!=null) return `${fmtV(r.min)}–${fmtV(r.max)}${tail}`;
+  if(r.min!=null) return `≥${fmtV(r.min)}${tail}`;
+  if(r.max!=null) return `≤${fmtV(r.max)}${tail}`;
+  return '';
+}
+function luActiveFilterEntries(lu){
+  const f=normLineupFilters(lu&&lu.filters);
+  const out=[];
+  const seenRange=new Set();
+  for(const [k,lbl,fk] of LU_ALL_FILTER_KEYS){
+    const r=f.ranges[fk];
+    if(r&&(r.min!=null||r.max!=null)){
+      seenRange.add(fk);
+      out.push({tab:'spec',kind:'range',key:k,fieldKey:fk,label:lbl,text:luFormatRange(fk,r),count:1,clear:nf=>{ delete nf.ranges[fk]; }});
+    }else if(f[k]&&f[k].length){
+      const vals=f[k];
+      out.push({
+        tab:LU_BASIC_FILTER_KEYS.has(k)?'basic':'spec',
+        kind:'pinned',key:k,fieldKey:fk,label:lbl,
+        text:vals.slice(0,3).join(' / ')+(vals.length>3?` +${vals.length-3}`:''),
+        count:vals.length,
+        clear:nf=>{ nf[k]=[]; },
+      });
+    }
+  }
+  for(const [fk,vals] of Object.entries(f.extra)){
+    if(!vals||!vals.length) continue;
+    const fd=typeof F==='function'?F(fk):null;
+    const lbl=(fd&&(fd.sl||fd.l))||fk;
+    out.push({
+      tab:'spec',kind:'extra',key:fk,fieldKey:fk,label:lbl,
+      text:vals.slice(0,3).join(' / ')+(vals.length>3?` +${vals.length-3}`:''),
+      count:vals.length,
+      clear:nf=>{ if(nf.extra) delete nf.extra[fk]; },
+    });
+  }
+  for(const [fk,r] of Object.entries(f.ranges)){
+    if(seenRange.has(fk)||!r||(r.min==null&&r.max==null)) continue;
+    const fd=typeof F==='function'?F(fk):null;
+    const lbl=(fd&&(fd.sl||fd.l))||fk;
+    out.push({tab:'spec',kind:'range',key:fk,fieldKey:fk,label:lbl,text:luFormatRange(fk,r),count:1,clear:nf=>{ if(nf.ranges) delete nf.ranges[fk]; }});
   }
   return out;
 }
 function luFilterCount(lu){
-  const f=normLineupFilters(lu&&lu.filters);
-  return LU_FILTER_KEYS.reduce((s,[k])=>s+f[k].length,0);
+  return luActiveFilterEntries(lu).reduce((s,e)=>s+e.count,0);
+}
+function luFilterTabCounts(lu){
+  let basic=0, spec=0;
+  for(const e of luActiveFilterEntries(lu)){
+    if(e.tab==='basic') basic+=e.count;
+    else spec+=e.count;
+  }
+  return {basic,spec};
 }
 function luColAxis(lu){
   const a=lu&&(lu.colAxis||lu.axisMode);
@@ -306,6 +414,7 @@ function luAxisFiltered(lu,axis){
   if(axis==='seg') return f.seg.length>0;
   if(axis==='group') return f.group.length>0;
   if(axis==='brand') return f.brand.length>0;
+  if(axis==='eec') return f.eec.length>0;
   return false;
 }
 function normAxisPicks(raw){
@@ -353,10 +462,26 @@ function luEffectiveFocus(lu){ return String((lu&&lu.focus)||'').trim(); }
 function luEngineFilters(lu){
   const f=normLineupFilters(lu&&lu.filters);
   const out=[];
-  for(const [k,,fk] of LU_FILTER_KEYS){
-    if(!f[k].length) continue;
+  const seen=new Set();
+  for(const [k,,fk] of LU_ALL_FILTER_KEYS){
     const key=fk==='GROUPF'?(F('GROUPF')?'GROUPF':(F('GROUP')?'GROUP':null)):(F(fk)?fk:null);
-    if(key) out.push({key, type:'values', values:f[k].slice(), exclude:false, scope:'both'});
+    if(!key) continue;
+    seen.add(key);
+    const r=f.ranges[fk];
+    if(r&&(r.min!=null||r.max!=null)&&F(key).kind==='num'){
+      out.push({key, type:'range', min:r.min, max:r.max, scope:'both'});
+    }else if(f[k]&&f[k].length){
+      out.push({key, type:'values', values:f[k].slice(), exclude:false, scope:'both'});
+    }
+  }
+  for(const [fk,vals] of Object.entries(f.extra)){
+    if(seen.has(fk)||!F(fk)||!vals.length||f.ranges[fk]) continue;
+    out.push({key:fk, type:'values', values:vals.slice(), exclude:false, scope:'both'});
+  }
+  for(const [fk,r] of Object.entries(f.ranges)){
+    if(seen.has(fk)||!r||(r.min==null&&r.max==null)) continue;
+    const fd=F(fk);
+    if(fd&&fd.kind==='num') out.push({key:fk, type:'range', min:r.min, max:r.max, scope:'both'});
   }
   return out;
 }
@@ -570,6 +695,7 @@ function withLineupScope(lu,fn,opt){
     const cfg=Object.assign(clone(DEFAULT),{
       period:luEffectivePeriod(lu),
       measure:'units',
+      bins:Object.assign({},DEFAULT.bins||{},{WIDTH:LU_WIDTH_BINS}),
       filters:opt.ignoreFilters?[]:luEngineFilters(lu),
     });
     return fn(cfg);
@@ -628,9 +754,8 @@ function luBuildCurrentMatrix(lu){
 function luScopeText(lu){
   lu=lu||activeLineup();
   const parts=[luMarketText(lu), luPeriodText(lu)];
-  const f=normLineupFilters(lu.filters);
-  for(const [k,lbl] of LU_FILTER_KEYS){
-    if(f[k].length) parts.push(`${lbl}=${f[k].slice(0,2).join('/')}${f[k].length>2?`+${f[k].length-2}`:''}`);
+  for(const e of luActiveFilterEntries(lu)){
+    parts.push(`${e.label}=${e.text}`);
   }
   const colA=luColAxis(lu), subA=luSubColAxis(lu), rowA=luRowAxis(lu);
   let hasPick=false;
@@ -1013,7 +1138,7 @@ function openLineupPicker(){
   const draw=()=>{
     const inSet=new Set(lu.items.flatMap(it=>it.members));
     const toks=q.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
-    curRows=toks.length?mr.rows.filter(r=>{ const hay=`${r.model} ${r.brand} ${r.group} ${r.seg} ${r.segg||''} ${r.fb||''}`.toLowerCase(); return toks.every(t=>hay.includes(t)); }):mr.rows;
+    curRows=toks.length?mr.rows.filter(r=>{ const hay=`${r.model} ${r.brand} ${r.group} ${r.seg} ${r.segg||''} ${r.fb||''} ${r.eec||''} ${r.launch||''} ${r.width||''}`.toLowerCase(); return toks.every(t=>hay.includes(t)); }):mr.rows;
     cnt.textContent=`匹配 ${nf0.format(curRows.length)} 款 · 已在阵容 ${inSet.size} 款`;
     const top=curRows.slice(0,150);
     const tbl=h('table',{class:'tbl'});
@@ -2472,9 +2597,9 @@ function renderLineupTab(){
   const filterBtn=h('button',{
     id:'luFilterBtn', type:'button',
     class:'btn sm lu-filter-btn'+(fCnt||focVal?' on':''),
-    title:'在本对阵内独立筛选自由/嵌入、大类、细分类、集团、品牌与关注对象',
+    title:'在本对阵内独立筛选品类、品牌、能效、尺寸、无霜、上市年份及更多字段',
     onclick:e=>openLineupFilterPop(e.currentTarget,lu),
-  },fCnt?`筛选分类 (${fCnt}) ▾`:(focVal?`筛选 · 关注 ${focVal} ▾`:'筛选分类 ▾'));
+  },fCnt?`筛选 (${fCnt}) ▾`:(focVal?`筛选 · 关注 ${focVal} ▾`:'筛选 ▾'));
 
   // 行 2：根据当前视图（矩阵 vs 参数 PK）自适应呈现上下文操作
   const subRow=LINEUP_VIEW==='pk'
@@ -2494,16 +2619,16 @@ function renderLineupTab(){
 
   // 活跃分类筛选与定向对阵胶囊条（仅在设置了筛选/限选/关注时出现，零闲置占位）
   const activeChips=[];
-  const curF=normLineupFilters(lu.filters);
-  for(const [k,lbl] of LU_FILTER_KEYS){
-    if(!curF[k].length) continue;
-    activeChips.push(h('span',{class:'lu-fchip'},
-      h('em',null,lbl),
-      h('b',null,curF[k].slice(0,3).join(' / ')+(curF[k].length>3?` +${curF[k].length-3}`:'')),
-      h('button',{type:'button',title:`清除${lbl}筛选`,onclick:()=>{
-        luPushUndo(`清除${lbl}筛选`);
-        lu.filters=normLineupFilters(lu.filters); lu.filters[k]=[];
-        luAfterDimensionChange(lu,`已清除${lbl}筛选`);
+  for(const e of luActiveFilterEntries(lu)){
+    activeChips.push(h('span',{class:'lu-fchip'+(e.tab==='spec'?' spec':'')},
+      h('em',null,e.label),
+      h('b',null,e.text),
+      h('button',{type:'button',title:`清除${e.label}筛选`,onclick:()=>{
+        luPushUndo(`清除${e.label}筛选`);
+        const nf=normLineupFilters(lu.filters);
+        e.clear(nf);
+        lu.filters=normLineupFilters(nf);
+        luAfterDimensionChange(lu,`已清除${e.label}筛选`);
       }},'×')));
   }
   const activePickAxes=[
@@ -2567,10 +2692,17 @@ function renderLineupTab(){
     title:'根据当前市场、期间、筛选分类与限选刷新对阵卡片（可单步撤销）',
     onclick:()=>luRefreshByFilters(lu),
   },'🔄 刷新');
+  const searchBtn=h('button',{
+    id:'luSearchBtn',
+    type:'button',
+    class:'btn sm lu-search-btn',
+    title:'快速搜索任意型号并一键加入当前对阵（支持全市场查找）',
+    onclick:e=>openLineupSearchPop(e.currentTarget,lu),
+  },'🔍 搜型号');
   const scopeGroup=h('div',{class:'lu-scope-grp'},scopeBtn,filterBtn);
   const toolbar=h('div',{class:'lu-toolbar'},
     h('div',{class:'lu-row'},
-      presetSel, presetBtn, scopeGroup, refreshBtn, h('span',{class:'sp'}), viewSw,
+      presetSel, presetBtn, scopeGroup, refreshBtn, searchBtn, h('span',{class:'sp'}), viewSw,
       h('button',{class:'btn sm ghost',title:'全屏演示（Esc 退出）',disabled:!matrix.cards.length,onclick:()=>setLineupPresent(true)},uiIcEl('present',14),'演示'),
       expBtn),
     subRow,
