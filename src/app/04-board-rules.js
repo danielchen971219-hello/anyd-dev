@@ -5,7 +5,7 @@
    folder 为 null = 未归类；一条视图只存一份：在常用分析里点开，打开「看板」开关就出现在该文件夹的看板页上。 */
 let LIB={folders:[],items:[],loosePeriod:{on:false}}, ACTIVE_ITEM=null, BOARD_FOLDER=undefined, LIBQ='';
 const LIB_FOLDED=new Set();
-function saveLib(){ requireProjectRules();ls.set('lib',LIB); updateBoardCount(); bridgeSyncInfo(); try{ renderSaveBtn(); renderOnboard(); }catch(e){} }
+function saveLib(){ requireProjectRules();ls.set('lib',LIB); updateBoardCount(); bridgeSyncInfo(); if(typeof markTabsDirty==='function') markTabsDirty(['board']); try{ renderSaveBtn(); renderOnboard(); }catch(e){} }
 const folderOf=id=>LIB.folders.find(f=>f.id===id)||null;
 const folderName=id=>id?((folderOf(id)||{}).name||'未归类'):'未归类';
 const itemsIn=fid=>LIB.items.filter(x=>(x.folder||null)===(fid||null));
@@ -293,13 +293,48 @@ function navigateWithContext(tab,ctx){
   return true;
 }
 /* ============================== 看板页：一个文件夹一页 ============================== */
+const TAB_DIRTY={explore:false,board:true,report:true,lineup:true,overview:true};
+const TAB_RENDERED={explore:true,board:false,report:false,lineup:false,overview:false};
+const TAB_VIEW_MAP={explore:'#explore',board:'#board',report:'#reportView',lineup:'#lineupView',overview:'#overviewView'};
+function markTabsDirty(tabs){
+  (tabs||['board','report','lineup','overview']).forEach(t=>{ if(t in TAB_DIRTY) TAB_DIRTY[t]=true; });
+}
+function syncTabIndicator(instant){
+  const ind=$('#tabIndicator'); if(!ind||!ind.style) return;
+  const active=document.querySelector('header.top .seg-ctl .tab.on');
+  if(!active||!active.offsetWidth){ ind.style.opacity='0'; return; }
+  if(instant) ind.classList.add('no-anim');
+  ind.style.opacity='1';
+  ind.style.width=active.offsetWidth+'px';
+  ind.style.transform=`translate3d(${active.offsetLeft}px,0,0)`;
+  if(instant) requestAnimationFrame(()=>ind.classList.remove('no-anim'));
+}
+function resizeTabCharts(t){
+  if(t==='explore'){ if(chart&&chart.resize) chart.resize(); }
+  else if(t==='board'){ BOARD_CHARTS.forEach(c=>c&&!c.isDisposed?.()&&c.resize()); }
+  else if(t==='report'){ if(typeof REPORT_CHARTS!=='undefined') REPORT_CHARTS.forEach(c=>c&&!c.isDisposed?.()&&c.resize()); }
+  else if(t==='lineup'){ if(typeof LINEUP_PK_CHART!=='undefined'&&LINEUP_PK_CHART&&!LINEUP_PK_CHART.isDisposed?.()) LINEUP_PK_CHART.resize(); if(typeof syncLineupXBar==='function') syncLineupXBar(); }
+  else if(t==='overview'&&typeof resizeOverviewCharts==='function'){ resizeOverviewCharts(); }
+}
 function setTab(t){
   if(WEB&&!projectRulesReady()&&!WEB.restoring&&t!=='explore'){openProjectRules();return;}
   if(t!=='lineup'&&LINEUP_PRESENT) setLineupPresent(false);
   if(t!=='overview'&&typeof setOverviewPresent==='function'&&typeof OV!=='undefined'&&OV.present) setOverviewPresent(false);
   $$('.tab').forEach(b=>b.classList.toggle('on',b.dataset.tab===t));
   $('#explore').hidden=t!=='explore'; $('#board').hidden=t!=='board'; $('#reportView').hidden=t!=='report'; $('#lineupView').hidden=t!=='lineup'; $('#overviewView').hidden=t!=='overview';
-  if(t==='board') renderBoard(); else if(t==='report') renderReportTab(); else if(t==='lineup') renderLineupTab(); else if(t==='overview') renderOverviewTab(); else setTimeout(()=>chart&&chart.resize(),0);
+  syncTabIndicator(false);
+  const viewEl=$(TAB_VIEW_MAP[t]);
+  if(viewEl&&viewEl.classList){ viewEl.classList.remove('tab-enter'); void viewEl.offsetWidth; viewEl.classList.add('tab-enter'); }
+  const cached=!TAB_DIRTY[t]&&TAB_RENDERED[t];
+  if(cached){
+    requestAnimationFrame(()=>resizeTabCharts(t));
+  }else{
+    if(t==='board') renderBoard();
+    else if(t==='report') renderReportTab();
+    else if(t==='lineup') renderLineupTab();
+    else if(t==='overview') renderOverviewTab();
+    else setTimeout(()=>chart&&chart.resize(),0);
+  }
   if(typeof APP_ZOOM!=='undefined'&&APP_ZOOM.mode==='auto'&&typeof applyAppZoom==='function'){
     requestAnimationFrame(()=>applyAppZoom(APP_ZOOM,{skipSave:true,announce:false}));
   }
@@ -357,7 +392,47 @@ function periodOf(fid){ if(fid){ const f=folderOf(fid); f.period=f.period||{on:f
 let CHART_RO_FRAME=0;
 const CHART_RO=window.ResizeObserver?new ResizeObserver(entries=>{ const els=entries.map(e=>e.target); cancelAnimationFrame(CHART_RO_FRAME); CHART_RO_FRAME=requestAnimationFrame(()=>els.forEach(el=>{ const ec=window.echarts&&echarts.getInstanceByDom(el); if(ec&&!ec.isDisposed()) ec.resize(); })); }):null;
 function watchChart(ec){ if(CHART_RO&&ec) CHART_RO.observe(ec.getDom()); return ec; }
-function disposeChartList(list){ list.splice(0).forEach(c=>{ try{ if(CHART_RO) CHART_RO.unobserve(c.getDom()); c.dispose(); }catch(e){} }); }
+function disposeChartList(list){
+  if(list._io){ try{ list._io.disconnect(); }catch{} list._io=null; }
+  list._gen=(list._gen||0)+1;
+  list.splice(0).forEach(c=>{ try{ if(CHART_RO) CHART_RO.unobserve(c.getDom()); c.dispose(); }catch(e){} });
+}
+function mountChartsStaggered(jobs,list){
+  if(!jobs||!jobs.length||!window.echarts) return;
+  const gen=list._gen=(list._gen||0)+1;
+  const mountOne=job=>{
+    if(list._gen!==gen||!job.el||job.el.isConnected===false) return;
+    if(job.el.classList) job.el.classList.remove('skel-chart');
+    try{
+      const ec=job.mount();
+      if(ec) list.push(watchChart(ec));
+    }catch(e){ if(job.onError) job.onError(e); else job.el.textContent='无法计算：'+e.message; }
+  };
+  if(typeof IntersectionObserver==='undefined'||BRIDGE.instant||jobs.length<=2){
+    jobs.forEach(mountOne); return;
+  }
+  const queue=[]; let pumpId=0;
+  const pump=()=>{
+    pumpId=0; if(list._gen!==gen) return;
+    for(let k=0;k<2&&queue.length;k++) mountOne(queue.shift());
+    if(queue.length) pumpId=requestAnimationFrame(pump);
+  };
+  const enqueue=job=>{ if(job._queued) return; job._queued=true; queue.push(job); if(!pumpId) pumpId=requestAnimationFrame(pump); };
+  const io=new IntersectionObserver(entries=>{
+    entries.forEach(en=>{
+      if(!en.isIntersecting) return;
+      const job=en.target._stJob;
+      if(job){ io.unobserve(en.target); enqueue(job); }
+    });
+  },{rootMargin:'260px 0px'});
+  list._io=io;
+  jobs.forEach((job,i)=>{
+    if(job.el.classList) job.el.classList.add('skel-chart');
+    job.el._stJob=job;
+    if(i<2) enqueue(job);
+    else io.observe(job.el);
+  });
+}
 /* 天然需要宽度的卡片占整行：气泡矩阵、小多图、散点矩阵、集合交叉、多维流向、地图、平行坐标、列多的热力图、型号榜；也可以在卡片 ⋯ 里手动设 */
 const CARD_SIZE={auto:'自动',normal:'标准',wide:'整行'};
 const WIDE_CHARTS=new Set(['bmatrix','multiples','splom','upset','parcats','sankey','map','bubblemap','parallel','icicle','ridgeline']);
@@ -406,6 +481,7 @@ function boardQuickBar(fid){
   return bar;
 }
 function renderBoard(){
+  TAB_DIRTY.board=false; TAB_RENDERED.board=true;
   disposeChartList(BOARD_CHARTS);
   syncWorkspaceNav('board');
   const grid=$('#boardGrid'), tabsBox=$('#boardTabs'); grid.innerHTML=''; tabsBox.innerHTML='';
@@ -459,11 +535,16 @@ function renderBoard(){
   });
   // 3.4.1：全部卡片放进网格后再画图，这时的列宽才是最终宽度（auto-fit 网格只有一张卡时会占满整行）；之后宽度再变由 watchChart 重画
   if(!window.echarts) return;
-  pending.forEach(({ch,spec})=>{ try{
+  const jobs=pending.map(({ch,spec})=>{
     if(spec.tall) ch.style.height=tallHeight(spec,ch.clientWidth||($('#boardGrid').clientWidth/2-40),300,900)+'px';
     else if(spec.horiz) ch.style.height=Math.max(260,Math.min(520,spec.NX*20+60))+'px';
-    const ec=echarts.init(ch,null,{renderer:'canvas'}); spec.option.animation=false; ec.setOption(spec.option,true); BOARD_CHARTS.push(watchChart(ec));
-  }catch(e){ ch.textContent='无法计算：'+e.message; } });
+    return {
+      el:ch,
+      mount:()=>{ const ec=echarts.init(ch,null,{renderer:'canvas'}); spec.option.animation=false; ec.setOption(spec.option,true); return ec; },
+      onError:e=>{ ch.textContent='无法计算：'+e.message; },
+    };
+  });
+  mountChartsStaggered(jobs,BOARD_CHARTS);
   if(typeof applyContentZoom==='function') applyContentZoom('board',null,{skipSave:true,announce:false});
 }
 function restorePrevCfg(it){ if(!it.prevCfg) return; const c=it.cfg; it.cfg=it.prevCfg; it.prevCfg=c; saveLib(); renderPane(); if(ACTIVE_ITEM===it.id&&curTab()==='explore') applyItem(it); toast(`「${it.name}」已恢复上一版；再点一次「恢复上一版」可换回来`); }

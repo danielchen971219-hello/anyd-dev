@@ -1723,16 +1723,16 @@ function renderStrategyReportTab(r, lv, body, nav){
     REPORT_NAV_CLEANUP = reportNavigation(nav, body);
   }
 
-  // 渲染可交互 ECharts
+  // 渲染可交互 ECharts（分帧惰性挂载）
+  const stJobs = [];
   $$('[data-stc]', body).forEach(el => {
     const c = charts[el.dataset.stc];
     const sp = c && c.live && c.live.spec;
     if (!sp || !sp.option || !window.echarts) { el.remove(); return; }
     el.style.height = (sp.horiz ? Math.max(240, Math.min(540, sp.NX * 22 + 80)) : 310) + 'px';
-    const ec = echarts.init(el, null, { renderer: 'canvas' });
-    ec.setOption(Object.assign({}, sp.option, { animation: false }), true);
-    REPORT_CHARTS.push(watchChart(ec));
+    stJobs.push({ el, mount: () => { const ec = echarts.init(el, null, { renderer: 'canvas' }); ec.setOption(Object.assign({}, sp.option, { animation: false }), true); return ec; } });
   });
+  mountChartsStaggered(stJobs, REPORT_CHARTS);
 
   // 体检条点击展开明细
   $$('.st-chk-pill', body).forEach(b => b.onclick = () => {

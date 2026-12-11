@@ -34,10 +34,17 @@ function showLoading(t,counts){
 }
 function hideLoading(){LEGACY_OPERATION=null;operationView();}
 let xlsxPromise=null;
+function ensureXLSXSync(){
+  if(window.XLSX) return true;
+  const el=document.getElementById('anyd-vendor-xlsx');
+  if(!el||!el.textContent) return false;
+  (0,eval)(el.textContent);
+  return !!window.XLSX;
+}
 function ensureXLSX(){
-  if(window.XLSX) return Promise.resolve();
+  if(ensureXLSXSync()) return Promise.resolve();
   const load=src=>new Promise((res,rej)=>{ const s=document.createElement('script'); s.src=src; s.onload=()=>window.XLSX?res():rej(); s.onerror=rej; document.head.appendChild(s); });
-  xlsxPromise=xlsxPromise||load('lib/xlsx.full.min.js').catch(()=>load('https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js')).catch(()=>{ xlsxPromise=null; throw new Error('缺少 lib/xlsx.full.min.js，请联网或改用 CSV'); });
+  xlsxPromise=xlsxPromise||load('vendor/xlsx.full.min.js').catch(()=>load('lib/xlsx.full.min.js')).catch(()=>{ xlsxPromise=null; throw new Error('缺少内联或 lib/xlsx.full.min.js，请改用 CSV'); });
   return xlsxPromise;
 }
 let LAST_CHECK=null;
@@ -105,7 +112,14 @@ function afterDataChange(){
   if($('#btnInfo')) $('#btnInfo').title=`${nf0.format(DS.n)} 行 · ${ymText(ymOfA(DS.baseA))} – ${ymText(ymOfA(DS.baseA+DS.span-1))}`;
   if($('#btnRules')) $('#btnRules').hidden=!F('SEG');
   if(chart){ chart.dispose(); chart=null; }
-  updateBoardCount(); updateLineupCount(); render(); if(!$('#board').hidden) renderBoard(); if(!$('#lineupView').hidden) renderLineupTab(); if(!$('#overviewView').hidden) renderOverviewTab();
+  if(typeof markTabsDirty==='function') markTabsDirty();
+  updateBoardCount(); updateLineupCount();
+  const active=typeof curActiveTab==='function'?curActiveTab():'explore';
+  if(active==='board'){ if(typeof TAB_DIRTY!=='undefined') TAB_DIRTY.board=false; renderBoard(); }
+  else if(active==='lineup'){ if(typeof TAB_DIRTY!=='undefined') TAB_DIRTY.lineup=false; renderLineupTab(); }
+  else if(active==='overview'){ if(typeof TAB_DIRTY!=='undefined') TAB_DIRTY.overview=false; renderOverviewTab(); }
+  else if(active==='report'){ if(typeof TAB_DIRTY!=='undefined') TAB_DIRTY.report=false; if(typeof renderReportTab==='function') renderReportTab(); }
+  else { render(); }
 }
 /* 使用说明：一屏看完 */
 const HELP=[
@@ -274,7 +288,15 @@ function openInfo(){
 }
 
 /* ============================== 杂项 ============================== */
-function rerenderAll(){ if(chart){ chart.dispose(); chart=null; } render(); if(!$('#board').hidden) renderBoard(); if(!$('#lineupView').hidden) renderLineupTab(); if(!$('#overviewView').hidden) renderOverviewTab(); }
+function rerenderAll(){
+  if(typeof markTabsDirty==='function') markTabsDirty();
+  const active=typeof curActiveTab==='function'?curActiveTab():'explore';
+  if(active==='explore'){ render(); }
+  else if(active==='board'){ if(typeof TAB_DIRTY!=='undefined') TAB_DIRTY.board=false; renderBoard(); }
+  else if(active==='lineup'){ if(typeof TAB_DIRTY!=='undefined') TAB_DIRTY.lineup=false; renderLineupTab(); }
+  else if(active==='overview'){ if(typeof TAB_DIRTY!=='undefined') TAB_DIRTY.overview=false; renderOverviewTab(); }
+  else if(active==='report'&&typeof renderReportTab==='function'){ if(typeof TAB_DIRTY!=='undefined') TAB_DIRTY.report=false; renderReportTab(); }
+}
 const safeName=s=>String(s||'chart').replace(/[\\/:*?"<>|]/g,'_').slice(0,80);
 function download(url,name){ const a=document.createElement('a'); a.href=url; a.download=name; document.body.appendChild(a); a.click(); a.remove(); }
 let toastT=null;
@@ -309,6 +331,18 @@ const CONTENT_ZOOM={};
 const CONTENT_ZOOM_NAMES={lineup:'对阵内容',explore:'分析内容',board:'看板内容',report:'报告内容',overview:'大盘内容'};
 let LAST_POINTER_TARGET=null;
 let ZOOM_RESIZE_T=null;
+let WHEEL_ZOOM_RAF=0, WHEEL_APP_DELTA=0, WHEEL_CONTENT_DELTA=0, WHEEL_CONTENT_ZONE=null, ZOOM_SAVE_T=0, ZOOMING_T=0;
+function scheduleZoomResizeAndSave(isContent){
+  const root=document.documentElement;
+  if(root&&root.classList){ root.classList.add('is-zooming'); clearTimeout(ZOOMING_T); ZOOMING_T=setTimeout(()=>root.classList.remove('is-zooming'),180); }
+  clearTimeout(ZOOM_SAVE_T);
+  ZOOM_SAVE_T=setTimeout(()=>{
+    if(isContent) ls.set('contentZoom',Object.assign({},CONTENT_ZOOM));
+    else ls.set('appZoom',{mode:APP_ZOOM.mode,factor:APP_ZOOM.factor});
+  },220);
+  clearTimeout(ZOOM_RESIZE_T);
+  ZOOM_RESIZE_T=setTimeout(resizeVisibleCharts,140);
+}
 function getAppZoomFactor(){ return APP_ZOOM.applied||1; }
 function clampZoom(v){ return Math.max(APP_ZOOM_MIN, Math.min(APP_ZOOM_MAX, Math.round((Number(v)||1)*100)/100)); }
 function clampContentZoom(v){ return Math.max(CONTENT_ZOOM_MIN, Math.min(CONTENT_ZOOM_MAX, Math.round((Number(v)||1)*100)/100)); }
@@ -826,6 +860,7 @@ function wire(){
       toggleAppFs();
     }
   });
+  let lastTipHost=null;
   document.addEventListener('pointermove',e=>{ LAST_POINTER_TARGET=e.target||null; },{passive:true});
   document.addEventListener('mouseleave',()=>{ LAST_POINTER_TARGET=null; });
   window.addEventListener('wheel',e=>{
@@ -836,17 +871,32 @@ function wire(){
       const step=Math.abs(dy)<40?0.05:APP_ZOOM_STEP;
       const delta=dy<0?step:-step;
       const zone=resolveContentZoomZone(e.target);
-      if(zone) stepContentZoom(zone,delta);
-      else stepAppZoom(delta);
+      if(zone){ WHEEL_CONTENT_ZONE=zone; WHEEL_CONTENT_DELTA+=delta; }
+      else { WHEEL_APP_DELTA+=delta; }
+      if(!WHEEL_ZOOM_RAF){
+        WHEEL_ZOOM_RAF=requestAnimationFrame(()=>{
+          WHEEL_ZOOM_RAF=0;
+          if(WHEEL_CONTENT_DELTA&&WHEEL_CONTENT_ZONE){
+            const d=WHEEL_CONTENT_DELTA, z=WHEEL_CONTENT_ZONE; WHEEL_CONTENT_DELTA=0;
+            stepContentZoom(z,d,{skipSave:true});
+            scheduleZoomResizeAndSave(true);
+          }
+          if(WHEEL_APP_DELTA){
+            const d=WHEEL_APP_DELTA; WHEEL_APP_DELTA=0;
+            stepAppZoom(d,{skipSave:true});
+            scheduleZoomResizeAndSave(false);
+          }
+        });
+      }
     }
   },{passive:false});
   document.addEventListener('mousedown',e=>{ const p=$('#pop'); if(!p.hidden&&!p.contains(e.target)&&!(POP_ANCHOR&&POP_ANCHOR.contains(e.target))) closePop(); });
-  document.addEventListener('mouseover',e=>{ const t=e.target.closest&&e.target.closest('[data-tip]'); if(t) showTip(t); });
-  document.addEventListener('mouseout',e=>{ const t=e.target.closest&&e.target.closest('[data-tip]'); if(t&&!t.contains(e.relatedTarget)) hideTip(); });
+  document.addEventListener('mouseover',e=>{ const t=e.target.closest&&e.target.closest('[data-tip]'); if(t===lastTipHost) return; lastTipHost=t||null; if(t) showTip(t); });
+  document.addEventListener('mouseout',e=>{ const t=e.target.closest&&e.target.closest('[data-tip]'); if(t&&!t.contains(e.relatedTarget)){ lastTipHost=null; hideTip(); } });
   document.addEventListener('focusin',e=>{ const t=e.target.closest&&e.target.closest('[data-tip]'); if(t) showTip(t); });
-  document.addEventListener('focusout',hideTip);
-  document.addEventListener('scroll',hideTip,true);
-  let rt=null; window.addEventListener('resize',()=>{ clearTimeout(rt); rt=setTimeout(()=>{ if(APP_ZOOM.mode==='auto') applyAppZoom(APP_ZOOM,{skipSave:true,announce:false}); else resizeVisibleCharts(); },120); });
+  document.addEventListener('focusout',()=>{ lastTipHost=null; hideTip(); });
+  document.addEventListener('scroll',()=>{ const tipEl=$('#tip'); if(tipEl&&!tipEl.hidden){ lastTipHost=null; hideTip(); } },{capture:true,passive:true});
+  let rt=null; window.addEventListener('resize',()=>{ clearTimeout(rt); rt=setTimeout(()=>{ if(typeof syncTabIndicator==='function') syncTabIndicator(true); if(APP_ZOOM.mode==='auto') applyAppZoom(APP_ZOOM,{skipSave:true,announce:false}); else resizeVisibleCharts(); },120); });
   let dragN=0;
   window.addEventListener('dragenter',e=>{ if(e.dataTransfer&&[...e.dataTransfer.types].includes('Files')){ dragN++; $('#drop').hidden=false; } });
   window.addEventListener('dragleave',e=>{ if(e.dataTransfer&&[...e.dataTransfer.types].includes('Files')){ dragN=Math.max(0,dragN-1); if(!dragN) $('#drop').hidden=true; } });

@@ -417,6 +417,19 @@ async function webTroubleshoot(){
 /* ============================== 2.9.0：欢迎页 ==============================
    打开工作台先选工作文件夹：设置和数据都存在文件夹里，不依赖浏览器缓存；浏览器只记住「上次是哪个文件夹」。
    不选文件夹 = 示例模式，改动只在内存里，关掉就丢。带数据的工作台（EMB）照旧直接打开。 */
+function syncBodyOverlays(){
+  const b=document.body; if(!b||!b.classList) return;
+  const m=$('#modal'), w=$('#welcome'), i=$('#intro');
+  b.classList.toggle('has-modal',!!(m&&!m.hidden));
+  b.classList.toggle('has-welcome',!!(w&&!w.hidden));
+  b.classList.toggle('has-intro',!!(i&&!i.hidden));
+}
+function observeBodyOverlays(){
+  syncBodyOverlays();
+  if(typeof MutationObserver==='undefined') return;
+  const ob=new MutationObserver(syncBodyOverlays);
+  ['#modal','#welcome','#intro'].forEach(sel=>{ const el=$(sel); if(el) ob.observe(el,{attributes:true,attributeFilter:['hidden']}); });
+}
 let DEMO=false,SAMPLE_OK=false,WELCOME_STEP='',WELCOME_RENDER_KEY='';
 function welcomeContact(){ return h('div',{class:'wl-contact'},h('span',null,'由 ',h('b',null,'温焕健'),' 维护 · 26022775'),h('span',null,'有问题，欢迎联系')); }
 /* 品牌开场每个标签页只自动播放一次；动画不参与数据初始化，也不控制项目恢复。 */
@@ -428,8 +441,8 @@ function playIntro(replay=false){
  if(reduced||(!replay&&(seen||ls.get('hasUsedFolder',false)||WEB_SAVED_HANDLE)))return;
  if(INTRO_FINISH)INTRO_FINISH();const previous=document.activeElement,skip=$('#introSkip');let timer;
  const key=e=>{if(e.key==='Escape'){e.preventDefault();finish();}else if(e.key==='Tab'){e.preventDefault();skip.focus();}};
- const finish=()=>{clearTimeout(timer);box.hidden=true;box.classList.remove('playing');document.removeEventListener('keydown',key,true);INTRO_FINISH=null;if(document.activeElement===skip&&previous?.isConnected)previous.focus({preventScroll:true});};
- INTRO_FINISH=finish;box.classList.remove('playing');box.hidden=false;void box.offsetWidth;box.classList.add('playing');skip.onclick=finish;document.addEventListener('keydown',key,true);timer=setTimeout(finish,1650);
+ const finish=()=>{clearTimeout(timer);box.hidden=true;box.classList.remove('playing');syncBodyOverlays();document.removeEventListener('keydown',key,true);INTRO_FINISH=null;if(document.activeElement===skip&&previous?.isConnected)previous.focus({preventScroll:true});};
+ INTRO_FINISH=finish;box.classList.remove('playing');box.hidden=false;syncBodyOverlays();void box.offsetWidth;box.classList.add('playing');skip.onclick=finish;document.addEventListener('keydown',key,true);timer=setTimeout(finish,780);
 }
 function syncWelcome(){
   if(EMB) return;
@@ -501,17 +514,36 @@ async function init(){
   RULE_POLICY=EMB?(ls.get('rulePolicy',null)||EMB.rulePolicy||null):null;RULESET=activeRuleset();if(EMB&&!RULE_POLICY){RULE_POLICY={state:'locked',ruleset:clone(RULESET),hash:AnyDVersion.sha256(AnyDVersion.stable(RULESET)),confirmedAt:EMB.exportedAt||null};RULESETS=[clone(RULESET)];}
   $('#rulesName').textContent=RULESET.name;
   if(window.GFK_LAYOUT) $('#layoutSw').hidden=true;
-  wire(); setLayout(ls.get('layout','B')); setBT(BT);
-  let ds=null;
-  if(EMB) try{ const c=await idb.get(DSKEY); if(c&&c.n) ds=c; }catch(e){}
-  if(!ds&&EMB){ showLoading('载入随文件附带的数据…'); await tick(); try{ ds=await decodeEmbedded(); }catch(e){ console.error(e); alert('附带数据读取失败：'+e.message+'\n请用新版 Edge / Chrome 打开'); } hideLoading(); }
-  if(!ds){ showLoading('加载示例数据…'); await tick(); ds=sampleDataset(); hideLoading(); }
-  DS=ds; prepare(DS);const packed=encodeDataset(DS);DATA_CONTENT_HASH=await AnyDVersion.data(packed.meta,packed.bytes);
-  let s=null; const m=EMB&&location.hash.match(/#v=(.+)$/); if(m) s=decodeState(m[1]); if(!s) s=ls.get('last',null);   // 普通工作台不从地址栏恢复视图：示例模式关掉就丢，文件夹模式以文件夹为准
-  STATE=s||clone(DEFAULT);
-  afterDataChange();
-  await webInit();
+  wire(); observeBodyOverlays(); setLayout(ls.get('layout','B')); setBT(BT);
+  let ds=null, autoConnected=false;
+  if(!EMB){
+    try{
+      WEB_SAVED_HANDLE=window.__ANYD_DESKTOP__?.loadDirHandle?await window.__ANYD_DESKTOP__.loadDirHandle(WEB_HANDLE_KEY):await idb.get(WEB_HANDLE_KEY);
+      if(WEB_SAVED_HANDLE){
+        const p=await WEB_SAVED_HANDLE.queryPermission({mode:'readwrite'});
+        if(p==='granted'){
+          await webConnect(WEB_SAVED_HANDLE,{auto:true});
+          autoConnected=!!(WEB&&DS);
+        }else updateLinkBtn();
+      }
+    }catch(e){ updateLinkBtn(); }
+  }
+  if(!autoConnected){
+    if(EMB) try{ const c=await idb.get(DSKEY); if(c&&c.n) ds=c; }catch(e){}
+    if(!ds&&EMB){ showLoading('载入随文件附带的数据…'); await tick(); try{ ds=await decodeEmbedded(); }catch(e){ console.error(e); alert('附带数据读取失败：'+e.message+'\n请用新版 Edge / Chrome 打开'); } hideLoading(); }
+    if(!ds){ ds=sampleDataset(); }
+    DS=ds; prepare(DS);
+    let s=null; const m=EMB&&location.hash.match(/#v=(.+)$/); if(m) s=decodeState(m[1]); if(!s) s=ls.get('last',null);
+    STATE=s||clone(DEFAULT);
+    afterDataChange();
+    const deferHash=async()=>{ try{ const packed=encodeDataset(DS); DATA_CONTENT_HASH=await AnyDVersion.data(packed.meta,packed.bytes); }catch(e){} };
+    if(typeof requestIdleCallback==='function') requestIdleCallback(()=>deferHash(),{timeout:400});
+    else setTimeout(()=>deferHash(),0);
+    if(EMB) await webInit();
+    else { updateLinkBtn(); window.addEventListener('beforeunload',e=>{if(WEB&&(WEB.queue?.running||WEB.epoch>WEB.saved)){e.preventDefault();e.returnValue='项目正在保存或执行任务';}});window.addEventListener('pagehide',()=>{if(WEB){WEB.stopped=true;WEB.lease?.release();WEB.worker?.terminate();clearInterval(WEB.timer);}});document.addEventListener('visibilitychange',()=>{if(WEB&&!document.hidden){webTick(WEB);if(WEB.doneTitle){WEB.doneTitle='';document.title='AnyD 多维分析工作台';}}}); }
+  }
   syncWelcome();
+  if(typeof syncTabIndicator==='function') requestAnimationFrame(()=>syncTabIndicator(true));
 }
 window.GFK4={get chart(){return chart;},get DS(){return DS;},get STATE(){return STATE;},set STATE(v){ STATE=normCfg(v); schedule(); },get market(){return CUR_MKT;},set market(v){ setMarket(v); },
   compute,enrich,modelRank,classifyRows,setLayout,setRuleset,render,get REPORTS(){return REPORTS;},openReportById,setTab,setAppTheme,navigateWithContext,openCommandPalette,toggleActiveWorkspaceNav,enterPresent,exitPresent,registerHistAdapter};

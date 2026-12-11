@@ -4,7 +4,7 @@
 .explore[data-layout="C"]{grid-template-columns:212px minmax(0,1fr) 316px}
 .explore[data-layout="B"] .lib{display:none}
 .main{min-width:0;display:flex;flex-direction:column;gap:12px}
-.card{background:var(--surface);border:1px solid var(--border);border-radius:var(--r);padding:14px 16px;min-width:0;box-shadow:var(--shadow-sm)}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:var(--r);padding:14px 16px;min-width:0;box-shadow:var(--shadow-sm);contain:layout style;transition:border-color 180ms var(--ease),box-shadow 180ms var(--ease)}
 
 /* 布局 B：句式配置 */
 .sentence{display:flex;flex-wrap:wrap;align-items:center;gap:8px 6px;font-size:var(--fs-md);line-height:1.9;color:var(--ink-2)}
@@ -56,7 +56,8 @@
 
 /* ---------- KPI（去套娃：统一单卡细线指标带） ---------- */
 .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(138px,1fr));gap:1px;background:var(--grid);border:1px solid var(--border);border-radius:var(--r);overflow:hidden;box-shadow:var(--shadow-sm)}
-.kpi{background:var(--surface);border:0;border-radius:0;padding:11px 14px;min-width:0;box-shadow:none}
+.kpi{background:var(--surface);border:0;border-radius:0;padding:11px 14px;min-width:0;box-shadow:none;transition:background-color 140ms var(--ease)}
+.kpi:hover{background:var(--surface-2)}
 .kpi .k{font-size:var(--fs-xs);color:var(--muted);font-weight:500;display:flex;align-items:center;gap:5px;white-space:nowrap;overflow:hidden}
 .kpi .v{font-size:21px;font-weight:700;margin-top:2px;letter-spacing:-.02em;white-space:nowrap;font-variant-numeric:tabular-nums;line-height:1.25}
 .kpi .d{font-size:var(--fs-xs);margin-top:2px;white-space:nowrap}
@@ -535,7 +536,7 @@ table.models th,table.models td{padding-left:6px;padding-right:6px}table.models 
 #chartTypes .tb-btn:hover,#chartTypes .ov-btn:hover,#chartTypes .ct-btn:hover{background:var(--surface-3);color:var(--ink)}
 .bcard .icon-sm{padding:3px 8px}
 /* 3.0：首次口径设置与分段编辑器沿用看板配色，窄屏允许表格横向滚动。 */
-body:has(#modal:not([hidden])) #welcome{display:none}
+body.has-modal #welcome{display:none}
 .bin-fields{margin:14px 0;overflow-x:auto}
 .bin-equal{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
 .bin-equal label{display:flex;flex-direction:column;gap:6px;font-size:var(--fs-sm)}

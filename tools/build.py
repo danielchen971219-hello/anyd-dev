@@ -70,7 +70,8 @@ def styles_bundle():
 def build_html():
     p = [rd(SRC / "template/head.html"), styles_bundle(), rd(SRC / "template/body.html")]
     p.append("<script>\n" + rd(SRC / "vendor/echarts.min.js") + "\n</script>\n")
-    p.append("<script>" + rd(SRC / "vendor/xlsx.full.min.js") + "\n</script>\n")
+    xlsx_raw = rd(SRC / "vendor/xlsx.full.min.js").replace("</script>", "<\\/script>")
+    p.append('<script type="text/plain" id="anyd-vendor-xlsx">' + xlsx_raw + '</script>\n')
     p.append(rd(SRC / "template/layout.html"))
     for n in CORE:
         p.append("<script>" + rd(SRC / "core" / n) + "\n</script>\n")
@@ -136,7 +137,7 @@ def cmd_verify(a):
     errs = check_versions()
     # 结构检查
     html = rd(DIST / HTML_REL)
-    for tok in ["window.__GFK_SHELL", "AnyDBinning", "AnyDGeo", "AnyDLineup", "AnyDPPT", "/* src/app.bundle.js */",
+    for tok in ["window.__GFK_SHELL", "AnyDBinning", "AnyDGeo", "AnyDLineup", "AnyDPPT", "anyd-vendor-xlsx", "/* src/app.bundle.js */",
                 "init().catch(", "const APP='%s'" % v]:
         if tok not in html:
             errs.append("anyd_app.html 缺少关键标记: " + tok)
@@ -147,8 +148,12 @@ def cmd_verify(a):
         sf = SRC / "styles" / n
         if not sf.is_file():
             errs.append("缺少样式模块: " + n)
-        elif re.search(r"transition\s*:\s*all\b", rd(sf), re.I):
-            errs.append("样式模块含 transition:all: " + n)
+        else:
+            stxt = rd(sf)
+            if re.search(r"transition\s*:\s*all\b", stxt, re.I):
+                errs.append("样式模块含 transition:all: " + n)
+            if "body:has(" in stxt:
+                errs.append("样式模块含高开销根级选择器 body:has(: " + n)
     for n in APP:
         if html.count("/* ===== BEGIN %s ===== */" % n) != 1 or html.count("/* ===== END %s ===== */" % n) != 1:
             errs.append("应用模块边界异常: " + n)

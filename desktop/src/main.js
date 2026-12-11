@@ -100,14 +100,27 @@ function loadWindowState() {
   }
 }
 
-function saveWindowState(win) {
+let winStateTimer = null;
+function saveWindowState(win, sync = true) {
   if (!win || win.isDestroyed() || isSmokeMode) return;
   try {
     const maximized = win.isMaximized();
     const bounds = maximized ? win.getNormalBounds() : win.getBounds();
-    fs.mkdirSync(path.dirname(windowStatePath()), { recursive: true });
-    fs.writeFileSync(windowStatePath(), JSON.stringify({ ...bounds, maximized }, null, 2), 'utf-8');
+    const file = windowStatePath();
+    const json = JSON.stringify({ ...bounds, maximized }, null, 2);
+    if (sync) {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, json, 'utf-8');
+    } else {
+      fsp.mkdir(path.dirname(file), { recursive: true })
+        .then(() => fsp.writeFile(file, json, 'utf-8'))
+        .catch(() => {});
+    }
   } catch {}
+}
+function scheduleSaveWindowState(win) {
+  clearTimeout(winStateTimer);
+  winStateTimer = setTimeout(() => saveWindowState(win, false), 300);
 }
 
 async function exportWindowPdf(targetWin, suggestedName = 'AnyD_导出.pdf') {
@@ -200,7 +213,8 @@ function createWindow() {
     y: st.y,
     minWidth: 1024,
     minHeight: 680,
-    show: !isSmokeMode,
+    backgroundColor: '#f4f6fa',
+    show: false,
     title: 'AnyD 多维分析工作台 · GfK',
     icon: fs.existsSync(ICON_PATH) ? ICON_PATH : undefined,
     webPreferences: {
@@ -213,11 +227,19 @@ function createWindow() {
     },
   });
 
-  if (st.maximized && !isSmokeMode) win.maximize();
+  win.once('ready-to-show', () => {
+    if (!isSmokeMode && !win.isDestroyed()) {
+      if (st.maximized) win.maximize();
+      win.show();
+    }
+  });
 
-  win.on('resize', () => saveWindowState(win));
-  win.on('move', () => saveWindowState(win));
-  win.on('close', () => saveWindowState(win));
+  win.on('resize', () => scheduleSaveWindowState(win));
+  win.on('move', () => scheduleSaveWindowState(win));
+  win.on('close', () => {
+    clearTimeout(winStateTimer);
+    saveWindowState(win, true);
+  });
 
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (!url || url === 'about:blank' || url.startsWith('blob:') || url.startsWith('anyd:')) {

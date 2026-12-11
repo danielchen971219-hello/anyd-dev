@@ -548,22 +548,25 @@ function renderModelCard(box,r,st){
     specEl=h('div',{class:'mc-section'},sheet);
   }
 
-  /* 卡片月度走势图（手绘线框 + 内置 销量 / 销额 微切换） */
+  /* 卡片月度走势图（复用实例 + 200ms 丝滑过渡） */
   const ch=h('div',{class:'mc-chart'});
   const drawCardChart=()=>{
     if(!window.echarts||!info.mu.length) return;
-    if(st.cardChart){ st.cardChart.dispose(); st.cardChart=null; }
     const T=tokens(), [lo,hi]=resolvePeriod(st.period||STATE.period);
     let f=0; while(f<info.mu.length&&!(info.mu[f]>0)) f++; const from=Math.max(0,Math.min(f,lo));
     const idx=[]; for(let m=from;m<info.mu.length;m++) idx.push(m);
-    const ec=echarts.init(ch,null,{renderer:'canvas'}); st.cardChart=ec;
-    ec.setOption({animation:false,grid:{left:6,right:6,top:10,bottom:4,containLabel:true},
+    const alive=st.cardChart&&!(st.cardChart.isDisposed&&st.cardChart.isDisposed())&&st.cardChart.getDom&&st.cardChart.getDom()===ch;
+    const ec=alive?st.cardChart:echarts.init(ch,null,{renderer:'canvas'});
+    if(!alive&&st.cardChart){ try{ st.cardChart.dispose(); }catch{} }
+    st.cardChart=ec;
+    ec.setOption({animation:true,animationDuration:200,animationDurationUpdate:180,animationEasing:'cubicOut',
+      grid:{left:6,right:6,top:10,bottom:4,containLabel:true},
       tooltip:{trigger:'axis',confine:true,backgroundColor:T.surface,borderColor:T.border,textStyle:{color:T.ink,fontSize:12},
         formatter:ps=>{ const m=idx[ps[0].dataIndex]; return `<b>${ymText(ymOfA(DS.baseA+m))}</b><br>销量 ${fmt(info.mu[m],'int')}${hasE?`<br>销售额 ${fmt(info.me[m],'eur')}`:''}<br>均价 ${fmt(info.mu[m]>0?info.me[m]/info.mu[m]:NaN,'eur0')}`; }},
       xAxis:{type:'category',data:idx.map(m=>ymText(ymOfA(DS.baseA+m))),axisLabel:{color:T.muted,fontSize:10},axisLine:{lineStyle:{color:T.axis}},axisTick:{show:false}},
       yAxis:[{type:'value',axisLabel:{color:T.muted,fontSize:10,formatter:v=>compact(v)},splitLine:{lineStyle:{color:T.grid}}},{type:'value',show:false,scale:true}],
       series:[{type:'bar',data:idx.map(m=>({value:chartFam==='e'?Math.round(info.me[m]):info.mu[m],itemStyle:{color:m>=lo&&m<=hi?T.s[0]:T.seqLo,borderRadius:[3,3,0,0]}})),barCategoryGap:'28%'},
-        {type:'line',yAxisIndex:1,data:idx.map(m=>info.mu[m]>0?Math.round(info.me[m]/info.mu[m]):null),symbol:'circle',symbolSize:4,showSymbol:false,lineStyle:{color:T.s[1],width:2},itemStyle:{color:T.s[1]},connectNulls:false}]});
+        {type:'line',yAxisIndex:1,data:idx.map(m=>info.mu[m]>0?Math.round(info.me[m]/info.mu[m]):null),symbol:'circle',symbolSize:4,showSymbol:false,lineStyle:{color:T.s[1],width:2},itemStyle:{color:T.s[1]},connectNulls:false}]},true);
   };
   const chSw=hasE?h('div',{class:'mc-ch-sw'},
     h('button',{type:'button',class:chartFam==='u'?'on':'',onclick:e=>{ chartFam='u'; st.cardFam='u'; $$('button',chSw).forEach(b=>b.classList.remove('on')); e.currentTarget.classList.add('on'); drawCardChart(); }},'销量'),
@@ -611,8 +614,13 @@ function modelMatrix(){
 }
 
 /* ============================== 右侧：统计范围 / 关注对象 ============================== */
-function renderPane(){
-  const pane=$('#pane'); const st=pane.scrollTop;
+let LAST_PANE_SIG='';
+function renderPane(force){
+  const pane=$('#pane'); if(!pane) return;
+  const sig=[DS&&DS.n,CUR_MKT,STATE&&JSON.stringify(STATE.period),STATE&&JSON.stringify(STATE.filters),EXP&&[...EXP].join(','),LIB&&LIB.items.length,LIB&&LIB.folders.length,ACTIVE_ITEM,lastKpi?lastKpi.du+','+lastKpi.u:'',RULESET&&RULESET.id].join('|');
+  if(!force&&pane.childElementCount&&sig===LAST_PANE_SIG) return;
+  LAST_PANE_SIG=sig;
+  const st=pane.scrollTop;
   $$('.vlist',pane).forEach(l=>{ if(l.dataset.id) LIST_SCROLL[l.dataset.id]=l.scrollTop; });
   pane.innerHTML='';
   const k=lastKpi;
@@ -648,7 +656,13 @@ function renderPane(){
   pane.append(den,num);
   pane.scrollTop=st;
 }
-function setMarket(v){ CUR_MKT=v||'ALL'; ls.set('market',CUR_MKT); RANKS.clear(); schedule(); if(!$('#board').hidden) renderBoard(); if(!$('#lineupView').hidden) renderLineupTab(); if(!$('#overviewView').hidden) renderOverviewTab(); }
+function setMarket(v){
+  CUR_MKT=v||'ALL'; ls.set('market',CUR_MKT); RANKS.clear(); schedule();
+  if(typeof markTabsDirty==='function') markTabsDirty(['board','report','lineup','overview']);
+  if(!$('#board').hidden){ if(typeof TAB_DIRTY!=='undefined') TAB_DIRTY.board=false; renderBoard(); }
+  if(!$('#lineupView').hidden){ if(typeof TAB_DIRTY!=='undefined') TAB_DIRTY.lineup=false; renderLineupTab(); }
+  if(!$('#overviewView').hidden){ if(typeof TAB_DIRTY!=='undefined') TAB_DIRTY.overview=false; renderOverviewTab(); }
+}
 function addFilterField(key,scope){
   const f=F(key); if(!f) return;
   const ex=STATE.filters.find(x=>x.key===key&&x.scope===scope);

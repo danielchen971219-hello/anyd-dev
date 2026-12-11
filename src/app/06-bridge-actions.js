@@ -122,6 +122,8 @@ window.AnyD={
       view:stateToView(STATE)};
   },
   xlsx(){
+    if(typeof ensureXLSXSync==='function') ensureXLSXSync();
+    if(!window.XLSX) throw new Error('Excel 引擎未就绪，请改用异步导出');
     const r=this.result(); const wb=XLSX.utils.book_new();
     const info=[['标题',r.title],['期间',r.period],['口径',r.scope],['怎么读',r.read],[],['关键事实'],...r.facts.map(f=>['',f]),[],['指标','数值','变化'],...r.kpis.map(k=>[k.name,k.value,k.change]),[],['设置码',JSON.stringify(r.view)]];
     XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(info),'说明');
@@ -549,7 +551,7 @@ const ACTIONS={
     const kind=c.kind||'png'; let name, blob, folder=c.folder!=null?String(c.folder):ctxFolder();
     const base=c.name?String(c.name).replace(/\.(png|xlsx|csv|json|html)$/i,''):dimName();
     if(kind==='png'){ blob=await chartBlob(); if(!blob) throw new Error('当前视图没有图（表格或单个数字视图），可以导出 xlsx / csv'); name=base+'.png'; }
-    else if(kind==='xlsx'){ blob=b64Blob(window.AnyD.xlsx(),XLSX_TYPE); name=base+'.xlsx'; }
+    else if(kind==='xlsx'){ if(typeof ensureXLSX==='function') await ensureXLSX(); blob=b64Blob(window.AnyD.xlsx(),XLSX_TYPE); name=base+'.xlsx'; }
     else if(kind==='csv'){ blob=new Blob(['﻿'+csvOf(tableMatrix())],{type:'text/csv'}); name=base+'.csv'; }
     else if(kind==='models'){ const mr=modelRank(STATE,[]); if(!mr) throw new Error('数据里没有型号列'); const keep=MB.rows; MB.rows=mr.rows; const m=modelMatrix(); MB.rows=keep; blob=new Blob(['﻿'+csvOf(m)],{type:'text/csv'}); name='型号榜_'+base+'.csv'; }
     else if(kind==='library'){ const fid=c.folder!=null?folderIdOf(c.folder,false):undefined; const folders=fid===undefined?LIB.folders:fid?[folderOf(fid)]:[], items=fid===undefined?LIB.items:itemsIn(fid);

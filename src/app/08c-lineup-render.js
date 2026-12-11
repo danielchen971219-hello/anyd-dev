@@ -555,6 +555,7 @@ function saveLineups(){
   const cur=activeLineup(); cur.updatedAt=new Date().toISOString();
   ls.set('lineups',LINEUPS); ls.set('lineupActive',LINEUP_ACTIVE);
   updateLineupCount();
+  if(typeof markTabsDirty==='function') markTabsDirty(['lineup']);
 }
 function updateLineupCount(){
   const el=$('#lineupCount'); if(!el) return;
@@ -1206,7 +1207,7 @@ function openLineupCardModal(card,mr,lu){
       if(!$('#lineupView')?.hidden) renderLineupTab();
     };
     fInp.onchange=()=>{ if(fInp.files&&fInp.files[0]) setBlob(fInp.files[0]); fInp.value=''; };
-    photoBar.append(
+    photoBar.append(...[
       fInp,
       h('span',{class:'lu-cpb-none'+(curImg?' ok':'')},curImg?(vCnt>1?'已配关门/开门':'已配实物图'):'线框图'),
       h('span',{class:'lu-cpb-hint'},`型号 ${activeModel} · 点图查看关门/开门图，或 ⌘/Ctrl+V 贴图`),
@@ -1219,7 +1220,8 @@ function openLineupCardModal(card,mr,lu){
         toast(`已清除「${activeModel}」实物图`);
         showMember(activeModel);
         if(!$('#lineupView')?.hidden) renderLineupTab();
-      }},'清除'):null);
+      }},'清除'):null,
+    ].filter(Boolean));
   };
 
   const onModalPaste=async e=>{
@@ -1599,7 +1601,7 @@ function renderLineupMatrix(host,lu,mr,matrix,hiddenCount,hiddenModels){
               class:'lu-wf-wrap img'+(prefs.photoSize==='lg'?' lg':'')+(prefs.wfTrueScale?' is-scaled':''),
               title:'点击查看大图及切换关门图/开门图（右上角 📷 可快捷换图）',
               onclick:e=>{ e.stopPropagation(); openModelPhotoLightbox({model:card.repModel,brand:card.brand||'',fallbackUrl:card.image}); },
-            },h('img',{src:card.image,alt:card.displayName,style:luPhotoBoxStyle(wfSpec,!!prefs.wfTrueScale)}))
+            },h('img',{src:card.image,alt:card.displayName,decoding:'async',loading:'lazy',style:luPhotoBoxStyle(wfSpec,!!prefs.wfTrueScale)}))
             :(allowWf?h('div',{class:'lu-wf-wrap'+(prefs.photoSize==='lg'?' lg':'')+(prefs.wfTrueScale?' is-scaled':''),html:luWireframeSvgHtml(wfSpec,wfScale,!!prefs.wfTrueScale)}):null);
           const infoNodes=lines.map(ln=>{
             if(ln.id==='model'){
@@ -2378,6 +2380,7 @@ function openLineupCaliberModal(lu,matrix,focusTarget){
 
 /* ---------- 主入口：渲染「对阵」工作区 ---------- */
 function renderLineupTab(){
+  if(typeof TAB_DIRTY!=='undefined'){ TAB_DIRTY.lineup=false; TAB_RENDERED.lineup=true; }
   const root=$('#lineupView'); if(!root) return;
   disposeLineupPkChart();
   disposeLineupMatrixObservers();

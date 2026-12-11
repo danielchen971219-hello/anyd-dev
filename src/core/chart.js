@@ -77,6 +77,14 @@ function primRich(T,size){ return {hl:{color:T.s[0],fontWeight:700,fontSize:size
 /* 3.10.0：图右上角标「首位度 x.x：A > B · 去年 y.y（±z）」；会跟着图进导出图片、看板卡片、报告 */
 function chartSpec(res,T,mini){
   const sp=chartSpecCore(res,T,mini), b=res.primBadge;
+  if(sp&&sp.option){
+    const o0=sp.option;
+    if(o0.animation===undefined) o0.animation=true;
+    if(o0.animationDuration===undefined) o0.animationDuration=240;
+    if(o0.animationDurationUpdate===undefined) o0.animationDurationUpdate=200;
+    if(!o0.animationEasing) o0.animationEasing='cubicOut';
+    if(o0.animationThreshold===undefined) o0.animationThreshold=1200;
+  }
   if(!b||!sp||!sp.option) return sp;
   const o=sp.option, dy=mini?16:20, bump=x=>{ if(x&&typeof x.top==='number') x.top+=dy; else if(x&&x.top==null) x.top=(mini?40:60)+dy; };
   (Array.isArray(o.grid)?o.grid:[o.grid||(o.grid={})]).forEach(bump);
@@ -99,7 +107,7 @@ function chartSpecCore(res,T,mini){
   const fs=mini?10:11;
   const LB=c.labels==='on'||c.labels==='off'?c.labels:'auto', labOn=LB==='on', labOff=LB==='off';   // 数字标签：自动 / 显示 / 隐藏
   const textStyle={fontFamily:T.font,color:T.ink2,fontSize:fs};
-  const ttBase={confine:true,backgroundColor:T.surface,borderColor:T.border,borderWidth:1,padding:[8,10],textStyle:{color:T.ink,fontSize:12,fontFamily:T.font},extraCssText:'box-shadow:0 6px 20px rgba(0,0,0,.15);border-radius:8px;'};
+  const ttBase={confine:true,backgroundColor:T.surface,borderColor:T.border,borderWidth:1,padding:[10,12],textStyle:{color:T.ink,fontSize:12,fontFamily:T.font},extraCssText:'box-shadow:0 10px 28px rgba(15,23,42,.16);border-radius:10px;'};
   const row=(color,val,name,sub)=>`<div class="tt-r"><i style="background:${esc(color)}"></i><b>${esc(val)}</b><span>${esc(name)}</span>${sub?`<em>${esc(sub)}</em>`:''}</div>`;
   const sub=(a,b)=>{ const p=[]; if(show!=='value') p.push(fmt(cur.raw[a][b],M.fmt,true)); if(delta){ p.push('本期 '+fmt(cur.v[a][b],baseKind,true)); p.push(base+' '+fmt(prev.v[a][b],baseKind,true)); } return p.join(' · '); };
   const ss=res.sel.s.labels;
@@ -1022,7 +1030,7 @@ function chartSpecCore(res,T,mini){
       label:labOn?(type==='area'?{show:true,position:'inside',color:'#fff',fontSize:lfs,textShadowColor:'rgba(0,0,0,.4)',textShadowBlur:2,formatter:p=>{ const v=p.value; return Number.isFinite(v)&&colTot[p.dataIndex]>0&&Math.abs(v)/colTot[p.dataIndex]>=0.05?fmt(v,kind,true):''; }}:{show:true,position:'top',color:s.color,fontSize:lfs,formatter:cfmt}):{show:false},
       labelLayout:labOn?{hideOverlap:true}:undefined};
     return {type:'bar',name:s.name,data,stack:stacked?'t':undefined,barMaxWidth:horiz?22:36,barGap:'12%',barCategoryGap:'28%',
-      itemStyle:{color:s.color,borderRadius:stacked?0:(delta?2:(horiz?[0,3,3,0]:[3,3,0,0])),borderColor:stacked?T.surface:undefined,borderWidth:stacked?1:0},
+      itemStyle:{color:s.color,borderRadius:stacked?0:(delta?2:(horiz?[0,5,5,0]:[5,5,0,0])),borderColor:stacked?T.surface:undefined,borderWidth:stacked?1:0},
       label:labOff?{show:false}
         :(!multi&&(labOn||(!mini&&(horiz||NX<=16))))?{show:true,position:horiz?'right':'top',color:T.ink2,fontSize:labOn&&!horiz&&NX>16?lfs:fs,formatter:p=>fmt(p.value,kind,true)}
         :(labOn||segPct)&&stacked?{show:true,position:'inside',color:'#fff',fontSize:lfs,textShadowColor:'rgba(0,0,0,.4)',textShadowBlur:2,formatter:p=>{ const v=p.value; return segOk(v,p.dataIndex)?(segPct?fmt(Math.abs(v)/colTot[p.dataIndex],'pct',true):fmt(v,kind,true)):''; }}
@@ -1032,7 +1040,7 @@ function chartSpecCore(res,T,mini){
   });
   const catAxis={type:'category',data:xs,inverse:horiz,boundaryGap:!isLine,axisLine:{onZero:false,lineStyle:{color:T.axis}},axisTick:{show:false},
     axisLabel:{color:T.muted,fontSize:fs,interval:horiz?0:'auto',rotate:(!horiz&&!isLine&&NX>8)?35:0,width:horiz?150:96,overflow:'truncate',hideOverlap:!horiz}};
-  const valAxis={type:'value',axisLabel:{color:T.muted,fontSize:fs,formatter:axisFmt(kind)},splitLine:{lineStyle:{color:T.grid}},axisLine:{show:false},axisTick:{show:false},
+  const valAxis={type:'value',axisLabel:{color:T.muted,fontSize:fs,formatter:axisFmt(kind)},splitLine:{lineStyle:{color:T.grid,type:'dashed'}},axisLine:{show:false},axisTick:{show:false},
     max:(stacked&&show==='pct_x')?1:null};
   const allEx=!c.s&&res.extras?res.extras:[], exNames=new Set(allEx.map(e=>e.label)), exVal=(e,a)=>{ const v=e.vals[a]; return v==null||!Number.isFinite(v)?null:v; };
   const tooltip=Object.assign({trigger:'axis',axisPointer:{type:isLine?'line':'shadow',lineStyle:{color:T.axis},shadowStyle:{color:'rgba(128,128,128,.08)'}},
@@ -1109,7 +1117,7 @@ function chartSpecCore(res,T,mini){
       grid:[{left:8,right:'35%',top,bottom:6,containLabel:true},{left:'69%',right:mini?30:46,top,bottom:6,containLabel:true}],
       xAxis:[valAxis,panelX],yAxis:[catAxis,panelY],series:out}};
   }
-  return {type,horiz,NX,option:{textStyle,tooltip,legend,
+  return {type,horiz,NX,option:{animation:true,animationDuration:240,animationDurationUpdate:200,animationEasing:'cubicOut',animationThreshold:1200,textStyle,tooltip,legend,
     grid:{left:8,right:endLab?84:(horiz?48:20),top,bottom:6,containLabel:true},
     xAxis:horiz?valAxis:catAxis,yAxis:horiz?catAxis:(valAxis2?[valAxis,valAxis2]:valAxis),series:out}};
 }

@@ -113,6 +113,7 @@ function ovPinsMap(){
 }
 function saveOvPins(map){
   ls.set('overviewPins', map || {});
+  if(typeof markTabsDirty==='function') markTabsDirty(['overview']);
 }
 function ovNotesMap(){
   const raw = ls.get('overviewNotes', {});
@@ -120,6 +121,7 @@ function ovNotesMap(){
 }
 function saveOvNotes(map){
   ls.set('overviewNotes', map || {});
+  if(typeof markTabsDirty==='function') markTabsDirty(['overview']);
 }
 function ovMarketList(){
   const C = mktCol();
@@ -1216,6 +1218,7 @@ function ovRenderCountryTable(data){
 
 /* ---------- 主渲染函数：大盘故事板 ---------- */
 function renderOverviewTab(){
+  if(typeof TAB_DIRTY!=='undefined'){ TAB_DIRTY.overview=false; TAB_RENDERED.overview=true; }
   const root = $('#overviewView');
   if(!root) return;
   disposeOverviewCharts();

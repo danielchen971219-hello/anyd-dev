@@ -72,16 +72,9 @@ async function renderLineupPngBlob(lu,matrix,overridePrefs,overrideEm){
   };
   const drawWf=(spec,bx,by,bw,bh,trueScale)=>{
     if(!spec||bw<4||bh<8) return;
-    const {isBi,ox,oy,ow,oh,topH,fx,fy,fw,fh,floorY}=AnyDLineup.computeWireframeBox(spec,bx,by,bw,bh,!!trueScale);
+    const {isBi,ox,oy,ow,oh,topH,fx,fy,fw,fh}=AnyDLineup.computeWireframeBox(spec,bx,by,bw,bh,!!trueScale);
     const slim=ow<24;
     ctx.save();
-    if(trueScale){
-      const flW=Math.min(bw,Math.max(ow+4,bw*0.86));
-      const flX=bx+(bw-flW)/2;
-      ctx.beginPath();
-      ctx.strokeStyle='#cbd5e1'; ctx.lineWidth=1;
-      ctx.moveTo(flX,floorY); ctx.lineTo(flX+flW,floorY); ctx.stroke();
-    }
     if(isBi){
       ctx.fillStyle='#e2e8f0'; ctx.strokeStyle='#94a3b8'; ctx.lineWidth=slim?0.8:1.1;
       rrect(ox,oy,ow,oh,3); ctx.fill(); ctx.stroke();
@@ -281,14 +274,7 @@ async function renderLineupPngBlob(lu,matrix,overridePrefs,overrideEm){
         visible.forEach((card,ki)=>{
           const gc=ki%colsInCell, gr=Math.floor(ki/colsInCell);
           const sx=startX+gc*(slotW+gapX), sy=startY+gr*(slotH+gapY);
-          const isFocus=!!(prefs.focusHighlight&&plan.multiBrand&&card.isFocus);
           const bClr=luBrandColor(card.brand);
-          // 透明无外框风格：关注品牌仅用左侧细强调线，保持与透明底 PPT 一致
-          if(isFocus){
-            ctx.fillStyle=bClr;
-            rrect(px(sx),py(sy+0.015),Math.max(2,px(0.026)),Math.max(6,px(slotH-0.03)),1.5); ctx.fill();
-          }
-
           const photoImg=allowPhoto&&card.image?imgMap.get(card.image):null;
           const hasPhoto=!!photoImg;
           const hasWf=!hasPhoto&&allowWf;
@@ -299,14 +285,6 @@ async function renderLineupPngBlob(lu,matrix,overridePrefs,overrideEm){
             const bx=px(sx+0.008*pgSc), by=py(sy+0.008*pgSc), bw=px(Math.max(0.02,visualW-0.014*pgSc)), bh=px(Math.max(0.03,slotH-0.016*pgSc));
             const wfSpec=card.wireframe||AnyDLineup.buildWireframeSpec(card);
             const wfBox=AnyDLineup.computeWireframeBox(wfSpec,bx,by,bw,bh,!!prefs.wfTrueScale);
-            if(prefs.wfTrueScale){
-              const flW=Math.min(bw,Math.max(wfBox.fw+4,bw*0.86));
-              const flX=bx+(bw-flW)/2;
-              ctx.save();
-              ctx.beginPath(); ctx.strokeStyle='#cbd5e1'; ctx.lineWidth=1;
-              ctx.moveTo(flX,wfBox.floorY); ctx.lineTo(flX+flW,wfBox.floorY); ctx.stroke();
-              ctx.restore();
-            }
             const iw=photoImg.naturalWidth||photoImg.width||1, ih=photoImg.naturalHeight||photoImg.height||1;
             const sc=Math.min(wfBox.fw/iw,wfBox.fh/ih);
             const dw=iw*sc, dh=ih*sc;
@@ -314,15 +292,6 @@ async function renderLineupPngBlob(lu,matrix,overridePrefs,overrideEm){
             ctx.drawImage(photoImg,wfBox.fx+(wfBox.fw-dw)/2,dy,dw,dh);
           }else if(hasWf){
             drawWf(card.wireframe||AnyDLineup.buildWireframeSpec(card),px(sx+0.008*pgSc),py(sy+0.008*pgSc),px(Math.max(0.02,visualW-0.014*pgSc)),px(Math.max(0.03,slotH-0.016*pgSc)),!!prefs.wfTrueScale);
-          }
-
-          const isBi=String(card.fb||'').toUpperCase()==='BI'||!!(card.wireframe&&card.wireframe.builtIn);
-          if(isBi&&slotW>=0.64&&slotH>=0.36){
-            const bw2=slotW<0.90?16:20, bh2=slotH<0.44?11:13;
-            ctx.fillStyle='#efebf9';
-            rrect(px(sx+slotW)-bw2-2,py(sy)+2,bw2,bh2,3); ctx.fill();
-            ctx.textAlign='center'; ctx.textBaseline='middle'; ctx.fillStyle='#4f4698'; ctx.font=`700 ${slotH<0.44?6.2:7.2}px ${ff}`;
-            ctx.fillText('BI',px(sx+slotW)-bw2/2-2,py(sy)+2+bh2/2);
           }
 
           const tx=px(sx+0.014+visualW), tw=Math.max(24,px(slotW-0.024-visualW));
@@ -589,6 +558,7 @@ async function exportLineupExcel(lu,matrix){
       });
     });
   });
+  if(typeof ensureXLSXSync==='function') ensureXLSXSync();
   const wb=XLSX.utils.book_new();
   const ws=XLSX.utils.aoa_to_sheet(rows);
   XLSX.utils.book_append_sheet(wb,ws,'产品阵容对阵');

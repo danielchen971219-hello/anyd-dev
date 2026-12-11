@@ -1,9 +1,9 @@
 /* AnyD v4 · 05-lineup.css — 产品对阵矩阵、参数 PK、图库与大图灯箱 */
 /* 产品对阵工作区 */
-.lu{--lu-paper:color-mix(in srgb,var(--surface) 70%,var(--page));--lu-violet:color-mix(in srgb,#7063c6 58%,var(--ink));padding:12px 18px 64px;display:flex;flex-direction:column;gap:10px;max-width:100%;min-width:0}
-.lu-toolbar{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:9px 14px;display:flex;flex-direction:column;gap:7px}
-.lu-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
-.lu-row-sub{padding-top:7px;border-top:1px solid var(--grid)}
+.lu{--lu-paper:color-mix(in srgb,var(--surface) 70%,var(--page));--lu-violet:color-mix(in srgb,#7063c6 58%,var(--ink));padding:8px 16px 56px;display:flex;flex-direction:column;gap:7px;max-width:100%;min-width:0}
+.lu-toolbar{background:var(--surface);border:1px solid var(--border);border-radius:11px;padding:6px 11px;display:flex;flex-direction:column;gap:5px}
+.lu-row{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0}
+.lu-row-sub{padding-top:5px;border-top:1px solid var(--grid)}
 .lu-row .sp{flex:1}
 .lu-scope-grp{display:inline-flex;align-items:center;gap:2px;padding:2px;border-radius:999px;border:1px solid var(--border);background:var(--surface-2);max-width:100%}
 .lu-scope-grp .lu-scope-chip{border:0;background:transparent;padding:3px 10px;border-radius:999px}
@@ -95,7 +95,7 @@
 
 /* 二维价格矩阵白板 + 品牌聚光灯（整张直接展开，不锁内部纵向小视口） */
 .lu-board{background:var(--surface);border:1px solid var(--border);border-radius:12px;overflow:clip}
-.lu-board-hd{display:flex;align-items:center;justify-content:space-between;gap:8px 14px;flex-wrap:wrap;padding:9px 16px;min-height:44px;border-bottom:1px solid var(--border-2);background:var(--surface)}
+.lu-board-hd{display:flex;align-items:center;justify-content:space-between;gap:6px 12px;flex-wrap:wrap;padding:6px 14px;min-height:36px;border-bottom:1px solid var(--border-2);background:var(--surface)}
 .lu-board-tl{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0;flex:1}
 .lu-board-tl h2{margin:0;font-size:var(--fs-md);font-weight:750;letter-spacing:-.015em;color:var(--ink)}
 .lu-board-stat{font-size:var(--fs-xs);color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
@@ -117,17 +117,17 @@
 .lu-spot-reset{font-size:var(--fs-xs);margin-left:2px}
 .lu-board-meta{text-align:right;font-size:var(--fs-xs);color:var(--ink-2);display:flex;flex-direction:column;gap:2px}
 .lu-board-meta b{color:var(--ink);font-size:var(--fs-sm)}
-.lu-scroll{overflow-x:auto;overflow-y:visible;background:var(--lu-paper);background-image:radial-gradient(var(--border-2) .7px,transparent .7px);background-size:13px 13px}
+.lu-scroll{overflow:auto;max-height:calc(100dvh - 190px);min-height:360px;background:var(--lu-paper);background-image:radial-gradient(var(--border-2) .7px,transparent .7px);background-size:13px 13px}
 .lu-table{--lu-price-width:138px;--lu-card-w:224px;width:100%;border-collapse:separate;border-spacing:0;table-layout:fixed;min-width:calc(var(--lu-price-width) + var(--lu-cols) * (var(--lu-card-w) + 22px))}
 .lu-table th,.lu-table td{border-right:1px solid var(--border);border-bottom:1px solid var(--border)}
 .lu-table thead th{position:sticky;z-index:3}
-.lu-table .lu-tr-super th{top:0}
-.lu-table .lu-tr-col th{top:0}
+.lu-table .lu-tr-super th{top:0;z-index:4}
+.lu-table .lu-tr-col th{top:0;z-index:3}
 .lu-table thead:has(.lu-tr-super) .lu-tr-col th{top:30px}
-.lu-table .lu-yhead{width:var(--lu-price-width);left:0;z-index:5;background:var(--surface-2);text-align:left;padding:7px 10px;font-size:var(--fs-xs);color:var(--ink);box-shadow:2px 0 6px rgba(0,0,0,.04)}
+.lu-table thead th.lu-yhead{position:sticky;top:0;left:0;z-index:6;width:var(--lu-price-width);background:var(--surface-2);text-align:left;padding:7px 10px;font-size:var(--fs-xs);color:var(--ink);box-shadow:2px 0 6px rgba(0,0,0,.04)}
 .lu-yhead span{display:block;font-weight:650}
 .lu-yhead small{display:block;font-size:var(--fs-xs);color:var(--ink-2);font-weight:500}
-.lu-sg{height:30px;padding:4px 8px;text-align:center;font-size:var(--fs-xs);font-weight:700;color:var(--ink)}
+.lu-sg{height:30px;box-sizing:border-box;padding:4px 8px;text-align:center;font-size:var(--fs-xs);font-weight:700;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .lu-sg-fs{background:var(--accent-soft);color:var(--accent)}.lu-sg-bi{background:color-mix(in srgb,var(--lu-violet) 11%,var(--surface));color:var(--lu-violet)}.lu-sg-ot{background:var(--surface-3)}
 .lu-sg-0{background:var(--accent-soft);color:var(--accent)}
 .lu-sg-1{background:color-mix(in srgb,#0f766e 12%,var(--surface));color:#0f766e}
@@ -135,9 +135,9 @@
 .lu-sg-3{background:color-mix(in srgb,#d97706 13%,var(--surface));color:#b45309}
 .lu-sg-pct{font-style:normal;font-size:var(--fs-xs);font-weight:500;opacity:.8;font-variant-numeric:tabular-nums}
 .lu-table .lu-gsep{border-left:2px solid color-mix(in srgb,var(--ink) 26%,var(--border-2))}
-.lu-table .lu-colhd{position:relative;left:auto;width:calc(var(--lu-card-w) + 22px);background:var(--lu-paper);padding:8px 8px 6px;text-align:center}
+.lu-table .lu-colhd{position:sticky;left:auto;width:calc(var(--lu-card-w) + 22px);background:var(--surface-2);box-shadow:0 1px 0 var(--border-2);padding:8px 8px 6px;text-align:center}
 .lu-colhd.draggable{cursor:grab;user-select:none;transition:background-color 140ms var(--ease),opacity 140ms var(--ease),box-shadow 120ms var(--ease)}
-.lu-colhd.draggable:hover{background:color-mix(in srgb,var(--accent) 7%,var(--lu-paper))}
+.lu-colhd.draggable:hover{background:color-mix(in srgb,var(--accent) 8%,var(--surface-2))}
 .lu-colhd.draggable:active{cursor:grabbing}
 .lu-colhd.dragging{opacity:.42;background:var(--surface-3)}
 .lu-colhd.drop-left{box-shadow:inset 3.5px 0 0 var(--accent)}
@@ -165,11 +165,11 @@
 .lu-table tbody tr:nth-child(even) .lu-cell{background:color-mix(in srgb,var(--surface) 63%,transparent)}
 .lu-cell-cards{display:flex;flex-wrap:wrap;align-items:stretch;gap:9px}
 
-/* 透明底无外框 + 左侧品牌色条，卡片固定宽度且视觉清爽 */
-.lu-card{--card-ink:color-mix(in srgb,var(--lu-brand) 57%,var(--ink));position:relative;width:var(--lu-card-w,184px);flex:0 0 var(--lu-card-w,184px);max-width:100%;padding:9px 10px 10px 11px;cursor:pointer;display:flex;flex-direction:column;align-items:stretch;gap:5px;min-width:0;background:transparent;border:0;border-left:3.5px solid var(--lu-brand,var(--accent));border-radius:0 6px 6px 0;transition:transform .15s,border-color .15s,box-shadow .15s,opacity .18s,filter .18s}
+/* 精致微浮雕纸卡 + 左侧品牌色条，兼顾高密度扫视与网页汇报截图质感 */
+.lu-card{contain:layout style;--card-ink:color-mix(in srgb,var(--lu-brand) 57%,var(--ink));position:relative;width:var(--lu-card-w,184px);flex:0 0 var(--lu-card-w,184px);max-width:100%;padding:8px 10px 9px 11px;cursor:pointer;display:flex;flex-direction:column;align-items:stretch;gap:5px;min-width:0;background:var(--surface);border:1px solid var(--border);border-left:3.5px solid var(--lu-brand,var(--accent));border-radius:8px;box-shadow:var(--shadow-sm);transition:transform 150ms var(--ease),border-color 150ms var(--ease),box-shadow 150ms var(--ease),opacity 160ms var(--ease)}
 .lu-card.leader{border-left-color:var(--lu-brand,var(--accent))}
-.lu-card:hover,.lu-card:focus-within{border-left-color:var(--lu-brand,var(--accent));box-shadow:0 4px 12px rgba(15,23,42,.08);transform:translateY(-1px)}
-.lu-card.on{--card-ink:var(--lu-violet);border-left-color:var(--lu-violet);box-shadow:0 0 0 1.5px var(--lu-violet)}
+.lu-card:hover,.lu-card:focus-within{border-color:color-mix(in srgb,var(--lu-brand,var(--accent)) 36%,var(--border-2));border-left-color:var(--lu-brand,var(--accent));box-shadow:var(--shadow-card-hover);transform:translateY(-1.5px)}
+.lu-card.on{--card-ink:var(--lu-violet);border-color:var(--lu-violet);border-left-color:var(--lu-violet);box-shadow:0 0 0 1.5px var(--lu-violet),var(--shadow-sm)}
 .lu-card.spot-hit:not(.on){box-shadow:0 0 0 1px color-mix(in srgb,var(--lu-brand,var(--accent)) 28%,transparent),0 3px 10px rgba(15,23,42,.06)}
 .lu-card.dim{opacity:.22;filter:grayscale(.65)}
 .lu-card.dim:hover,.lu-card.dim:focus-within,.lu-card.dim.on{opacity:1;filter:none}
@@ -179,9 +179,9 @@
 .lu-card.no-brand .lu-model{padding-right:20px}
 .lu-card-tools{display:inline-flex;align-items:center;gap:4px;flex-shrink:0}
 .lu-cb{margin:0;width:15px;height:15px;accent-color:var(--lu-violet);flex-shrink:0;cursor:pointer}
-.lu-brand{font-size:var(--fs-xs);font-weight:750;color:color-mix(in srgb,var(--lu-brand,var(--ink)) 57%,var(--ink));white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lu-brand{font-size:var(--fs-xs);font-weight:750;letter-spacing:.01em;color:color-mix(in srgb,var(--lu-brand,var(--ink)) 57%,var(--ink));white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .lu-brand .lu-sdot{display:inline-block;margin-right:5px;vertical-align:1px}
-.lu-badge{align-self:flex-start;font-size:var(--fs-xs);font-weight:700;padding:1px 6px;border-radius:4px 6px 5px 4px;background:color-mix(in srgb,var(--card-ink) 12%,var(--surface));color:var(--ink);white-space:nowrap}
+.lu-badge{align-self:flex-start;font-size:var(--fs-xs);font-weight:700;padding:1px 7px;border-radius:999px;background:color-mix(in srgb,var(--card-ink) 12%,var(--surface));border:1px solid color-mix(in srgb,var(--card-ink) 20%,transparent);color:var(--ink);white-space:nowrap}
 .lu-badge.dual{background:color-mix(in srgb,#e6ad54 34%,var(--surface))}
 .lu-cacts{display:inline-flex;gap:1px;opacity:0;transition:opacity .12s;flex-shrink:0}
 .lu-card:hover .lu-cacts,.lu-card:focus-within .lu-cacts{opacity:1}
@@ -195,7 +195,7 @@
 .lu-wf-svg{display:block;width:100%;height:100%}
 .lu-wf-wrap .lu-wf-svg{position:absolute;inset:0;width:100%;height:100%;max-width:none;display:block}
 .lu-card-info{min-width:0;flex:1;display:flex;flex-direction:column;gap:1.5px}
-.lu-model{align-self:flex-start;border:0;background:none;padding:0;cursor:pointer;text-align:left;font-size:var(--fs-sm);font-weight:750;color:var(--ink);line-height:1.25;max-width:100%;overflow-wrap:anywhere}
+.lu-model{align-self:flex-start;border:0;background:none;padding:0;cursor:pointer;text-align:left;font-size:var(--fs-sm);font-weight:750;letter-spacing:-.01em;color:var(--ink);line-height:1.25;max-width:100%;overflow-wrap:anywhere}
 .lu-model:hover{text-decoration:underline;text-underline-offset:2px}
 .lu-line{font-size:var(--fs-xs);line-height:1.28;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--ink-2)}
 .lu-line.b{font-weight:700}
@@ -243,7 +243,7 @@
 @media(prefers-reduced-motion:reduce){.lu-card{transition:none}.lu-card:hover,.lu-card:focus-within{transform:none}.lu-dock{animation:none}}
 
 /* 动态悬浮底栏（勾选卡片时浮现） */
-.lu-dock{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);z-index:120;display:flex;align-items:center;gap:8px;padding:8px 12px 8px 16px;border-radius:999px;background:color-mix(in srgb,var(--surface) 92%,transparent);backdrop-filter:blur(12px);border:1px solid var(--border-2);box-shadow:0 12px 32px rgba(15,23,42,.18);animation:luDockUp .18s cubic-bezier(.2,.8,.2,1)}
+.lu-dock{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);z-index:120;display:flex;align-items:center;gap:8px;padding:8px 12px 8px 16px;border-radius:999px;background:color-mix(in srgb,var(--surface) 92%,transparent);backdrop-filter:blur(4px);border:1px solid var(--border-2);box-shadow:0 12px 32px rgba(15,23,42,.18);animation:luDockUp .18s cubic-bezier(.2,.8,.2,1)}
 @keyframes luDockUp{from{opacity:0;transform:translate(-50%,14px)}to{opacity:1;transform:translate(-50%,0)}}
 .lu-dock-cnt{font-size:var(--fs-sm);font-weight:700;color:var(--ink);padding-right:4px;font-variant-numeric:tabular-nums}
 .lu-dock .danger-ghost,.btn.danger-ghost{color:var(--down);border-color:transparent;background:none}
@@ -313,13 +313,13 @@ body.lu-present .lu-toolbar,body.lu-present .lu-dock{display:none}
 body.lu-present .lu-pres-bar{display:flex;align-items:center;gap:8px;padding:6px 12px;border-radius:10px;background:var(--surface);border:1px solid var(--border);box-shadow:var(--shadow-sm)}
 body.lu-present .lu-pres-bar .sp{flex:1}
 body.lu-present .lu-pres-title{font-size:var(--fs-sm);font-weight:700;color:var(--ink)}
-body.lu-present .lu-scroll{overflow:auto;max-height:calc(100dvh - 140px)}
+body.lu-present .lu-scroll{overflow:auto;max-height:calc(100dvh - 120px)}
 body.lu-present .lu-pk-box{--pk-top:0px}
 body.lu-present .lu-cb,body.lu-present .lu-cacts,body.lu-present .lu-cell-add,body.lu-present .lu-opp-add,body.lu-present .lu-title-ic,body.lu-present .lu-hidden-chip,body.lu-present .lu-pk-rm,body.lu-present .lu-yhead-ic,body.lu-present .lu-cal-fab,body.lu-present .lu-stale-bar,body.lu-present .lu-xbar,body.lu-present .lu-xnav-rail,body.lu-present .lu-board-spot-acts{display:none}
 @media print{.lu-board-spot-acts{display:none!important}}
 
 /* v4.11.0 我方卡片高亮、空白格机会带、字段调序、预设与 16:9 PPT 分页预览 */
-.lu-card.is-focus{--card-ink:var(--lu-brand,var(--lu-card-focus));--card-ink:var(--lu-brand,#015aaa);background:transparent;border-left:4px solid var(--lu-brand,#015aaa)}
+.lu-card.is-focus{--card-ink:var(--lu-brand,var(--lu-card-focus));background:color-mix(in srgb,var(--lu-brand,#015aaa) 4.5%,var(--surface));border-left:4px solid var(--lu-brand,#015aaa)}
 .lu-card.on.is-focus{--card-ink:var(--lu-violet);border-left-color:var(--lu-violet);box-shadow:0 0 0 1.5px var(--lu-violet)}
 .lu-cell.opp{background:color-mix(in srgb,#d97706 6%,var(--surface));vertical-align:middle}
 .lu-opp-gap{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;min-height:54px;padding:6px 4px;border:1px dashed color-mix(in srgb,#d97706 42%,var(--border));border-radius:8px;text-align:center}
@@ -739,11 +739,11 @@ button.lu-col-stat.lu-cal-link:hover,button.lu-col-stat.lu-cal-link:focus-visibl
 }
 
 .lu-xnav-rail{position:sticky;top:50%;height:0;z-index:24;pointer-events:none;display:flex;align-items:center;justify-content:space-between;padding:0 8px}
-.lu-xnav{pointer-events:auto;width:30px;height:46px;border-radius:999px;border:1px solid var(--border-2);background:color-mix(in srgb,var(--surface) 92%,transparent);color:var(--ink);font:inherit;font-size:20px;line-height:1;font-weight:600;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;box-shadow:var(--shadow-float);backdrop-filter:blur(6px);transition:background-color 140ms var(--ease),border-color 140ms var(--ease),color 140ms var(--ease),box-shadow 140ms var(--ease)}
+.lu-xnav{pointer-events:auto;width:30px;height:46px;border-radius:999px;border:1px solid var(--border-2);background:color-mix(in srgb,var(--surface) 92%,transparent);color:var(--ink);font:inherit;font-size:20px;line-height:1;font-weight:600;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;box-shadow:var(--shadow-float);backdrop-filter:blur(4px);transition:background-color 140ms var(--ease),border-color 140ms var(--ease),color 140ms var(--ease),box-shadow 140ms var(--ease)}
 .lu-xnav[hidden]{display:none}
 .lu-xnav:hover,.lu-xnav:focus-visible{border-color:var(--accent);color:var(--accent);background:var(--surface);box-shadow:0 5px 16px rgba(1,90,170,.2);outline:none}
 
-.lu-xbar{position:sticky;bottom:12px;z-index:26;display:flex;align-items:center;gap:8px;width:min(680px,calc(100% - 132px));margin:6px auto 10px;padding:6px 10px;border-radius:999px;border:1px solid var(--border-2);background:color-mix(in srgb,var(--surface) 94%,transparent);box-shadow:var(--shadow-float);backdrop-filter:blur(8px)}
+.lu-xbar{position:sticky;bottom:12px;z-index:26;display:flex;align-items:center;gap:8px;width:min(680px,calc(100% - 132px));margin:6px auto 10px;padding:6px 10px;border-radius:999px;border:1px solid var(--border-2);background:color-mix(in srgb,var(--surface) 94%,transparent);box-shadow:var(--shadow-float);backdrop-filter:blur(4px)}
 .lu-xbar[hidden]{display:none}
 .lu-xbar-btn{flex:none;width:24px;height:24px;border-radius:999px;border:1px solid var(--border);background:var(--surface-2);color:var(--ink);font:inherit;font-size:var(--fs-md);line-height:1;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;transition:background-color 130ms var(--ease),border-color 130ms var(--ease),color 130ms var(--ease)}
 .lu-xbar-btn:hover:not(:disabled){border-color:var(--accent);color:var(--accent);background:var(--accent-soft)}

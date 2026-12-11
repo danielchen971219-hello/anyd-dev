@@ -1043,19 +1043,9 @@ function drawWireframePpt(sb, pfx, spec, bx, by, bw, bh, trueScale){
         const ox = bx + (bw - ow) / 2, oy = by + (bh - oh) / 2;
         return {isBi, ox, oy, ow, oh, topH: oh * 0.085, fx: ox, fy: oy, fw: ow, fh: oh, floorY: oy + oh};
       })();
-  const {isBi, ox, oy, ow, oh, topH, fx, fy, fw, fh, floorY} = box;
+  const {isBi, ox, oy, ow, oh, topH, fx, fy, fw, fh} = box;
   const ink = '1E293B';
   const slim = ow < 0.24;
-
-  if(trueScale){
-    // 等比尺寸模式：底部轻基线，使同排不同高度机型立在同一地平线上
-    const flW = Math.min(bw, Math.max(ow + 0.04, bw * 0.86));
-    const flX = bx + (bw - flW) / 2;
-    sb.addRect(`${pfx}_Floor`, {
-      x: inEmu(flX), y: inEmu(floorY - 0.004), w: inEmu(flW), h: inEmu(0.009),
-      fill: 'CBD5E1',
-    });
-  }
 
   if(isBi){
     // 方案 A：透明底橱柜外框 + 顶部橱柜线，把实线冰箱「嵌」在柜内
@@ -2025,24 +2015,11 @@ function buildLineupSlideRenderers(mediaList, matrix, opt, appVer){
             : (hasWf ? Math.min(0.54 * sc, Math.min(slotW * 0.34, Math.max(0.04 * sc, slotW * 0.27))) : 0);
           const cornerAdj = Math.max(1500, Math.min(6000, Math.round((0.045 * sc / Math.max(0.08, Math.min(slotW, cardH))) * 100000)));
 
-          // 原生 OOXML 组合对象 (<p:grpSp>)：全透明无外框锁尺寸卡片，在 PowerPoint / WPS 里可整块拖动自由重排
+          // 原生 OOXML 组合对象 (<p:grpSp>)：极简透明卡片，仅保留图片/线框与文本框
           sb.addGroup(`LuCardGrp_${ri}_${ci}_${ki}`, {
             x: inEmu(sx), y: inEmu(sy), w: inEmu(slotW), h: inEmu(cardH),
           }, g => {
-            g.addRect(`LuCard_${ri}_${ci}_${ki}`, {
-              x: inEmu(sx), y: inEmu(sy), w: inEmu(slotW), h: inEmu(cardH),
-              fill: null,
-              stroke: null,
-              round: true, adj: cornerAdj,
-            });
-            if(isFocusCard){
-              g.addRect(`LuFocusBar_${ri}_${ci}_${ki}`, {
-                x: inEmu(sx), y: inEmu(sy + 0.015 * sc), w: inEmu(Math.max(0.01, 0.026 * sc)), h: inEmu(Math.max(0.03, cardH - 0.03 * sc)),
-                fill: bClr, round: true, adj: 50000,
-              });
-            }
-
-            const imgOffX = (isFocusCard ? 0.036 : 0.008) * sc;
+            const imgOffX = 0.006 * sc;
             if(hasPhoto){
               const wfSpec = card.wireframe || (LU ? LU.buildWireframeSpec(card) : null);
               const slotBx = sx + imgOffX, slotBy = sy + 0.008 * sc;
@@ -2050,14 +2027,6 @@ function buildLineupSlideRenderers(mediaList, matrix, opt, appVer){
               const wfBox = (LU && LU.computeWireframeBox && wfSpec)
                 ? LU.computeWireframeBox(wfSpec, slotBx, slotBy, slotBw, slotBh, !!prefs.wfTrueScale)
                 : {fx: slotBx, fy: slotBy, fw: slotBw, fh: slotBh, floorY: slotBy + slotBh};
-              if(prefs.wfTrueScale){
-                const flW = Math.min(slotBw, Math.max(wfBox.fw + 0.03 * sc, slotBw * 0.86));
-                g.addRect(`LuImgFl_${ri}_${ci}_${ki}`, {
-                  x: inEmu(slotBx + (slotBw - flW) / 2), y: inEmu(wfBox.floorY - 0.004 * sc),
-                  w: inEmu(flW), h: inEmu(Math.max(0.004, 0.009 * sc)),
-                  fill: 'CBD5E1',
-                });
-              }
               g.addImage(`LuImg_${ri}_${ci}_${ki}`, card.image, {
                 x: inEmu(wfBox.fx), y: inEmu(wfBox.fy), w: inEmu(Math.max(0.02, wfBox.fw)), h: inEmu(Math.max(0.02, wfBox.fh)),
                 valign: prefs.wfTrueScale ? 'b' : 'ctr',
@@ -2066,20 +2035,6 @@ function buildLineupSlideRenderers(mediaList, matrix, opt, appVer){
             }else if(hasWf){
               const wfSpec = card.wireframe || (LU ? LU.buildWireframeSpec(card) : null);
               drawWireframePpt(g, `LuWf_${ri}_${ci}_${ki}`, wfSpec, sx + imgOffX, sy + 0.008 * sc, Math.max(0.02, visualW - 0.014 * sc), Math.max(0.03, cardH - 0.016 * sc), !!prefs.wfTrueScale);
-            }
-
-            // 嵌入式卡片右上角紫灰 BI 线框微标（透明底）
-            const showBiPill = isBuiltIn && effSlotW >= 0.64 && effCardH >= 0.36;
-            const biPillW = showBiPill ? (effSlotW < 0.90 ? 0.17 : 0.21) * sc : 0;
-            const biPillH = (effCardH < 0.44 ? 0.11 : 0.135) * sc;
-            if(showBiPill){
-              g.addRect(`LuBi_${ri}_${ci}_${ki}`, {
-                x: inEmu(sx + slotW - biPillW - 0.018 * sc), y: inEmu(sy + 0.018 * sc),
-                w: inEmu(biPillW), h: inEmu(biPillH),
-                fill: null, stroke: '7C3AED', strokeW: Math.max(0.25, 0.45 * sc),
-                round: true, adj: 22000, padX: 0.008 * sc, padY: 0.004 * sc, valign: 'ctr',
-                paragraphs: [{text: 'BI', size: Math.max(1.8, +((effCardH < 0.44 ? 4.2 : 5.0) * sc).toFixed(2)), bold: true, color: '4F4698', align: 'ctr'}],
-              });
             }
 
             const tx = sx + imgOffX + 0.006 * sc + visualW;
@@ -2094,7 +2049,7 @@ function buildLineupSlideRenderers(mediaList, matrix, opt, appVer){
 
             const paras = [];
             if(hasTopMeta){
-              const topW = Math.max(0.08, tw - (showBiPill ? biPillW + 0.02 * sc : 0));
+              const topW = tw;
               const topFs = Math.max(minCardFs, +(bodyFs * 0.85).toFixed(2));
               const maxTopVis = Math.max(6, Math.floor((topW - 0.012 * sc) * 72 / (topFs * 0.64)));
               const runs = [];
@@ -2108,7 +2063,7 @@ function buildLineupSlideRenderers(mediaList, matrix, opt, appVer){
               if(vRow.parts.length === 1){
                 const ln = vRow.parts[0];
                 if(ln.id === 'model'){
-                  const mW = (!hasTopMeta && showBiPill) ? Math.max(0.08, tw - biPillW - 0.02 * sc) : tw;
+                  const mW = tw;
                   const mFs = fitSingleLineSize(ln.text, mW, maxModelFs, minCardFs, true);
                   const maxVis = Math.max(8, Math.floor((mW - 0.012 * sc) * 72 / (mFs * 0.62)));
                   paras.push({

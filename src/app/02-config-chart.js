@@ -40,6 +40,7 @@ function toggleExplorePane(){
   renderChartTypes();
   setTimeout(()=>{ chart&&chart.resize(); },45);
 }
+let EXPLORE_SAVE_T=null;
 function render(){
   if(!DS) return;
   STATE=normCfg(STATE);
@@ -49,8 +50,9 @@ function render(){
   lastRes=res;
   renderConfig(); renderScope(res); renderKpis(); renderChart(res); renderChartFacts(res); renderBottom(res); renderSaveBtn();
   if(!PANE_LOCK) renderPane();
-  try{ history.replaceState(null,'','#v='+encodeState(STATE)); }catch(e){}
-  ls.set('last',STATE);
+  clearTimeout(EXPLORE_SAVE_T);
+  const saveCfg=clone(STATE);
+  EXPLORE_SAVE_T=setTimeout(()=>{ try{ history.replaceState(null,'','#v='+encodeState(saveCfg)); }catch(e){} ls.set('last',saveCfg); },180);
   bridgeOnRender();
 }
 const fieldName=k=>F(k)?F(k).sl:k;

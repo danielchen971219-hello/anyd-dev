@@ -822,7 +822,7 @@ const REPORT_CHARTS=[], REPORT_UNDO=[], REPORT_REDO=[];
 let REPORT_NAV_CLEANUP=null;
 const RTYPE={full:'全面诊断',strategy:'引领策略',folder:'主题',custom:'专题'};
 function loadReports(){const v=ls.get('reports',[]);REPORTS=Array.isArray(v)?v.filter(r=>r&&r.id&&r.opts):[];}
-function saveReports(){ ls.set('reports',REPORTS); updateReportCount(); bridgeSyncInfo(); }
+function saveReports(){ ls.set('reports',REPORTS); updateReportCount(); bridgeSyncInfo(); if(typeof markTabsDirty==='function') markTabsDirty(['report']); }
 function updateReportCount(){ const e=$('#reportCount'); if(e) e.textContent=REPORTS.length?`(${REPORTS.length})`:''; }
 /* 数据签名：数据、分类口径一变就变。智小能拿它判断 AnyD索引.md 是否最新 */
 function ruleHash(){const raw=AnyDVersion.stable(RULESET||{});if(raw!==RULE_HASH_CACHE){RULE_HASH_CACHE=raw;RULE_CONTENT_HASH=AnyDVersion.sha256(raw);}return RULE_CONTENT_HASH;}
@@ -1060,6 +1060,7 @@ async function exportReportInner(r,kind,popup){   // kind：html / doc / pptx / 
   return exportOut('report',base+'.doc',new Blob([anydWordDoc(rp.html)],{type:'application/msword'}),rp.folder);
 }
 function renderReportTab(){
+  if(typeof TAB_DIRTY!=='undefined'){ TAB_DIRTY.report=false; TAB_RENDERED.report=true; }
   REPORT_NAV_CLEANUP?.();REPORT_NAV_CLEANUP=null;const nav=$('#rvToc');if(nav){nav.hidden=true;nav.innerHTML='';}
   disposeChartList(REPORT_CHARTS);
   const list=$('#rvItems'), body=$('#rvBody'); list.innerHTML=''; body.innerHTML='';body.append(h('div',{class:'report-view-tools'},reportImmersiveButton()));syncWorkspaceNav('report');
@@ -1113,11 +1114,13 @@ function renderReportTab(){
   syncWorkspaceNav('report');
   if(nav){nav.innerHTML='<b>本报告目录</b>'+reportToc(outline,'rv-top','rv-summary',closeHtml?'rv-closing':null);nav.hidden=false;REPORT_NAV_CLEANUP=reportNavigation(nav,body);}
   if(REPORT_SCROLL!=null){ const el=$('#rv-s'+REPORT_SCROLL); REPORT_SCROLL=null; if(el) setTimeout(()=>el.scrollIntoView({block:'start'}),0); }
-  // 可交互的图
-  const T=tokens();
+  // 可交互的图（分帧惰性挂载，防多图报告切入瞬间主线程冻结）
+  const T=tokens(), repJobs=[];
   $$('.rv-chart',body).forEach(el=>{ const s=lv.sections[+el.dataset.c], sp=s.live&&s.live.spec; if(!sp||!sp.option||!window.echarts){ el.remove(); return; }
     el.style.height=(sp.tall?tallHeight(sp,el.clientWidth,340,1100):sp.horiz?Math.max(260,Math.min(900,sp.NX*(s.live.cfg.s?24:20)+80)):340)+'px';
-    const ec=echarts.init(el,null,{renderer:'canvas'}); const opt=Object.assign({},sp.option,{animation:false}); ec.setOption(opt,true); REPORT_CHARTS.push(watchChart(ec)); });   // 3.4.1：点图只看提示，不再跳到分析页
+    repJobs.push({el,mount:()=>{ const ec=echarts.init(el,null,{renderer:'canvas'}); const opt=Object.assign({},sp.option,{animation:false}); ec.setOption(opt,true); return ec; }});
+  });
+  mountChartsStaggered(repJobs,REPORT_CHARTS);
   $$('[data-edit]',body).forEach(b=>b.onclick=()=>startEdit({from:'report',report:r,index:+b.dataset.edit}));
   $$('[data-open-lu]',body).forEach(b=>b.onclick=()=>{ if(typeof navigateWithContext==='function') navigateWithContext('lineup',{lineupId:b.dataset.openLu}); else setTab('lineup'); });
   $$('[data-del-sec]',body).forEach(b=>b.onclick=()=>deleteReportSection(r,+b.dataset.delSec));
