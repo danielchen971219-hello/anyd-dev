@@ -2425,7 +2425,271 @@ function buildOverviewPptxBlob(ov, opt){
   return {blob: new Blob([res.bytes], {type: PPTX_MIME}), slides: res.slides, images: res.images};
 }
 
-const api = {PPTX_MIME, planLineupSlides, buildReportPptxBytes, buildReportPptxBlob, buildLineupPptxBytes, buildLineupPptxBlob, buildOverviewPptxBytes, buildOverviewPptxBlob};
+/* ============================== 市场引领策略报告 → 原生 16:9 PPTX ============================== */
+function buildStrategyPptxBytes(rp, opt){
+  const st = rp && rp.strategy;
+  if(!st) return buildReportPptxBytes(rp, opt);
+  const appVer = (opt && opt.version) || (root.AnyDVersion && root.AnyDVersion.app) || '4.26.0';
+  const {metrics: m, narrative: nar, audit, charts, lineupSections} = st;
+  const s0 = m.entity.self, comps = m.entity.competitors;
+  const isFull = st.params.mode !== 'diag6';
+  const mediaList = [];
+  const rawSlides = [];
+  const stripHtml = s => String(s || '').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+  const fmtMoney = v => !Number.isFinite(v) ? '–' : (Math.abs(v) >= 1e6 ? '€' + (v / 1e6).toFixed(1) + 'M' : '€' + Math.round(v).toLocaleString('en-US'));
+  const fmtPct = v => !Number.isFinite(v) ? '–' : (v * 100).toFixed(1) + '%';
+  const footerBase = `${nar.cover.title} · ${m.marketName} · ${m.periodText} · 数据等级 ${m.dataLevel}`;
+
+  const pushSlide = (chapter, title, bodyFn) => {
+    rawSlides.push((pageNo, totalPages) => {
+      const sb = makeSlideBuilder(mediaList);
+      addChrome(sb, {
+        title,
+        subtitle: `${m.marketName} · ${m.periodText} · ${chapter}`,
+        footerLeft: footerBase,
+        footerRight: `AnyD 策略报告  |  ${pageNo} / ${totalPages}`,
+        appVer,
+      });
+      bodyFn(sb);
+      return sb.render();
+    });
+  };
+
+  // Slide 1：深海蓝咨询风封面
+  rawSlides.push((pageNo, totalPages) => {
+    const sb = makeSlideBuilder(mediaList);
+    sb.addRect('StCoverBg', {x: inEmu(0), y: inEmu(0), w: inEmu(13.333), h: inEmu(4.10), fill: '0E1F38', stroke: null});
+    sb.addRect('StCoverTag', {
+      x: inEmu(0.60), y: inEmu(0.45), w: inEmu(2.40), h: inEmu(0.32),
+      fill: '16456E', stroke: null, round: true, adj: 5000, valign: 'ctr', align: 'ctr',
+      paragraphs: [{text: 'AnyD 市场引领策略', size: 10.5, bold: true, color: '93C5FD', align: 'ctr'}],
+    });
+    sb.addRect('StCoverTitle', {
+      x: inEmu(0.60), y: inEmu(0.92), w: inEmu(12.10), h: inEmu(0.85),
+      padX: 0, padY: 0, valign: 'ctr',
+      paragraphs: [
+        {text: truncateText(nar.cover.title, 45), size: 28, bold: true, color: 'FFFFFF', spaceAfter: 6},
+        {text: truncateText(nar.cover.subtitle, 85), size: 13, color: 'CBD5E1'},
+      ],
+    });
+    sb.addRect('StCoverVerdict', {
+      x: inEmu(0.60), y: inEmu(2.05), w: inEmu(12.10), h: inEmu(1.65),
+      fill: '163459', stroke: '2563EB', strokeW: 1.0, round: true, adj: 2500, padX: 0.22, padY: 0.14, valign: 'ctr',
+      paragraphs: [
+        {text: '核心判断', size: 10.5, bold: true, color: 'FCD34D', spaceAfter: 6},
+        {text: truncateVisual(stripHtml(nar.cover.verdict), 180), size: 13.5, bold: true, color: 'F8FAFC'},
+      ],
+    });
+    addKpiRow(sb, nar.cover.kpis.map(k => ({name: k.k, value: k.v + (k.unit || ''), change: k.n})), {
+      x: 0.60, y: 4.38, w: 12.10, h: 1.95, gap: 0.16,
+    });
+    sb.addRect('StCoverFoot', {
+      x: inEmu(0.60), y: inEmu(6.95), w: inEmu(12.10), h: inEmu(0.32),
+      paragraphs: [{text: `${footerBase} · 四道验算 ${audit.passCount}/4 通过  |  ${pageNo} / ${totalPages}`, size: 9, color: '64748B'}],
+    });
+    return sb.render();
+  });
+
+  // Slide 2：一页纸高管总结
+  pushSlide('一页纸总结', '一页纸高管总结：主线决策与主流位置', sb => {
+    const op = st.onepager;
+    const rows = [
+      ['主流维度', '行业位置', '我方表现', '竞品对手', '判定'],
+      ...op.mainstreams.map(x => [x.name, x.industry, x.self, x.rivals, x.verdict]),
+    ];
+    sb.addTable('StOpMain', {
+      x: inEmu(0.40), y: inEmu(1.32), w: inEmu(12.53), h: inEmu(2.35),
+      colWidths: calcTableColWidths(rows, 12.53), rows,
+    });
+    sb.addRect('StOpEq', {
+      x: inEmu(0.40), y: inEmu(3.85), w: inEmu(12.53), h: inEmu(0.75),
+      fill: 'EFF6FF', stroke: 'BFDBFE', strokeW: 0.8, round: true, adj: 2500, valign: 'ctr', align: 'ctr',
+      paragraphs: [{text: `份额算法：量份额 ${op.multipliers.shQ.now}% → ${op.multipliers.shQ.target}%  ×  价值系数 ${op.multipliers.vc.now} → ${op.multipliers.vc.target}  =  额份额 ${op.multipliers.shA.now}% → ${op.multipliers.shA.target}%`, size: 13, bold: true, color: '16456E', align: 'ctr'}],
+    });
+    op.decisions.slice(0, 3).forEach((d, idx) => {
+      const x = 0.40 + idx * 4.24;
+      sb.addRect(`StOpDec_${idx}`, {
+        x: inEmu(x), y: inEmu(4.80), w: inEmu(4.06), h: inEmu(2.05),
+        fill: 'FFFFFF', stroke: 'CBD5E1', strokeW: 0.8, round: true, adj: 2500, padX: 0.14, padY: 0.12, valign: 'top',
+        paragraphs: [
+          {text: `[${d.tag}] ${truncateText(d.name, 26)}`, size: 11.5, bold: true, color: '16456E', spaceAfter: 6},
+          {text: truncateVisual(d.action, 78), size: 10, color: '334155', spaceAfter: 6},
+          {text: truncateVisual(`${d.why} · ${d.consequence}`, 54), size: 9.5, bold: true, color: 'B4641E'},
+        ],
+      });
+    });
+  });
+
+  // Slide 3 (Ch 01)：三情与四参数
+  pushSlide('01 三情与四参数', nar.chTitles.ch01, sb => {
+    const cards = [
+      {title: '行业与大盘', lines: nar.cards.industry},
+      {title: '对手与格局', lines: nar.cards.competition},
+      {title: '用户与规模校核', lines: nar.cards.customer},
+    ];
+    cards.forEach((c, idx) => {
+      sb.addRect(`StC1_${idx}`, {
+        x: inEmu(0.40 + idx * 4.24), y: inEmu(1.32), w: inEmu(4.06), h: inEmu(3.60),
+        fill: 'F8FAFC', stroke: 'E2E8F0', strokeW: 0.75, round: true, adj: 2500, padX: 0.14, padY: 0.12, valign: 'top',
+        paragraphs: [
+          {text: c.title, size: 12, bold: true, color: '16456E', spaceAfter: 6},
+          ...c.lines.slice(0, 6).map(l => ({text: '• ' + truncateVisual(l, 56), size: 9.5, color: '334155', spaceAfter: 4})),
+        ],
+      });
+    });
+    const fpRows = [
+      ['四参数', '数值', '确定性', '说明'],
+      ['市场斜率 CAGR', fmtPct(m.market.cagr), m.market.cagrCert, m.market.cagrCert === '■' ? '完整年销量计算' : '不足两年用同比代理'],
+      ['高价值段销量占比', fmtPct(m.market.highQShare), '■', '高半区价位段销量占比'],
+      ['年更换率', fmtPct(m.avail.replaceRate), m.marketSizeCheck ? '▲' : '○', '目标迁移测算基线'],
+      ['价值系数 VC', s0.vcStr, '■', `额份额 ${s0.shAStr} ÷ 量份额 ${s0.shQStr}`],
+    ];
+    sb.addTable('StFP', {x: inEmu(0.40), y: inEmu(5.08), w: inEmu(12.53), h: inEmu(1.85), colWidths: calcTableColWidths(fpRows, 12.53), rows: fpRows});
+  });
+
+  // Slide 4 (Ch 02)：根因诊断
+  pushSlide('02 根因诊断', nar.chTitles.ch02, sb => {
+    const lRows = [
+      ['维度', '分段', '行业占比', '我方款数', '段内份额', '病灶定性与证据'],
+      ...(m.lesions.length ? m.lesions.slice(0, 7).map(l => [l.dim, l.label, fmtPct(l.ishA), l.n, fmtPct(l.shA), `${l.type}：${truncateVisual(l.why, 52)}`]) : [['–', '无显著病灶', '–', '–', '–', '当前口径未触发定量病灶']]),
+    ];
+    sb.addTable('StLesion', {x: inEmu(0.40), y: inEmu(1.32), w: inEmu(12.53), h: inEmu(3.95), colWidths: calcTableColWidths(lRows, 12.53), rows: lRows});
+    sb.addRect('StRoot', {
+      x: inEmu(0.40), y: inEmu(5.45), w: inEmu(12.53), h: inEmu(1.42),
+      fill: 'EFF6FF', stroke: '16456E', strokeW: 1.0, round: true, adj: 2500, padX: 0.18, padY: 0.12, valign: 'ctr',
+      paragraphs: [
+        {text: 'ROOT CAUSE · ' + nar.rootCause.title, size: 12.5, bold: true, color: '16456E', spaceAfter: 4},
+        {text: truncateVisual(nar.rootCause.body, 140), size: 10.5, color: '0F172A'},
+      ],
+    });
+  });
+
+  // Slide 5-7 (Ch 03-05)：价位 / 门型 / 宽度对阵
+  const pushDimSlide = (chapter, title, rows, firstCol, chartKey, note) => {
+    pushSlide(chapter, title, sb => {
+      const c = charts && charts[chartKey];
+      const hasImg = !!(c && c.img);
+      const tW = hasImg ? 7.35 : 12.53;
+      const tblRows = [
+        [firstCol, '行业销额', '占比', '同比', ...comps.map(x => x.name), '我方', '款数'],
+        ...rows.slice(0, 10).map(r => [
+          r.label, fmtMoney(r.ia), r.ishAStr, r.growStr,
+          ...comps.map((_, ci) => (r.cf[ci] && r.cf[ci].shAStr) || '–'),
+          r.self.shAStr, r.self.n,
+        ]),
+      ];
+      sb.addTable(`StTbl_${chartKey}`, {x: inEmu(0.40), y: inEmu(1.32), w: inEmu(tW), h: inEmu(4.65), colWidths: calcTableColWidths(tblRows, tW), rows: tblRows});
+      if(hasImg) sb.addImage(`StImg_${chartKey}`, c.img, {x: inEmu(7.92), y: inEmu(1.32), w: inEmu(5.01), h: inEmu(4.65), stroke: 'E2E8F0', strokeW: 0.6});
+      sb.addRect(`StNote_${chartKey}`, {
+        x: inEmu(0.40), y: inEmu(6.12), w: inEmu(12.53), h: inEmu(0.76),
+        fill: 'F8FAFC', stroke: 'CBD5E1', strokeW: 0.7, round: true, adj: 2500, padX: 0.14, padY: 0.08, valign: 'ctr',
+        paragraphs: [{text: 'So-What：' + truncateVisual(note, 130), size: 10.5, bold: true, color: '0F172A'}],
+      });
+    });
+  };
+  pushDimSlide('03 价位段对阵', nar.chTitles.ch03, m.bands, '价位段', 'ch03', nar.notes.ch03);
+  pushDimSlide('04 品类门型对阵', nar.chTitles.ch04, m.doors, m.doorField || '门型', 'ch04', nar.notes.ch04);
+  pushDimSlide('05 宽度对阵', nar.chTitles.ch05, m.widths, m.hasWidthCol ? '宽度段' : '容积段', 'ch05', nar.notes.ch05);
+
+  // Slide 8 (Ch 06)：目标算术
+  pushSlide('06 目标算术', nar.chTitles.ch06, sb => {
+    sb.addRect('StAvailTop', {
+      x: inEmu(0.40), y: inEmu(1.32), w: inEmu(12.53), h: inEmu(0.92),
+      fill: 'EFF6FF', stroke: 'BFDBFE', strokeW: 0.8, round: true, adj: 2500, valign: 'ctr', align: 'ctr',
+      paragraphs: [{text: `迁移上限 = 更换率 ${fmtPct(m.avail.replaceRate)} × 覆盖 ${fmtPct(m.avail.coverage)} × 考虑集 ${fmtPct(m.avail.consideration)} = ${(m.avail.capPP * 100).toFixed(1)}pp/年 ｜ ${m.years}年上限 ${(m.avail.capTotalPP * 100).toFixed(1)}pp vs 所需 ${(m.avail.needPP * 100).toFixed(1)}pp → 【${m.avail.status}】`, size: 12, bold: true, color: '16456E', align: 'ctr'}],
+    });
+    const stRows = [
+      ['年度', '量份额', '价值系数 VC', '额份额', '对应销额', '说明'],
+      ...m.avail.steps.map(x => [x.year, fmtPct(x.shQ), x.vc.toFixed(2), fmtPct(x.shA), fmtMoney(x.amount), x.note]),
+    ];
+    sb.addTable('StSteps', {x: inEmu(0.40), y: inEmu(2.42), w: inEmu(12.53), h: inEmu(4.35), colWidths: calcTableColWidths(stRows, 12.53), rows: stRows});
+  });
+
+  if(isFull){
+    // Slide 9 (Ch 07-08)：控制点 + 三条主线
+    pushSlide('07–08 控制点与三条主线', `${nar.chTitles.ch08}`, sb => {
+      const mlRows = [
+        ['主线', '增量目标', '款数', '平台', '责任部门'],
+        ...nar.mainlines.map(l => [l.name, fmtMoney(l.amount), l.models, l.platform, l.owner]),
+      ];
+      sb.addTable('StML', {x: inEmu(0.40), y: inEmu(1.32), w: inEmu(12.53), h: inEmu(2.45), colWidths: calcTableColWidths(mlRows, 12.53), rows: mlRows});
+      const ctRows = [
+        ['控制点', '基线', '阈值', '触发后改什么'],
+        ...nar.controls.slice(0, 5).map(c => [c.name, c.base, c.threshold, c.action]),
+      ];
+      sb.addTable('StCT', {x: inEmu(0.40), y: inEmu(3.98), w: inEmu(12.53), h: inEmu(2.85), colWidths: calcTableColWidths(ctRows, 12.53), rows: ctRows});
+    });
+
+    // Slide 10 (Ch 09)：款数配额 + 对阵附录
+    pushSlide('09 阵容与渠道配额', nar.chTitles.ch09, sb => {
+      const qRows = [
+        ['价位段', '行业销额', '目标份额', '现款数', 'A×s 配额', '净增减'],
+        ...m.quota.rows.map(r => [r.label, fmtMoney(r.pool), fmtPct(r.target), r.now, r.quota, r.delta > 0 ? '+' + r.delta : r.delta]),
+        ['合计', fmtMoney(m.market.a), '–', s0.n, `${m.quota.sumQuota}/${m.quota.totalSku}`, m.quota.sumQuota - s0.n],
+      ];
+      sb.addTable('StQuota', {x: inEmu(0.40), y: inEmu(1.32), w: inEmu(12.53), h: inEmu(5.45), colWidths: calcTableColWidths(qRows, 12.53), rows: qRows});
+    });
+
+    (lineupSections || []).forEach(sec => {
+      if(sec.lineupMatrix){
+        const rds = buildLineupSlideRenderers(sec.lineupMatrix, sec.cardPrefs, {
+          title: sec.title, subtitle: `${sec.period || m.periodText} · ${sec.market || m.marketName}`, appVer,
+        });
+        rds.forEach(fn => rawSlides.push((pageNo, totalPages) => fn(mediaList, pageNo, totalPages).render()));
+      }else if(sec.pkTable){
+        const rds = buildPkSlideRenderers(sec.pkTable, {
+          title: sec.title, subtitle: `${sec.period || m.periodText} · ${sec.market || m.marketName}`, appVer,
+        });
+        rds.forEach(fn => rawSlides.push((pageNo, totalPages) => fn(mediaList, pageNo, totalPages).render()));
+      }
+    });
+
+    // Slide 11 (Ch 10-11)：四端落地与倒排
+    pushSlide('10–11 四端落地与倒排', nar.chTitles.ch11, sb => {
+      nar.fourEnds.slice(0, 3).forEach((fe, idx) => {
+        sb.addRect(`StFE_${idx}`, {
+          x: inEmu(0.40 + idx * 4.24), y: inEmu(1.32), w: inEmu(4.06), h: inEmu(2.25),
+          fill: 'F8FAFC', stroke: 'CBD5E1', strokeW: 0.75, round: true, adj: 2500, padX: 0.14, padY: 0.12, valign: 'top',
+          paragraphs: [
+            {text: fe.end, size: 12, bold: true, color: '16456E', spaceAfter: 6},
+            {text: truncateVisual(fe.action, 76), size: 10, color: '334155', spaceAfter: 6},
+            {text: '责任：' + fe.owner, size: 9.5, bold: true, color: '64748B'},
+          ],
+        });
+      });
+      const tlRows = [
+        ['关键路径环节', '周期（周）', '目标节点', '责任部门'],
+        ...m.schedule.stages.map(s => [s.name, `${s.weeks}w`, s.date, s.owner]),
+      ];
+      sb.addTable('StTL', {x: inEmu(0.40), y: inEmu(3.82), w: inEmu(12.53), h: inEmu(2.98), colWidths: calcTableColWidths(tlRows, 12.53), rows: tlRows});
+    });
+
+    // Slide 12 (Ch 12)：风险、证伪点与四道验算
+    pushSlide('12 风险与证伪点', nar.chTitles.ch12, sb => {
+      const rRows = [
+        ['风险项', '触发信号', '应对预案'],
+        ...nar.risks.slice(0, 5).map(rk => [rk.name, rk.signal, rk.action]),
+      ];
+      sb.addTable('StRisk', {x: inEmu(0.40), y: inEmu(1.32), w: inEmu(12.53), h: inEmu(2.75), colWidths: calcTableColWidths(rRows, 12.53), rows: rRows});
+      const fRows = [
+        ['证伪点', '观察指标', '时间窗', '没动说明什么'],
+        ...nar.falsify.slice(0, 4).map(f => [f.diag, f.metric, f.window, f.failMeaning]),
+      ];
+      sb.addTable('StFalsify', {x: inEmu(0.40), y: inEmu(4.25), w: inEmu(12.53), h: inEmu(2.55), colWidths: calcTableColWidths(fRows, 12.53), rows: fRows});
+    });
+  }
+
+  const totalPages = rawSlides.length;
+  const slides = rawSlides.map((fn, i) => fn(i + 1, totalPages));
+  return packagePptxSlides(slides, mediaList, nar.cover.title || '市场引领策略', appVer);
+}
+
+function buildStrategyPptxBlob(rp, opt){
+  const res = buildStrategyPptxBytes(rp, opt);
+  return {blob: new Blob([res.bytes], {type: PPTX_MIME}), slides: res.slides, images: res.images};
+}
+
+const api = {PPTX_MIME, planLineupSlides, buildReportPptxBytes, buildReportPptxBlob, buildStrategyPptxBytes, buildStrategyPptxBlob, buildLineupPptxBytes, buildLineupPptxBlob, buildOverviewPptxBytes, buildOverviewPptxBlob};
 if(typeof module !== 'undefined' && module.exports) module.exports = api;
 else root.AnyDPPT = api;
 })(globalThis);

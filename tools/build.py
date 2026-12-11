@@ -35,15 +35,17 @@ VENDOR = ["echarts.min.js", "xlsx.full.min.js"]
 CORE = ["binning.js", "engine.js", "classify.js", "geo-map.js", "chart.js", "sample.js",
         "versioning.js", "desktop-bridge.js", "browser-runtime.js", "lineup.js", "ppt.js"]
 STYLES = ["00-tokens.css", "01-shell.css", "02-explore.css",
-          "03-board-report.css", "04-overview.css", "05-lineup.css"]
+          "03-board-report.css", "04-overview.css", "05-lineup.css",
+          "06-strategy-report.css"]
 APP = ["01-core.js", "02-config-chart.js", "03-table-filter.js", "04-board-rules.js",
        "05-data-export.js", "06-bridge-actions.js", "07-report-topic.js",
+       "07b-strategy-report.js",
        "08a-photo-store.js", "08b-photo-ui.js", "08c-lineup-render.js",
        "08d-lineup-popovers.js", "08e-lineup-export-bridge.js",
        "10-overview.js", "09-workspace-boot.js"]
 SKILL_FILES = ["SKILL.md", "references/HTML联动协议.md", "references/新手引导.md",
-               "references/设置码协议.md", "scripts/get_app.py", "scripts/html_bridge.py",
-               "scripts/html_bridge.mjs"]
+               "references/设置码协议.md", "references/策略报告规范.md",
+               "scripts/get_app.py", "scripts/html_bridge.py", "scripts/html_bridge.mjs"]
 HTML_REL = "scripts/anyd_app.html"
 ALL_FILES = SKILL_FILES + [HTML_REL]
 

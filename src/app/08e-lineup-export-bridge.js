@@ -697,6 +697,15 @@ function luInsertIntoReport(lu,mode,reportId){
   if(!r.frozen){ toast('该历史报告不支持插入，请先按最新数据生成新版'); return; }
   let secs; try{ secs=luBuildReportSections(lu,mode); }catch(e){ toast(e.message); return; }
   if(typeof reportPushUndo==='function') reportPushUndo(r,'插入对阵章节');
+  if(r.type==='strategy'&&r.frozen.strategy){
+    r.frozen.strategy.lineupSections=(r.frozen.strategy.lineupSections||[]).concat(secs);
+    r.updatedAt=new Date().toISOString();
+    saveReports();
+    if(REPORT_LIVE&&REPORT_LIVE.id===r.id) REPORT_LIVE=null;
+    toast(`已插入 ${secs.length} 节到策略报告《${r.name}》第 09 章`);
+    if(curTab()==='report') openReportById(r.id);
+    return;
+  }
   r.frozen.sections=r.frozen.sections||[];
   r.snap=r.snap||[];
   secs.forEach(s=>{

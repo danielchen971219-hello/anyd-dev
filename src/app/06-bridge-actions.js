@@ -577,6 +577,33 @@ const ACTIONS={
     if(c.show!==false){await openReportById(rr.id);setTab('report');window.scrollTo(0,0);}
     return Object.assign({message:`已生成报告「${rp.title}」（${rp.sections.length} 节）`,files,reportId:rr.id},reportBrief(rp));
   },
+  buildStrategyReport:async c=>{
+    c=c||{};
+    if(WEB?.busy)await WEB.queue.progress('计算市场引领策略台账…');
+    const hasNarrative=!!(c.narrative&&typeof c.narrative==='object');
+    const ex=c.title&&REPORTS.find(x=>x.name===c.title&&x.type==='strategy');
+    let rp;
+    if(hasNarrative){
+      if(!c.sourceToken||!ex||ex.sourceToken!==c.sourceToken){
+        const e=new Error('策略报告来源不匹配：请先不带 narrative 调用 buildStrategyReport 获取 sourceToken 与 metrics，再携带同一个 title 与 sourceToken 写回终版');
+        e.code='REPORT_SOURCE'; throw e;
+      }
+      rp=await makeStrategyReport({params:Object.assign({},ex.frozen&&ex.frozen.strategy?ex.frozen.strategy.params:{},c.params||c),narrative:c.narrative,title:c.title,folder:c.folder});
+    }else{
+      rp=await makeStrategyReport({params:c.params||c,title:c.title,folder:c.folder});
+    }
+    const rr=upsertReport({type:'strategy',params:rp.strategy.params,folder:rp.folder},rp);
+    if(hasNarrative) rr.strategyEdits=undefined;
+    rp.html=strategyReportHtml(rp); LAST_REPORT=rp;
+    const files=await saveReport(rp,c.formats||[]);
+    if(c.show!==false){await openReportById(rr.id);setTab('report');window.scrollTo(0,0);}
+    const st=rp.strategy;
+    return {
+      message:`已生成引领策略报告「${rp.title}」（四道验算 ${st.audit.passCount}/4 通过）`,
+      reportId:rr.id, title:rp.title, sourceToken:rp.sourceToken, files,
+      audit:st.audit, metrics:st.metrics,
+    };
+  },
   listReports:()=>({reports:REPORTS.map(r=>({name:r.name,type:RTYPE[r.type],folder:r.folder,updatedAt:r.updatedAt,hasText:!!(r.summary||Object.keys(r.texts||{}).length)}))}),
   showReport:async c=>{ const r=findReport(c.name); await openReportById(r.id); setTab('report'); window.scrollTo(0,0); return Object.assign({message:`已在「报告」页打开「${r.name}」`},REPORT_LIVE&&!REPORT_LIVE.error?reportBrief(REPORT_LIVE):{}); },
   exportReport:async c=>{ const r=findReport(c.name), rp=await staticReport(r), fm=c.formats||['html','doc']; LAST_REPORT=rp; const files=await saveReport(rp,fm); return {message:`已导出「${r.name}」`,files}; },

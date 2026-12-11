@@ -503,8 +503,9 @@ function folderSections(fid){ const bp=periodOf(fid), m=topicMkt(fid); return it
 function textFor(texts,i,title){ if(!texts) return ''; if(Array.isArray(texts)) return texts[i]||''; return texts[title]||''; }
 async function makeReport(o){
   requireProjectRules();
-  REPORT_DEPTH++;try{
   o=o||{}; const type=o.type||'full';
+  if(type==='strategy') return makeStrategyReport(o);
+  REPORT_DEPTH++;try{
   let defs, folder;
   if(type==='full'){ defs=fullSections(o); folder=o.folder||'全面诊断'; }
   else if(type==='folder'){ const fid=o.folderId&&folderOf(o.folderId)?o.folderId:o.folder==null?(BOARD_FOLDER===undefined?null:BOARD_FOLDER):folderIdOf(o.folder,false); defs=folderSections(fid); folder=folderName(fid); if(!defs.length) throw new Error(`「${folder}」里还没有常用分析`); }
@@ -628,6 +629,7 @@ function reportNavigation(nav,scope){
   return ()=>{nav.removeEventListener('click',click);window.removeEventListener('scroll',schedule);window.removeEventListener('resize',schedule);cancelAnimationFrame(frame);};
 }
 function reportHtml(rp){
+  if(rp&&rp.type==='strategy'&&typeof strategyReportHtml==='function') return strategyReportHtml(rp);
   const now=new Date(rp.provenance?.generatedAt||Date.now()), stamp=`${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}-${String(now.getDate()).padStart(2,'0')}`;
   const src=(rp.sourceType||DS?.source?.type)==='sample'?'示例数据（虚构，仅演示）':'GfK 零售监测数据';
   const scrollTable=(m,n)=>'<div class="report-table">'+reportTable(m,n)+'</div>';
@@ -735,6 +737,19 @@ function openReport(preset){
       <div class="rp-mods" id="rpMods">${MODULE_NAMES.map(m=>`<label class="rp-mod"><input type="checkbox" value="${esc(m)}"> ${esc(m)}</label>`).join('')}</div>
       ${(()=>{ const lus=(typeof LINEUPS!=='undefined'?LINEUPS:[]).filter(x=>x.items&&x.items.length); return lus.length?`<div class="rp-lu" id="rpLineups"><div class="rp-mods-h"><b>并入已保存的产品对阵</b><span class="note">对阵图会作为报告末尾章节一起导出</span></div>${lus.map(x=>`<label class="rp-mod"><input type="checkbox" data-lu value="${esc(x.name)}"> ${esc(x.name)}（${x.items.length} 个系列）</label>`).join('')}<label class="rp-mod"><input type="checkbox" id="rpPk"> 同时含参数 PK 表</label></div>`:''; })()}
     </div>
+    <label class="rp-o"><input type="radio" name="rpType" value="strategy"${type==='strategy'?' checked':''}><span><b>市场引领策略（新版咨询风）</b><em>从 GfK 明细现算三对阵、五类病灶判据、迁移上限、款数配额与倒排时间轴；含「一页纸高管总结」与四道验算</em></span></label>
+    <div class="rp-sub" data-for="strategy">
+      <div class="rp-st-grid">
+        <label>报告档位 <select id="rpStMode"><option value="full12">12 章完整引领策略（推荐）</option><option value="diag6">6 章定量诊断简版（01–06）</option></select></label>
+        <label>期间 <select id="rpStPeriod"><option value="lastyear">最近一个完整年</option><option value="mat">近 12 个月</option><option value="ytd"${defaultPeriod().preset==='ytd'?' selected':''}>今年至今</option></select></label>
+        <label>我方对象 <select id="rpStSelf">${gv.map(v=>`<option${v==='Haier'?' selected':''}>${esc(v)}</option>`).join('')}</select></label>
+        <label>有效款数门槛（台） <select id="rpStMinUnits"><option value="300" selected>≥ 300 台（推荐）</option><option value="100">≥ 100 台</option><option value="0">0（全部在售）</option></select></label>
+        <label>目标额份额（%） <input id="rpStTarget" type="number" min="1" max="90" step="0.5" placeholder="自动按现状+5pp"></label>
+        <label>目标年限 <input id="rpStYears" type="number" min="1" max="10" value="3"></label>
+      </div>
+      <label class="rp-mod" style="margin-top:8px"><input type="checkbox" id="rpStAnn" checked> 不足 12 个月按年化折算款数门槛</label>
+      ${(()=>{ const lus=(typeof LINEUPS!=='undefined'?LINEUPS:[]).filter(x=>x.items&&x.items.length); return lus.length?`<div class="rp-lu" id="rpStLineups"><div class="rp-mods-h"><b>并入第 09 章产品对阵</b><span class="note">同步导出到策略 HTML / PPTX</span></div>${lus.map(x=>`<label class="rp-mod"><input type="checkbox" data-st-lu value="${esc(x.name)}"> ${esc(x.name)}（${x.items.length} 系列）</label>`).join('')}<label class="rp-mod"><input type="checkbox" id="rpStPk"> 同时含参数 PK 表</label></div>`:''; })()}
+    </div>
     <label class="rp-o"><input type="radio" name="rpType" value="folder"${type==='folder'?' checked':''}${fl.length?'':' disabled'}><span><b>主题</b><em>${fl.length?'主题里的每条常用分析各成一节（按主题的统一市场 / 期间）':'还没有常用分析'}</em></span></label>
     <div class="rp-sub" data-for="folder"><select id="rpFolder">${fl.map(([id,n])=>`<option value="${id}"${preset.folder===id?' selected':''}>${esc(n)}（${itemsIn(id||null).length} 条）</option>`).join('')}</select></div>
     <label class="rp-o"><input type="radio" name="rpType" value="items"${type==='items'?' checked':''}${LIB.items.length?'':' disabled'}><span><b>自选常用分析</b><em>勾选要放进报告的分析</em></span></label>
@@ -753,6 +768,21 @@ function openReport(preset){
     if(t==='full'){ o.type='full'; o.tier=$('input[name=rpTier]:checked').value; o.modules=$$('#rpMods input:checked').map(c=>c.value); if(!o.modules.length){ toast('请至少勾选一个模块'); return; }
       o.period={preset:$('#rpPeriod').value}; const f=$('#rpFocus').value; if(f) o.focus={field:'集团',value:f};
       const lu=$$('#rpLineups input[data-lu]:checked').map(c=>c.value); if(lu.length){ o.lineups=lu; o.includePk=!!($('#rpPk')&&$('#rpPk').checked); } }
+    else if(t==='strategy'){
+      o.type='strategy';
+      const stTargetVal=+$('#rpStTarget').value;
+      const stLus=$$('#rpStLineups input[data-st-lu]:checked').map(c=>c.value);
+      o.params={
+        mode:$('#rpStMode').value,
+        period:{k:$('#rpStPeriod').value},
+        selfName:$('#rpStSelf').value,
+        minUnits:+$('#rpStMinUnits').value,
+        annualizeUnits:!!$('#rpStAnn').checked,
+        years:Math.max(1,Math.round(+$('#rpStYears').value||3)),
+        ...(stTargetVal>0?{targetShare:stTargetVal/100}:{}),
+        ...(stLus.length?{lineups:stLus,includePk:!!($('#rpStPk')&&$('#rpStPk').checked)}:{}),
+      };
+    }
     else if(t==='folder'){ o.type='folder'; o.folder=$('#rpFolder').value||null; o.folder=o.folder?folderName(o.folder):LOOSE; }
     else{ o.type='custom'; o.items=$$('.rp-items input:checked').map(x=>x.value); if(!o.items.length){ toast('请至少勾选一条常用分析'); return; } o.folder=o.items.length?folderName((LIB.items.find(x=>x.id===o.items[0])||{}).folder):LOOSE; }
     let rp; try{ rp=await makeReport(Object.assign({},o,{live:true})); }catch(e){ hideLoading(); alert('生成失败：'+e.message); return; }
@@ -765,8 +795,9 @@ async function saveReport(rp,formats){   // 已连接 → 写进 AnyD导出/<文
   if(!BRIDGE.dir) return [];
   const f=[], base=dirSafe(rp.title);
   if(formats.includes('html')){if(WEB?.busy)await WEB.queue.progress('写入 HTML 文件…');f.push(await saveExport('report',rp.folder,base+'.html',new Blob([rp.html],{type:'text/html'})));}
+  if(formats.includes('onepager')&&rp.type==='strategy'){if(WEB?.busy)await WEB.queue.progress('写入一页纸总结…');f.push(await saveExport('report',rp.folder,base+'-一页总结.html',new Blob([strategyOnePagerHtml(rp)],{type:'text/html'})));}
   if(formats.includes('doc')){if(WEB?.busy)await WEB.queue.progress('生成并写入 Word 文件…');f.push(await saveExport('report',rp.folder,base+'.doc',new Blob([anydWordDoc(rp.html)],{type:'application/msword'})));}
-  if(formats.includes('pptx')){if(WEB?.busy)await WEB.queue.progress('生成并写入 PPT 文件…');const ppt=window.AnyDPPT.buildReportPptxBlob(rp);f.push(await saveExport('report',rp.folder,base+'.pptx',ppt.blob));}
+  if(formats.includes('pptx')){if(WEB?.busy)await WEB.queue.progress('生成并写入 PPT 文件…');const ppt=rp.type==='strategy'&&window.AnyDPPT.buildStrategyPptxBlob?window.AnyDPPT.buildStrategyPptxBlob(rp):window.AnyDPPT.buildReportPptxBlob(rp);f.push(await saveExport('report',rp.folder,base+'.pptx',ppt.blob));}
   return f;
 }
 function reportDone(rp,saved){
@@ -789,7 +820,7 @@ const reportBrief=rp=>({sourceToken:rp.sourceToken,hasSummary:!!rp.summary,prove
 let REPORTS=[], REPORT_SEL=null, REPORT_LIVE=null, REPORT_BUILDING=false;
 const REPORT_CHARTS=[], REPORT_UNDO=[], REPORT_REDO=[];
 let REPORT_NAV_CLEANUP=null;
-const RTYPE={full:'全面诊断',folder:'主题',custom:'专题'};
+const RTYPE={full:'全面诊断',strategy:'引领策略',folder:'主题',custom:'专题'};
 function loadReports(){const v=ls.get('reports',[]);REPORTS=Array.isArray(v)?v.filter(r=>r&&r.id&&r.opts):[];}
 function saveReports(){ ls.set('reports',REPORTS); updateReportCount(); bridgeSyncInfo(); }
 function updateReportCount(){ const e=$('#reportCount'); if(e) e.textContent=REPORTS.length?`(${REPORTS.length})`:''; }
@@ -833,13 +864,38 @@ const liveSig=()=>dataSig()+'|'+CUR_MKT;
 const findReport=q=>{ need(q,'请说明是哪一份报告（name）'); const s=String(q).trim(); const r=REPORTS.find(x=>x.id===s||x.name===s)||REPORTS.find(x=>x.name.includes(s)); if(!r) throw new Error(`找不到报告「${s}」，现有：${REPORTS.map(x=>x.name).join('、')||'无'}`); return r; };
 /* 生成后存进报告列表：同名报告覆盖（智小能两步出解读时，第二次会覆盖第一次） */
 function reportToken(rp){return AnyDVersion.sha256(AnyDVersion.stable({dataSig:dataSig(),type:rp.type,period:rp.period,market:rp.market,sections:rp.sections.map(x=>({title:x.title,view:x.view,facts:x.facts,table:x.table,models:x.models}))}));}
-function frozenReport(r){const rp=clone(r.frozen);rp.title=r.name;rp.summary=r.summary||'';rp.sections.forEach(x=>x.text=(r.texts||{})[x.title]||'');rp.historical=r.dataSig!==dataSig();rp.html=reportHtml(rp);return rp;}
+function frozenReport(r){
+  const rp=clone(r.frozen);rp.title=r.name;
+  if(r.type==='strategy'||rp.type==='strategy'){
+    rp.type='strategy';
+    rp.historical=r.dataSig!==dataSig();
+    if(rp.strategy&&r.strategyEdits){
+      Object.keys(r.strategyEdits).forEach(p=>stApplyDotPath(rp.strategy.narrative,p,r.strategyEdits[p]));
+      rp.strategy.audit=auditStrategyReport(rp.strategy.metrics,rp.strategy.narrative,rp.strategy.params);
+      rp.strategy.onepager=stBuildOnePagerData(rp.strategy.metrics,rp.strategy.narrative);
+    }
+    rp.html=strategyReportHtml(rp);
+    return rp;
+  }
+  rp.summary=r.summary||'';rp.sections.forEach(x=>x.text=(r.texts||{})[x.title]||'');rp.historical=r.dataSig!==dataSig();rp.html=reportHtml(rp);return rp;
+}
 /* 3.4.1：主题报告的主题还在、里面有分析 → 按主题里当前的常用分析生成新版（修改过的分析会进报告）；否则按快照 */
 function liveTopicOf(r){ const fid=r.type==='folder'&&r.opts&&r.opts.folderId; return fid&&folderOf(fid)&&itemsIn(fid).length?fid:null; }
-async function refreshReport(r){const fid=liveTopicOf(r),opts=fid?{type:'folder',folder:folderName(fid),folderId:fid}:r.snap?.length?snapOpts(r):r.opts;const title=r.name+'（更新 '+new Date().toLocaleString('zh-CN',{hour12:false})+'）';return ACTIONS.buildReport({...opts,title,texts:undefined,summary:undefined,show:true});}
+async function refreshReport(r){
+  if(r.type==='strategy'){
+    const title=r.name+'（更新 '+new Date().toLocaleString('zh-CN',{hour12:false})+'）';
+    const rp=await makeStrategyReport({params:r.frozen&&r.frozen.strategy?r.frozen.strategy.params:(r.opts&&r.opts.params),edits:r.strategyEdits,title,live:true});
+    const nr=upsertReport({type:'strategy',params:rp.strategy.params},rp);
+    nr.strategyEdits=r.strategyEdits?clone(r.strategyEdits):undefined;
+    REPORT_SEL=nr.id; REPORT_LIVE=rp; rp.id=nr.id; rp.sig=liveSig();
+    saveReports(); renderReportTab();
+    return {reportId:nr.id,title:nr.name};
+  }
+  const fid=liveTopicOf(r),opts=fid?{type:'folder',folder:folderName(fid),folderId:fid}:r.snap?.length?snapOpts(r):r.opts;const title=r.name+'（更新 '+new Date().toLocaleString('zh-CN',{hour12:false})+'）';return ACTIONS.buildReport({...opts,title,texts:undefined,summary:undefined,show:true});
+}
 function upsertReport(o,rp){
   const idOf=n=>{ try{ return findItem(n).id; }catch(e){ return n; } };
-  const opts={type:rp.type,folder:o.folder,period:o.period,focus:o.focus,tier:o.tier,modules:o.modules,
+  const opts=rp.type==='strategy'?{type:'strategy',params:rp.strategy&&rp.strategy.params,folder:rp.folder}:{type:rp.type,folder:o.folder,period:o.period,focus:o.focus,tier:o.tier,modules:o.modules,
     items:o.items?o.items.map(idOf):undefined,
     sections:o.sections?o.sections.map(s=>Object.assign({},s,s.analysis?{analysis:idOf(s.analysis)}:{},{text:undefined})):undefined};
   let r=REPORTS.find(x=>x.name===rp.title);
@@ -848,7 +904,7 @@ function upsertReport(o,rp){
   const texts={}; rp.sections.forEach(s=>{ if(s.text) texts[s.title]=s.text; });
   if(rp.type==='folder'){ try{ opts.folderId=folderIdOf(o.folder==null?folderName(BOARD_FOLDER||null):o.folder,false); }catch(e){} }
   const snap=rp.sections.map(s=>s.lineupMatrix||s.pkTable?{title:s.title,chapter:s.chapter,kind:s.kind,lineupId:s.lineupId,lineupMatrix:s.lineupMatrix,pkTable:s.pkTable,cardPrefs:s.cardPrefs,emptyRowsMode:s.emptyRowsMode,period:s.period,market:s.market,scope:s.scope,facts:s.facts}:{title:s.title,chapter:s.chapter,why:s.why,cfg:s.cfg,mkt:s.mkt,models:!!s.models,view:s.cardView||undefined,itemId:s.itemId||undefined});   // 设置快照：原文件夹 / 分析被删后，报告照这个显示；itemId 记下来源的常用分析（3.4.1），修改时同步
-  const frozen=clone({...rp,sections:rp.sections.map(({live,...rest})=>rest),html:undefined});
+  const frozen=clone({...rp,sections:rp.sections.map(({live,...rest})=>rest),...(rp.strategy?{strategy:{...rp.strategy,charts:Object.fromEntries(Object.entries(rp.strategy.charts||{}).map(([k,v])=>[k,{title:v.title,img:v.img,hot:v.hot}]))}}:{}),html:undefined});
   Object.assign(r,{frozen,sourceToken:rp.sourceToken,provenance:rp.provenance,reportRevision:(r.reportRevision||0)+1,snap,type:rp.type,folder:rp.folder,opts:JSON.parse(JSON.stringify(opts)),texts,summary:rp.summary||'',updatedAt:new Date().toISOString(),dataSig:dataSig()});
   saveReports(); return r;
 }
@@ -856,7 +912,9 @@ async function openReportById(id){
   const r=REPORTS.find(x=>x.id===id); if(!r) return;
   REPORT_SEL=id; ls.set('reportSel',id); REPORT_BUILDING=true; REPORT_LIVE=null;
   if(curTab()==='report') renderReportTab();
-  try{ if(!r.frozen)throw new Error('这份旧报告没有保存数字和图片快照，请按当前数据生成新版，原记录继续保留。');const lv=r.dataSig!==dataSig()?frozenReport(r):await makeReport(snapOpts(r,{live:true})); lv.id=id;lv.sourceToken=r.sourceToken;lv.provenance=r.provenance;lv.type=r.type; lv.sig=liveSig(); REPORT_LIVE=lv; }
+  try{ if(!r.frozen)throw new Error('这份旧报告没有保存数字和图片快照，请按当前数据生成新版，原记录继续保留。');
+    const lv=r.dataSig!==dataSig()?frozenReport(r):(r.type==='strategy'?await makeStrategyReport({params:r.frozen.strategy&&r.frozen.strategy.params,edits:r.strategyEdits,title:r.name,folder:r.folder,live:true}):await makeReport(snapOpts(r,{live:true})));
+    lv.id=id;lv.sourceToken=r.sourceToken;lv.provenance=r.provenance;lv.type=r.type; lv.sig=liveSig(); REPORT_LIVE=lv; }
   catch(e){hideLoading();REPORT_LIVE={id,sig:liveSig(),error:e.message};}
   finally{ REPORT_BUILDING=false; }
   if(curTab()==='report') renderReportTab();
@@ -997,7 +1055,8 @@ async function exportReportInner(r,kind,popup){   // kind：html / doc / pptx / 
     w.document.open(); w.document.write(rp.html); w.document.close(); setTimeout(()=>{ try{ w.focus(); w.print(); }catch(e){} },800); return; }
   const rp=await staticReport(r), base=dirSafe(rp.title);operationStage(1,'保存 '+base+'…');await tick();
   if(kind==='html') return exportOut('report',base+'.html',new Blob([rp.html],{type:'text/html'}),rp.folder);
-  if(kind==='pptx') return exportOut('report',base+'.pptx',window.AnyDPPT.buildReportPptxBlob(rp).blob,rp.folder);
+  if(kind==='onepager'&&rp.type==='strategy') return exportOut('report',base+'-一页总结.html',new Blob([strategyOnePagerHtml(rp)],{type:'text/html'}),rp.folder);
+  if(kind==='pptx'){ const ppt=rp.type==='strategy'&&window.AnyDPPT.buildStrategyPptxBlob?window.AnyDPPT.buildStrategyPptxBlob(rp):window.AnyDPPT.buildReportPptxBlob(rp); return exportOut('report',base+'.pptx',ppt.blob,rp.folder); }
   return exportOut('report',base+'.doc',new Blob([anydWordDoc(rp.html)],{type:'application/msword'}),rp.folder);
 }
 function renderReportTab(){
@@ -1016,6 +1075,7 @@ function renderReportTab(){
   if(!REPORT_LIVE||REPORT_LIVE.id!==REPORT_SEL||REPORT_LIVE.sig!==liveSig()){ body.append(h('div',{class:'empty'},'正在按当前数据生成报告…')); setTimeout(()=>openReportById(REPORT_SEL),0); return; }
   const r=REPORTS.find(x=>x.id===REPORT_SEL), lv=REPORT_LIVE;
   if(lv.error){ body.append(h('div',{class:'empty'},h('p',null,`「${r.name}」没法按当前数据生成：${lv.error}`),h('p',null,'原报告记录会保留；新版使用当前数据重新计算，不沿用旧解读。'),h('p',null,h('button',{class:'btn primary',onclick:()=>deleteReport(r,true)},'删除这份报告'),' ',h('button',{class:'btn',onclick:()=>refreshReport(r).catch(e=>alert(e.message))},'按当前数据生成新版')))); return; }
+  if(r.type==='strategy'&&lv.strategy){ renderStrategyReportTab(r,lv,body,nav); return; }
   const stale=r.dataSig&&r.dataSig!==dataSig();
   const outline=reportOutline(lv.sections,'rv-'),parts=[],closeHtml=axClosingHtml(lv.autoSummary,'rv-closing','rv-ch');
   lv.sections.forEach((s,i)=>{

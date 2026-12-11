@@ -1,16 +1,16 @@
 ---
 name: anyd-gfk-html
-description: AnyD for GfK 多维分析工作台技能（版本 4.26.0）。通过浏览器离线 HTML 工作台与本地文件队列联动，完成 4 国 GfK 原表累积导入、口径版本管理与公式核对、国家/区域大盘分析、多维分析、产品阵容对阵与参数 PK、主题看板、报告解读及 HTML/Word/PPT 原生导出。GfK 报告一律用本技能生成，不转交其他报告技能；零安装、免模型 API。
+description: AnyD for GfK 多维分析工作台技能（版本 4.27.0）。通过浏览器离线 HTML 工作台与本地文件队列联动，完成 4 国 GfK 原表累积导入、口径版本管理与公式核对、国家/区域大盘分析、多维分析、产品阵容对阵与参数 PK、主题看板、报告解读及 HTML/Word/PPT 原生导出。GfK 报告一律用本技能生成，不转交其他报告技能；零安装、免模型 API。
 ---
 
-# AnyD for GfK · 技能规范（4.26.0）
+# AnyD for GfK · 技能规范（4.27.0）
 
-> 本文件为 **4.26.0 当前态唯一运行规范**。工作台负责确定性计算与出图，AI 负责理解业务意图与基于结果深度解读。协议细节按需查阅 [HTML 联动协议](references/HTML联动协议.md)、[设置码协议](references/设置码协议.md) 和 [新手引导](references/新手引导.md)。
+> 本文件为 **4.27.0 当前态唯一运行规范**。工作台负责确定性计算与出图，AI 负责理解业务意图与基于结果深度解读。协议细节按需查阅 [HTML 联动协议](references/HTML联动协议.md)、[设置码协议](references/设置码协议.md) 和 [新手引导](references/新手引导.md)。
 
 ## 1. 连接与启动（页面联动）
 
 1. **确认读写权限**：确认能读写用户选定的本地工作文件夹；无权限按平台错误引导，不猜磁盘路径、不把沙箱路径当本机路径。
-2. **提供工作台文件**：执行 `python scripts/get_app.py` 输出 `file` 路径，再用「从沙箱下载文件」下载到工作文件夹，命名为 `AnyD工作台_v4.26.0.html`（禁止读 `scripts/anyd_app.html` 进对话；已有同版直接复用）。
+2. **提供工作台文件**：执行 `python scripts/get_app.py` 输出 `file` 路径，再用「从沙箱下载文件」下载到工作文件夹，命名为 `AnyD工作台_v4.27.0.html`（禁止读 `scripts/anyd_app.html` 进对话；已有同版直接复用）。
 3. **绑定工作文件夹**：请用户在 Edge/Chrome 打开并选择同一工作文件夹允许编辑；未选为示例模式，不保存也不联动。
 4. **核对心跳**：读 `AnyD联动/anyd_heartbeat.json`，要求 **`runtime:html` 且 `protocolMajor:4`**；次版本按数字比较（低版本提醒替换同版 HTML）；`rulePolicy:pending` 稍等重读；超 30 秒未更新提示检查连接。
 5. **读取索引**：读根目录 `AnyD索引.md`（会话首读，`dataSig` 变化时重读），首次就绪原样展示「可以这样问」三条示例。
@@ -41,6 +41,11 @@ description: AnyD for GfK 多维分析工作台技能（版本 4.26.0）。通�
    - **报告自动导出格式**：支持 `html`（图表可悬停）、`doc`（Word）、`pptx`（原生 16:9 可编辑 PPT，含封面、2×2 核心结论页、章节要点、图表页、型号表、收尾机会风险行动页及内嵌对阵/参数 PK 页）；均内置 3 层确定性自动总结，报告页支持删除任意单节或整章并从顶栏一键撤销/重做。PDF 由用户在报告页点「导出 ▾ → 存为 PDF」保存。
    - **完成后回复（不限篇幅与字数）**：完整给出状态、产出文件路径、核心结论、关键发现与数据拆解、风险/关注点、下一步方向及模板/微调提示（`savePreset` 或页面「查看/修改」）；有未覆盖型号如实说明。
 
+### 3.1b 市场引领策略报告（两步法）
+当用户要求出某个国家/区域的「市场引领策略报告」、根因病灶诊断、可得性目标测算或一页纸高管总结时，优先用 `buildStrategyReport`（详见 [策略报告规范](references/策略报告规范.md)）：
+1. **第一步**：不带 `narrative` 调用 `buildStrategyReport`，工作台直接从 GfK 明细现算三对阵、VC、五类病灶初筛、迁移上限、配额与倒排，并返回 `sourceToken`、`metrics` 与 `audit`。
+2. **第二步**：结合 `metrics` 与联网外部事实（人口/户数/能效法规）完善 `narrative`，带同 `title` 与 `sourceToken` 二次调用并导出 `formats:["html","onepager","pptx"]`（交付前确认四道验算通过、`▲/○` 标注完整）。
+
 ### 3.2 原表累积导入与 Hitlist DB 导出
 - **累积导入**：`{"id":"...","action":"importData","files":["GfK-Report 202610 France.xlsx"],"mode":"accumulate"}`（支持 4 国 GfK 原表首 sheet、历史 hitlist 或 CSV；默认 `accumulate` 同国家同月份整批替换、其他月份保留；`mode:"replace"` 全量替换；额外字段自动保留）。
 - **导出全量 Hitlist DB 表**：`{"id":"...","action":"exportHitlist","format":"xlsx","png":false}`（导出全部月份按年分 sheet，47 标准列 + 额外列，分类2 留空；`format:"csv"` 输出按年分表的 ZIP）。
@@ -61,7 +66,8 @@ description: AnyD for GfK 多维分析工作台技能（版本 4.26.0）。通�
 | 导出单图 / 单表 | `{"id":"...","action":"exportFile","kind":"png"}`（或 `"xlsx"`） |
 | 导出整页主题 | `{"id":"...","action":"exportFolder","folder":"..."}` |
 | 复制主题到另一市场 | `{"id":"...","action":"copyTopic","name":"<原主题>","market":"法国"}` |
-| 导出已有报告 | `{"id":"...","action":"exportReport","name":"...","formats":["pptx"]}`（支持 `html`/`doc`/`pptx`） |
+| 导出已有报告 | `{"id":"...","action":"exportReport","name":"...","formats":["pptx"]}`（支持 `html`/`onepager`/`doc`/`pptx`） |
+| 生成市场引领策略报告 | `{"id":"...","action":"buildStrategyReport","market":"法国","selfName":"Haier","mode":"full12","minUnits":300,"targetShare":0.15,"years":3,"formats":["html","onepager","pptx"]}` |
 | 生成并导出对阵图 | `{"id":"...","action":"buildLineup","name":"...","market":"英国","scope":[{"field":"分类","values":["Combi60"]}],"colAxis":"brand","subColAxis":"","rowAxis":"price","pickCols":["Haier","Beko"],"pickDenomMode":"market","perCell":2,"rankBy":"units","fitMode":"single","cardPreset":"standard","emptyRowsMode":"trim","includePk":true,"formats":["pptx"]}`（完全独立于分析页；支持 `preset3d` 三维预设、`pickCols`/`pickSubCols`/`pickRows` 轴限选、`perCell:1..4`、`bandInfo` 行头指标及 `fitMode:"single"` 自适应单页） |
 | 查询 / 导出已有对阵 | `listLineups` / `exportLineup`（`name`、`formats:["pptx","png","xlsx"]`、`cardPreset`/`cardPrefs`、`includePk:true`） |
 | 对阵产品实物图库 | `listMissingPhotos`（支持默认当前对阵或 `scope:"all"` 按全库集团/品牌帕累托覆盖率/每品牌 TopN 导出缺关门/开门图清单与建议子目录路径）/ `importLineupPhotos`（递归扫描工作文件夹 `AnyD数据/产品图库/<品牌>/` 懒加载匹配多视角实物图） |
