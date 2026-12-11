@@ -301,7 +301,7 @@ function webTick(w){if(w.stopped||w.poll||WEB_CONNECTING)return;w.poll=(async()=
 async function webPulse(w){if(w.stopped)return;await w.lease.pulse();w.lastPulse=Date.now();const t=w.queue?.list().find(t=>t.status==='running'),q=w.queue?.stats()||{};await w.fs.write('AnyD联动/anyd_heartbeat.json',{version:AnyDVersion.app,runtime:'html',desktop:false,instanceId:w.lease.token,at:new Date().toISOString(),status:w.blocked||w.queue?.blocked?'error':!projectRulesReady()?'setup':t?'busy':'ready',protocolMajor:4,rulePolicy:projectRulesReady()?'locked':'pending',ruleVersion:projectRulesReady()?(RULE_POLICY.version||1):undefined,ruleName:projectRulesReady()?RULE_POLICY.ruleset.name:undefined,error:w.error||undefined,projectId:w.project.current.projectId,revision:w.project.current.revision,dataSig:dataSig(),taskId:t?.id,completed:t?.completed,total:t?.steps.length,progress:t?.progress,etaSeconds:q.etaSeconds??undefined,queued:q.queued,lastScanAt:q.lastScanAt,rejected:q.rejected,lastRejected:q.lastRejected||undefined,visibility:document.visibilityState,note:document.hidden&&(t||q.queued)?'工作台页面在后台，任务照常执行，可能稍慢；页面不能关闭':undefined});}
 /* 任务结束提醒：页面上弹提示；页面在后台时标签标题显示「✓ 任务完成」，切回来后恢复 */
 function webNotifyDone(tasks){const w=WEB;if(!w)return;w.seen=w.seen||new Map();const DONE={succeeded:'已完成',failed:'失败',cancelled:'已停止',interrupted:'已中断'};
- for(const t of tasks){const was=w.seen.get(t.id);w.seen.set(t.id,t.status);if(was==='running'&&DONE[t.status]){const msg=`智小能的任务「${t.label||t.id}」${DONE[t.status]}（${t.completed}/${t.steps.length} 步）`;toast(msg);if(document.hidden)w.doneTitle=(t.status==='succeeded'?'✓ 任务完成':'⚠ 任务'+DONE[t.status])+' · AnyD 多维分析工作台';}}}
+ for(const t of tasks){const was=w.seen.get(t.id);w.seen.set(t.id,t.status);if(was==='running'&&DONE[t.status]){const msg=`智小能的任务「${t.label||t.id}」${DONE[t.status]}（${t.completed}/${t.steps.length} 步）`;toast(msg);if(document.hidden)w.doneTitle=(t.status==='succeeded'?'✓ 任务完成':'⚠ 任务'+DONE[t.status])+' · AnyD 多维数据分析工作台';}}}
 /* 提示的收起状态仅属于本标签页 / 本项目，不写进业务项目文件。 */
 let WEB_GUIDE_FLIGHT=null;
 function webGuideContext(){
@@ -363,7 +363,7 @@ function webTaskGuide(){
  if(done){ const id=t.id; WEB_GUIDE_AUTO=setTimeout(()=>{ const c=webGuideContext(); if(!c||!c.task||c.task.id!==id||c.task.status!=='succeeded'||c.issue||$('#taskGuide').hidden||$('#taskGuide').contains(document.activeElement)) return; webGuideState(c).collapsed=true; webSaveGuideState(); updateLinkBtn(); },10000); }
  return {ctx,state};
 }
-function webTaskChanged(tasks){const running=tasks.find(t=>t.status==='running');document.body.classList.toggle('html-task-running',!!running);webNotifyDone(tasks);document.title=running?`执行中 ${running.completed}/${running.steps.length} · AnyD 多维分析工作台`:WEB?.doneTitle||'AnyD 多维分析工作台';updateLinkBtn();if(!running&&WEB&&WEB.epoch>WEB.saved&&!WEB.blocked&&!WEB.queue?.blocked){clearTimeout(WEB.saveTimer);WEB.saveTimer=setTimeout(()=>webFlush().catch(webFault),800);}if(!$('#modal').hidden&&$('#modalBody').dataset.web==='tasks')webTasks();}
+function webTaskChanged(tasks){const running=tasks.find(t=>t.status==='running');document.body.classList.toggle('html-task-running',!!running);webNotifyDone(tasks);document.title=running?`执行中 ${running.completed}/${running.steps.length} · AnyD 多维数据分析工作台`:WEB?.doneTitle||'AnyD 多维数据分析工作台';updateLinkBtn();if(!running&&WEB&&WEB.epoch>WEB.saved&&!WEB.blocked&&!WEB.queue?.blocked){clearTimeout(WEB.saveTimer);WEB.saveTimer=setTimeout(()=>webFlush().catch(webFault),800);}if(!$('#modal').hidden&&$('#modalBody').dataset.web==='tasks')webTasks();}
 /* 智小能显示联动状态；工作文件夹独立显示名称与保存状态。 */
 function linkState(ctx){if(!WEB)return {k:'off',t:'未就绪'};const w=WEB,run=w.queue?.list().find(t=>t.status==='running');if(w.blocked||w.queue?.blocked)return {k:'err',t:'保存异常'};if(w.linkError)return {k:'err',t:'访问异常'};if(!projectRulesReady())return {k:'warn',t:'正在设置口径'};ctx=ctx||webGuideContext();if(ctx?.issue)return {k:ctx.task?.status==='interrupted'?'warn':'err',t:ctx.label};if(run)return {k:'run',t:`执行中 ${run.completed}/${run.steps.length}`};return {k:'ok',t:'联动就绪'};}
 const shortName=n=>{n=String(n||'');return n.length>12?n.slice(0,11)+'…':n;};
@@ -431,18 +431,86 @@ function observeBodyOverlays(){
   ['#modal','#welcome','#intro'].forEach(sel=>{ const el=$(sel); if(el) ob.observe(el,{attributes:true,attributeFilter:['hidden']}); });
 }
 let DEMO=false,SAMPLE_OK=false,WELCOME_STEP='',WELCOME_RENDER_KEY='';
-function welcomeContact(){ return h('div',{class:'wl-contact'},h('span',null,'由 ',h('b',null,'温焕健'),' 维护 · 26022775'),h('span',null,'有问题，欢迎联系')); }
-/* 品牌开场每个标签页只自动播放一次；动画不参与数据初始化，也不控制项目恢复。 */
-let INTRO_FINISH=null;
+function welcomeContact(){ return h('div',{class:'wl-contact'},h('span',null,'由 ',h('b',null,'陈贇豪'),' 维护 · 20022510'),h('span',null,'有问题，欢迎联系')); }
+function setIntroStatus(txt){ const el=$('#introStatus'); if(el) el.textContent=txt; }
+/* 品牌开场每个标签页只自动播放一次（2.0s 艺术×科技互动舞台），期间后台分帧预热核心缓存、地图与离线解析器。 */
+let INTRO_FINISH=null, INTRO_BOOT_READY=false;
+function markIntroBootReady(){
+  INTRO_BOOT_READY=true;
+  const box=$('#intro');
+  if(box&&box.classList.contains('is-waiting')){
+    box.classList.remove('is-waiting');
+    box.classList.add('is-exiting');
+    setTimeout(()=>{ if(INTRO_FINISH) INTRO_FINISH(); },260);
+  }
+}
 function playIntro(replay=false){
  const box=$('#intro');if(!box)return;
  const reduced=window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
- let seen=false;try{seen=sessionStorage.getItem('anyd-intro-v3')==='1';sessionStorage.setItem('anyd-intro-v3','1');}catch{}
- if(reduced||(!replay&&(seen||ls.get('hasUsedFolder',false)||WEB_SAVED_HANDLE)))return;
- if(INTRO_FINISH)INTRO_FINISH();const previous=document.activeElement,skip=$('#introSkip');let timer;
+ let seen=false;try{seen=sessionStorage.getItem('anyd-intro-v6')==='1';sessionStorage.setItem('anyd-intro-v6','1');}catch{}
+ if(reduced||(!replay&&(seen||ls.get('hasUsedFolder',false)||WEB_SAVED_HANDLE))){ INTRO_BOOT_READY=true; return; }
+ if(INTRO_FINISH)INTRO_FINISH();const previous=document.activeElement,skip=$('#introSkip');let timer,waitCap,ptrRaf=0,lx=0,ly=0;
  const key=e=>{if(e.key==='Escape'){e.preventDefault();finish();}else if(e.key==='Tab'){e.preventDefault();skip.focus();}};
- const finish=()=>{clearTimeout(timer);box.hidden=true;box.classList.remove('playing');syncBodyOverlays();document.removeEventListener('keydown',key,true);INTRO_FINISH=null;if(document.activeElement===skip&&previous?.isConnected)previous.focus({preventScroll:true});};
- INTRO_FINISH=finish;box.classList.remove('playing');box.hidden=false;syncBodyOverlays();void box.offsetWidth;box.classList.add('playing');skip.onclick=finish;document.addEventListener('keydown',key,true);timer=setTimeout(finish,780);
+ const onMove=e=>{
+   lx=e.clientX; ly=e.clientY;
+   if(ptrRaf) return;
+   ptrRaf=requestAnimationFrame(()=>{
+     ptrRaf=0;
+     const w=window.innerWidth||1, h=window.innerHeight||1;
+     box.style.setProperty('--mx',((lx/w-0.5)*2).toFixed(3));
+     box.style.setProperty('--my',((ly/h-0.5)*2).toFixed(3));
+     box.style.setProperty('--px',(lx/w*100).toFixed(1)+'%');
+     box.style.setProperty('--py',(ly/h*100).toFixed(1)+'%');
+   });
+ };
+ const onDown=e=>{
+   if(e.target===skip||skip?.contains?.(e.target)) return;
+   const rp=document.createElement('span');
+   rp.className='intro-ripple';
+   rp.style.left=e.clientX+'px'; rp.style.top=e.clientY+'px';
+   box.append(rp);
+   setTimeout(()=>rp.remove(),750);
+ };
+ const finish=()=>{clearTimeout(timer);clearTimeout(waitCap);if(ptrRaf){cancelAnimationFrame(ptrRaf);ptrRaf=0;}box.removeEventListener('pointermove',onMove);box.removeEventListener('pointerdown',onDown);box.querySelectorAll('.intro-ripple').forEach(n=>n.remove());box.style.removeProperty('--mx');box.style.removeProperty('--my');box.style.removeProperty('--px');box.style.removeProperty('--py');box.hidden=true;box.classList.remove('playing','is-waiting','is-exiting');syncBodyOverlays();document.removeEventListener('keydown',key,true);INTRO_FINISH=null;if(document.activeElement===skip&&previous?.isConnected)previous.focus({preventScroll:true});};
+ INTRO_FINISH=finish;
+ setIntroStatus(replay?'SYSTEM READY · 移动指针或点击体验交互':'初始化多维数据分析引擎…');
+ box.classList.remove('playing','is-waiting','is-exiting');box.hidden=false;syncBodyOverlays();void box.offsetWidth;box.classList.add('playing');
+ box.addEventListener('pointermove',onMove,{passive:true});
+ box.addEventListener('pointerdown',onDown);
+ skip.onclick=finish;document.addEventListener('keydown',key,true);
+ timer=setTimeout(()=>{
+   if(replay||INTRO_BOOT_READY){
+     setTimeout(()=>{ if(INTRO_FINISH===finish) finish(); },280);
+   }else{
+     box.classList.add('is-waiting');
+     setIntroStatus('正在完成大盘与离线组件加载…');
+     waitCap=setTimeout(()=>{ if(INTRO_FINISH===finish) finish(); },2600);
+   }
+ },1720);
+}
+function warmupDuringIntro(){
+  const yieldMs=ms=>new Promise(r=>setTimeout(r,ms));
+  const finishWarm=()=>{ setIntroStatus('SYSTEM READY · 工作台已就绪'); markIntroBootReady(); };
+  setTimeout(async()=>{
+    try{
+      setIntroStatus('预热数据签名与型号排名缓存…');
+      if(DS&&DS.n){
+        try{ const packed=encodeDataset(DS); DATA_CONTENT_HASH=await AnyDVersion.data(packed.meta,packed.bytes); }catch{}
+        await yieldMs(16);
+        try{ if(typeof modelRank==='function'&&STATE) modelRank(Object.assign({},STATE,{measure:'units'})); }catch{}
+      }
+      await yieldMs(16);
+      setIntroStatus('预热国家大盘地图与全维指标…');
+      try{ if(window.AnyDGeo&&window.echarts) AnyDGeo.ensureEchartsMap(window.echarts,'europe'); }catch{}
+      await yieldMs(16);
+      try{ if(typeof computeOverviewData==='function'&&DS&&DS.n) computeOverviewData(); }catch{}
+      await yieldMs(16);
+      setIntroStatus('预热离线 Excel 解析引擎…');
+      try{ if(typeof ensureXLSXSync==='function') ensureXLSXSync(); }catch{}
+    }finally{
+      finishWarm();
+    }
+  },0);
 }
 function syncWelcome(){
   if(EMB) return;
@@ -462,7 +530,7 @@ function renderWelcome(){
  const index={start:0,nodata:1}[step],hasData=!!WEB&&DS?.source.type==='file';
  const definitions=[{key:'folder',name:'工作文件夹',done:!!WEB,summary:WEB?.dir.name},{key:'data',name:'分析数据',done:hasData,summary:hasData?nf0.format(DS.n)+' 行数据':null}];
  const logo=$('.brand .logo');
- const brandBar=h('div',{class:'wl-single-hd'},logo?logo.cloneNode(true):null,h('div',{class:'wl-single-brand'},h('h1',null,'AnyD'),h('span',null,'GfK 多维分析工作台')));
+ const brandBar=h('div',{class:'wl-single-hd'},logo?logo.cloneNode(true):null,h('div',{class:'wl-single-brand'},h('h1',null,'AnyD'),h('span',null,'GfK 多维数据分析工作台')));
  const progress=h('ol',{class:'wl-progress','aria-label':'项目配置进度'},...definitions.map((d,i)=>{
   const state=d.done?'done':i===index?'current':'pending';
   return h('li',{'data-state':state,'aria-current':i===index?'step':null},h('span',{class:'wl-pdot','aria-hidden':'true'},d.done?'✓':String(i+1)),h('span',{class:'wl-plbl'},d.name),d.summary?h('span',{class:'wl-psum'},d.summary):null);
@@ -495,16 +563,18 @@ async function enterFolder(dir){
 async function pickProjectFolder(){if(!window.showDirectoryPicker)throw new Error('请用新版 Edge / Chrome 打开工作台。');return showDirectoryPicker({id:'anyd-html-project',mode:'readwrite'});}
 
 async function webInit(){
- updateLinkBtn();window.addEventListener('beforeunload',e=>{if(WEB&&(WEB.queue?.running||WEB.epoch>WEB.saved)){e.preventDefault();e.returnValue='项目正在保存或执行任务';}});window.addEventListener('pagehide',()=>{if(WEB){WEB.stopped=true;WEB.lease?.release();WEB.worker?.terminate();clearInterval(WEB.timer);}});document.addEventListener('visibilitychange',()=>{if(WEB&&!document.hidden){webTick(WEB);if(WEB.doneTitle){WEB.doneTitle='';document.title='AnyD 多维分析工作台';}}});
+ updateLinkBtn();window.addEventListener('beforeunload',e=>{if(WEB&&(WEB.queue?.running||WEB.epoch>WEB.saved)){e.preventDefault();e.returnValue='项目正在保存或执行任务';}});window.addEventListener('pagehide',()=>{if(WEB){WEB.stopped=true;WEB.lease?.release();WEB.worker?.terminate();clearInterval(WEB.timer);}});document.addEventListener('visibilitychange',()=>{if(WEB&&!document.hidden){webTick(WEB);if(WEB.doneTitle){WEB.doneTitle='';document.title='AnyD 多维数据分析工作台';}}});
  try{WEB_SAVED_HANDLE=window.__ANYD_DESKTOP__?.loadDirHandle?await window.__ANYD_DESKTOP__.loadDirHandle(WEB_HANDLE_KEY):await idb.get(WEB_HANDLE_KEY);if(WEB_SAVED_HANDLE){const p=await WEB_SAVED_HANDLE.queryPermission({mode:'readwrite'});if(p==='granted')await webConnect(WEB_SAVED_HANDLE,{auto:true});else updateLinkBtn();}}catch(e){updateLinkBtn();toast('未自动连接：'+(e?.message||e||'存储不可用')+'，请点“恢复连接”检查。');}
 }
 
 /* ============================== 启动 ============================== */
 async function init(){
   const initialTheme=ls.get('theme',null);if(initialTheme)document.documentElement.dataset.theme=initialTheme;playIntro();
+  if(!$('#intro')?.hidden) await new Promise(r=>requestAnimationFrame(r));
   if(EMB&&ls.get('seeded',null)==null){ ls.set('lib',EMB.lib||{folders:[],items:[]}); ls.set('rulesets',EMB.rulesets||[]); if(EMB.ruleset) ls.set('ruleset',EMB.ruleset); if(EMB.reports) ls.set('reports',EMB.reports); if(EMB.hideBuiltin) ls.set('hideBuiltin',true); ls.set('market',EMB.market||'ALL'); if(EMB.state) ls.set('last',EMB.state); if(EMB.rulePolicy)ls.set('rulePolicy',EMB.rulePolicy); ls.set('seeded',1); }
   const th=ls.get('theme',null); if(th) document.documentElement.dataset.theme=th;
   if(typeof loadAppZoom==='function') loadAppZoom();
+  setIntroStatus('载入分析库、报告与对阵模型…');
   loadLib(); loadReports(); updateReportCount(); loadTrash(); loadLineups();
   if(typeof loadModelPhotos==='function') loadModelPhotos().catch(()=>{});
   RULESETS=(v=>Array.isArray(v)?v.filter(rulesetValid):[])(ls.get('rulesets',[]));
@@ -522,6 +592,7 @@ async function init(){
       if(WEB_SAVED_HANDLE){
         const p=await WEB_SAVED_HANDLE.queryPermission({mode:'readwrite'});
         if(p==='granted'){
+          setIntroStatus('正在连接上次工作文件夹…');
           await webConnect(WEB_SAVED_HANDLE,{auto:true});
           autoConnected=!!(WEB&&DS);
         }else updateLinkBtn();
@@ -536,14 +607,12 @@ async function init(){
     let s=null; const m=EMB&&location.hash.match(/#v=(.+)$/); if(m) s=decodeState(m[1]); if(!s) s=ls.get('last',null);
     STATE=s||clone(DEFAULT);
     afterDataChange();
-    const deferHash=async()=>{ try{ const packed=encodeDataset(DS); DATA_CONTENT_HASH=await AnyDVersion.data(packed.meta,packed.bytes); }catch(e){} };
-    if(typeof requestIdleCallback==='function') requestIdleCallback(()=>deferHash(),{timeout:400});
-    else setTimeout(()=>deferHash(),0);
     if(EMB) await webInit();
-    else { updateLinkBtn(); window.addEventListener('beforeunload',e=>{if(WEB&&(WEB.queue?.running||WEB.epoch>WEB.saved)){e.preventDefault();e.returnValue='项目正在保存或执行任务';}});window.addEventListener('pagehide',()=>{if(WEB){WEB.stopped=true;WEB.lease?.release();WEB.worker?.terminate();clearInterval(WEB.timer);}});document.addEventListener('visibilitychange',()=>{if(WEB&&!document.hidden){webTick(WEB);if(WEB.doneTitle){WEB.doneTitle='';document.title='AnyD 多维分析工作台';}}}); }
+    else { updateLinkBtn(); window.addEventListener('beforeunload',e=>{if(WEB&&(WEB.queue?.running||WEB.epoch>WEB.saved)){e.preventDefault();e.returnValue='项目正在保存或执行任务';}});window.addEventListener('pagehide',()=>{if(WEB){WEB.stopped=true;WEB.lease?.release();WEB.worker?.terminate();clearInterval(WEB.timer);}});document.addEventListener('visibilitychange',()=>{if(WEB&&!document.hidden){webTick(WEB);if(WEB.doneTitle){WEB.doneTitle='';document.title='AnyD 多维数据分析工作台';}}}); }
   }
   syncWelcome();
   if(typeof syncTabIndicator==='function') requestAnimationFrame(()=>syncTabIndicator(true));
+  warmupDuringIntro();
 }
 window.GFK4={get chart(){return chart;},get DS(){return DS;},get STATE(){return STATE;},set STATE(v){ STATE=normCfg(v); schedule(); },get market(){return CUR_MKT;},set market(v){ setMarket(v); },
   compute,enrich,modelRank,classifyRows,setLayout,setRuleset,render,get REPORTS(){return REPORTS;},openReportById,setTab,setAppTheme,navigateWithContext,openCommandPalette,toggleActiveWorkspaceNav,enterPresent,exitPresent,registerHistAdapter};

@@ -215,7 +215,7 @@ function createWindow() {
     minHeight: 680,
     backgroundColor: '#f4f6fa',
     show: false,
-    title: 'AnyD 多维分析工作台 · GfK',
+    title: 'AnyD 多维数据分析工作台 · GfK',
     icon: fs.existsSync(ICON_PATH) ? ICON_PATH : undefined,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),

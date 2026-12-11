@@ -104,7 +104,7 @@ window.AnyD={
   link:async d=>{ SAMPLE_OK=true; DEMO=false; const r=await startBridge(d); if(WEB) ls.set('sampleOk',true); syncWelcome(); return r; },   // 脚本 / 测试直接连文件夹：不弹「还没有数据」   // 测试 / 脚本用：直接传入文件夹句柄
   info(){
     const vals={}; for(const k of INFO_VALUES){ const c=col(k), f=F(k); if(!c||!f||c.kind!=='cat') continue; vals[f.l]=c.labels.filter(l=>l!==EMPTY).slice().sort(natCmp).slice(0,300); }
-    return {app:'AnyD 多维分析工作台',version:AnyDVersion.app,runtime:'html',dataSig:dataSig(),dataHash:DATA_CONTENT_HASH,ruleHash:ruleHash(),rows:DS.n,months:{from:ymText(ymOfA(DS.baseA)),to:ymText(ymOfA(DS.baseA+DS.span-1))},markets:mktCol()?mktCol().labels.slice():[],
+    return {app:'AnyD 多维数据分析工作台',version:AnyDVersion.app,runtime:'html',dataSig:dataSig(),dataHash:DATA_CONTENT_HASH,ruleHash:ruleHash(),rows:DS.n,months:{from:ymText(ymOfA(DS.baseA)),to:ymText(ymOfA(DS.baseA+DS.span-1))},markets:mktCol()?mktCol().labels.slice():[],
       ruleset:RULESET?RULESET.name:null,rulePolicy:projectRulesReady()?{state:'locked',hash:RULE_POLICY.hash,confirmedAt:RULE_POLICY.confirmedAt,version:RULE_POLICY.version||1,name:RULE_POLICY.ruleset.name}:{state:WEB?'pending':'demo'},ruleCoverage:ruleCoverage()||undefined,protocolMajor:4,
       fields:[...FIELDS.values()].filter(f=>!f.mo).map(f=>({key:f.k,name:f.l,type:f.kind==='num'?'数值（可用 min/max 区间筛选）':f.kind==='time'?'时间':'类别',group:f.g,desc:f.desc||undefined,...(f.kind==='num'?{range:numDomain(f.k),unit:UNITS_OF[f.k]||undefined}:{})})),
       measures:MEAS_UI.flatMap(([g,items])=>items.filter(([id])=>id!=='custom'&&measureAvailable(id)).map(([id,l])=>({key:id,name:l,group:g}))),

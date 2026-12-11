@@ -2,22 +2,58 @@
 </head>
 <body>
 <div id="intro" class="intro" role="dialog" aria-modal="true" aria-label="AnyD 开场动画" hidden>
+  <div class="intro-grid" aria-hidden="true"></div>
+  <svg class="intro-aurora" viewBox="0 0 1200 600" preserveAspectRatio="none" aria-hidden="true">
+    <defs>
+      <linearGradient id="introRibbonG1" x1="0%" y1="0%" x2="100%" y2="0%">
+        <stop offset="0%" stop-color="#38bdf8" stop-opacity="0"/>
+        <stop offset="32%" stop-color="#2563eb" stop-opacity=".55"/>
+        <stop offset="68%" stop-color="#8b5cf6" stop-opacity=".55"/>
+        <stop offset="100%" stop-color="#38bdf8" stop-opacity="0"/>
+      </linearGradient>
+      <linearGradient id="introRibbonG2" x1="100%" y1="0%" x2="0%" y2="0%">
+        <stop offset="0%" stop-color="#8b5cf6" stop-opacity="0"/>
+        <stop offset="45%" stop-color="#0ea5e9" stop-opacity=".42"/>
+        <stop offset="100%" stop-color="#6366f1" stop-opacity="0"/>
+      </linearGradient>
+    </defs>
+    <path class="intro-ribbon r1" d="M-40 420 C 260 190, 540 520, 860 250 S 1120 140, 1240 240" stroke="url(#introRibbonG1)" stroke-width="2.2"/>
+    <path class="intro-ribbon r2" d="M-40 220 C 280 420, 560 110, 880 350 S 1120 440, 1240 310" stroke="url(#introRibbonG2)" stroke-width="1.6"/>
+  </svg>
+  <div class="intro-glow" aria-hidden="true"></div>
+  <div class="intro-cursor-glow" aria-hidden="true"></div>
+  <div class="intro-bg-brand" aria-hidden="true"><span>HAIER</span></div>
+  <div class="intro-hud tl" aria-hidden="true"><span>ANYD // ART × TECH ENGINE</span></div>
+  <div class="intro-hud bl" aria-hidden="true"><span>MULTI-DIMENSIONAL ANALYTICS</span></div>
+  <div class="intro-hud br" aria-hidden="true"><span>陈贇豪 · 20022510</span></div>
   <button id="introSkip" class="intro-skip" type="button">跳过动画 <span aria-hidden="true">↗</span></button>
   <div class="intro-center">
-    <svg class="intro-logo" viewBox="0 0 100 75.7" aria-hidden="true">
-      <path class="intro-a" d="M0 75.7 46.3 0h15l16.9 29-17.5 10.9-7.3-13.9L22.7 75.7z"/>
-      <path class="intro-column c1" d="M40.9 57.8 56.6 48.2v27.5H40.9z"/>
-      <path class="intro-column c2" d="M62.3 44.7 78.8 34.5v41.2H62.3z"/>
-      <path class="intro-column c3" d="M83.7 31.4 100 21.5v54.2H83.7z"/>
-    </svg>
+    <div class="intro-core" aria-hidden="true">
+      <div class="intro-pulse-ring"></div>
+      <div class="intro-brackets"><i></i><i></i><i></i><i></i></div>
+      <svg class="intro-ring" viewBox="0 0 220 220" aria-hidden="true">
+        <circle class="intro-orbit-a" cx="110" cy="110" r="96" fill="none" stroke="currentColor" stroke-width="1" stroke-dasharray="6 8 24 8"/>
+        <circle class="intro-orbit-b" cx="110" cy="110" r="76" fill="none" stroke="currentColor" stroke-width="1.4" stroke-dasharray="48 18 16 18"/>
+        <circle class="intro-orbit-c" cx="110" cy="110" r="58" fill="none" stroke="currentColor" stroke-width="1.8" stroke-dasharray="40 325" stroke-linecap="round"/>
+        <path class="intro-ticks" d="M110 4v10M110 206v10M4 110h10M206 110h10" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
+      </svg>
+      <div class="intro-scan"></div>
+      <svg class="intro-logo" viewBox="0 0 100 75.7" aria-hidden="true">
+        <path class="intro-a" d="M0 75.7 46.3 0h15l16.9 29-17.5 10.9-7.3-13.9L22.7 75.7z"/>
+        <path class="intro-column c1" d="M40.9 57.8 56.6 48.2v27.5H40.9z"/>
+        <path class="intro-column c2" d="M62.3 44.7 78.8 34.5v41.2H62.3z"/>
+        <path class="intro-column c3" d="M83.7 31.4 100 21.5v54.2H83.7z"/>
+      </svg>
+    </div>
     <div class="intro-wordmark">AnyD<span class="intro-period">.</span></div>
-    <div class="intro-meaning">Any Dimension</div>
+    <div class="intro-meaning">多维数据分析工作台 · ANY DIMENSION</div>
     <div class="intro-line" aria-hidden="true"></div>
+    <div id="introStatus" class="intro-status" aria-live="polite">初始化多维数据分析引擎…</div>
   </div>
 </div>
 <div id="welcome" class="welcome" hidden></div>
 <header class="top">
-  <div class="brand"><svg class="logo" viewBox="0 0 100 75.7" aria-hidden="true"><path class="logo-ink" d="M0 75.7 46.3 0h15l16.9 29-17.5 10.9-7.3-13.9L22.7 75.7zM40.9 57.8 56.6 48.2v27.5H40.9zM62.3 44.7 78.8 34.5v41.2H62.3z"/><path class="logo-bar" d="M83.7 31.4 100 21.5v54.2H83.7z"/></svg><h1 title="GfK 多维分析工作台">AnyD<small>for GfK</small><span id="appVer" class="brand-ver"></span></h1><span id="dataBadge" class="badge" hidden>示例数据</span></div>
+  <div class="brand"><svg class="logo" viewBox="0 0 100 75.7" aria-hidden="true"><path class="logo-ink" d="M0 75.7 46.3 0h15l16.9 29-17.5 10.9-7.3-13.9L22.7 75.7zM40.9 57.8 56.6 48.2v27.5H40.9zM62.3 44.7 78.8 34.5v41.2H62.3z"/><path class="logo-bar" d="M83.7 31.4 100 21.5v54.2H83.7z"/></svg><h1 title="GfK 多维数据分析工作台">AnyD<small>for GfK</small><span id="appVer" class="brand-ver"></span></h1><span id="dataBadge" class="badge" hidden>示例数据</span></div>
   <nav class="seg-ctl" role="tablist">
     <span class="seg-indicator" id="tabIndicator" aria-hidden="true"></span>
     <button class="tab" data-tab="overview" role="tab">大盘</button>

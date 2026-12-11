@@ -83,9 +83,10 @@ function buildAppMenu({ getMainWindow, openActiveWorkspace, exportWindowPdf }) {
             const win = getMainWindow();
             dialog.showMessageBox(win || undefined, {
               type: 'info',
-              title: '关于 AnyD 多维分析工作台',
+              title: '关于 AnyD 多维数据分析工作台',
               message: `AnyD for GfK 桌面版 v${app.getVersion()}`,
               detail: [
+                '维护人: 陈贇豪 (20022510)',
                 `Electron: ${process.versions.electron}`,
                 `Chromium: ${process.versions.chrome}`,
                 `Node.js: ${process.versions.node}`,

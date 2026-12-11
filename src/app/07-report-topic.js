@@ -80,7 +80,7 @@ async function chartCardCanvas(preferences){
  if(pref.scope){add(bottom,'统计口径：'+r.scope,12,18,T.ink2);const warns=[...(r.facts||[]).filter(f=>/^注意/.test(f)),...(r.notes||[])].slice(0,2);warns.forEach(w=>add(bottom,w,12,18,T.s[3]));}
  if(pref.classification)add(bottom,'分类口径：'+(RULESET?.name||'默认口径'),12,18,T.ink2);
  if(pref.insights){const facts=(r.facts||[]).filter(f=>!/^注意/.test(f)).slice(0,4);if(facts.length){add(bottom,'自动数据要点',12,20,T.ink,600);facts.forEach(f=>add(bottom,'• '+f,12,18,T.ink2));}}
- if(pref.source)add(bottom,(DS?.source?.type==='sample'?'示例数据（虚构）':'数据来源：GfK')+'  ·  AnyD 多维分析工作台',11,17,T.muted);
+ if(pref.source)add(bottom,(DS?.source?.type==='sample'?'示例数据（虚构）':'数据来源：GfK')+'  ·  AnyD 多维数据分析工作台',11,17,T.muted);
  const topH=top.reduce((sum,l)=>sum+l.height,0),bottomH=bottom.reduce((sum,l)=>sum+l.height,0),H=P+topH+(top.length?14:0)+ch+(bottom.length?14:0)+bottomH+P;
  c.width=W*S;c.height=Math.ceil(H*S);g.scale(S,S);g.textBaseline='top';g.fillStyle=T.surface;g.fillRect(0,0,W,H);let y=P;
  const draw=lines=>lines.forEach(l=>{g.font=F(l.size,l.weight);g.fillStyle=l.color;g.fillText(l.text,P,y);y+=l.height;});
@@ -842,7 +842,7 @@ function indexMd(){
   const i=window.AnyD.info(), src=DS.source||{}, now=new Date(), pad=n=>String(n).padStart(2,'0');
   const stamp=`${now.getFullYear()}-${pad(now.getMonth()+1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`;
   const from=src.type==='sample'?'示例数据（虚构）':src.embedded?'随工作台附带的数据':(src.files||[]).join('、')||'导入的文件';
-  const L=['# AnyD 索引','','> 由 AnyD 多维分析工作台自动维护：连接智小能、导入或追加数据、换分类口径、增改常用分析或报告后自动重写，请勿手改。','> 智小能：指令结果里的 `dataSig` 和下面的「数据签名」不同，说明索引已过期，重读本文件。','',
+  const L=['# AnyD 索引','','> 由 AnyD 多维数据分析工作台自动维护：连接智小能、导入或追加数据、换分类口径、增改常用分析或报告后自动重写，请勿手改。','> 智小能：指令结果里的 `dataSig` 和下面的「数据签名」不同，说明索引已过期，重读本文件。','',
     `- 工作台版本：${i.version}`,`- 数据签名：${i.dataSig}`,`- 更新时间：${stamp}`,`- 数据：${nf0.format(i.rows)} 行 · 月份 ${i.months.from} 至 ${i.months.to} · 来源：${from}`,
     `- 市场：${(i.markets||[]).join('、')||'（无国家列，只当作一个市场）'}`,`- 分类口径：${i.ruleset||'—'}`,...(i.ruleCoverage?[`- 分类覆盖：${fmt(i.ruleCoverage.units,'pct')} 销量 · ${fmt(i.ruleCoverage.models,'pct')} ${i.ruleCoverage.byModel?'型号':'记录'}`+(i.ruleCoverage.uncoveredModels?`，${i.ruleCoverage.uncoveredModels} 个没覆盖、归入「${i.ruleCoverage.fallback}」（出报告时如实说明）`:'，全部覆盖')]:[]),'',
     `- 默认期间（用户没说期间时用）：${defaultPeriod().text}`,'',

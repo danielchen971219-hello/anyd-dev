@@ -95,6 +95,7 @@
 
 /* 二维价格矩阵白板 + 品牌聚光灯（整张直接展开，不锁内部纵向小视口） */
 .lu-board{background:var(--surface);border:1px solid var(--border);border-radius:12px;overflow:clip}
+#lineupView.tab-enter .lu-board{animation:cardRise 200ms var(--ease) both}
 .lu-board-hd{display:flex;align-items:center;justify-content:space-between;gap:6px 12px;flex-wrap:wrap;padding:6px 14px;min-height:36px;border-bottom:1px solid var(--border-2);background:var(--surface)}
 .lu-board-tl{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0;flex:1}
 .lu-board-tl h2{margin:0;font-size:var(--fs-md);font-weight:750;letter-spacing:-.015em;color:var(--ink)}

@@ -324,7 +324,13 @@ function setTab(t){
   $('#explore').hidden=t!=='explore'; $('#board').hidden=t!=='board'; $('#reportView').hidden=t!=='report'; $('#lineupView').hidden=t!=='lineup'; $('#overviewView').hidden=t!=='overview';
   syncTabIndicator(false);
   const viewEl=$(TAB_VIEW_MAP[t]);
-  if(viewEl&&viewEl.classList){ viewEl.classList.remove('tab-enter'); void viewEl.offsetWidth; viewEl.classList.add('tab-enter'); }
+  if(viewEl&&viewEl.classList){
+    clearTimeout(viewEl._tabEnterT);
+    viewEl.classList.remove('tab-enter');
+    void viewEl.offsetWidth;
+    viewEl.classList.add('tab-enter');
+    viewEl._tabEnterT=setTimeout(()=>viewEl.classList.remove('tab-enter'),460);
+  }
   const cached=!TAB_DIRTY[t]&&TAB_RENDERED[t];
   if(cached){
     requestAnimationFrame(()=>resizeTabCharts(t));

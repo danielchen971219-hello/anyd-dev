@@ -30,7 +30,7 @@ nsis:
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
-  shortcutName: AnyD 多维分析工作台
+  shortcutName: AnyD 多维数据分析工作台
   installerLanguages:
     - zh_CN
   language: "2052"

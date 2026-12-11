@@ -165,7 +165,7 @@ function showOnboard(){
 }
 function openHelp(){
   $('#modal .modal-box').classList.add('xl');
-  $('#modalBody').innerHTML=`<h2>使用说明</h2><div class="help-contact">有问题请联系：<b>温焕健</b><span>26022775</span></div><p class="note" style="margin:0 0 12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap">${HELP.length} 步看懂 AnyD · 任何「?」图标上悬停都有解释<button class="btn sm" id="btnChartGuide">图表类型说明</button><button class="btn sm" id="btnShowOnboard">显示新手引导</button></p>
+  $('#modalBody').innerHTML=`<h2>使用说明</h2><div class="help-contact">有问题请联系：<b>陈贇豪</b><span>20022510</span></div><p class="note" style="margin:0 0 12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap">${HELP.length} 步看懂 AnyD · 任何「?」图标上悬停都有解释<button class="btn sm" id="btnChartGuide">图表类型说明</button><button class="btn sm" id="btnShowOnboard">显示新手引导</button></p>
     <div class="help-grid">${HELP.map(([t,d],i)=>`<div class="help-step"><span class="hn">${i+1}</span><div><b>${esc(t)}</b><p>${esc(d)}</p></div></div>`).join('')}</div>`;
   $('#btnChartGuide').onclick=openChartGuide; $('#btnShowOnboard').onclick=showOnboard;
   $('#modal').hidden=false;
