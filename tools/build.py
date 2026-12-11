@@ -152,6 +152,11 @@ def cmd_verify(a):
     for n in APP:
         if html.count("/* ===== BEGIN %s ===== */" % n) != 1 or html.count("/* ===== END %s ===== */" % n) != 1:
             errs.append("应用模块边界异常: " + n)
+        if re.search(r"</script\s*>", rd(SRC / "app" / n), re.I):
+            errs.append("应用模块含未转义 </script>: " + n)
+    for n in CORE:
+        if re.search(r"</script\s*>", rd(SRC / "core" / n), re.I):
+            errs.append("核心模块含未转义 </script>: " + n)
     # 数据隔离：技能包内不得混入业务数据文件
     for p in DIST.rglob("*"):
         if p.is_file() and p.relative_to(DIST).as_posix() not in ALL_FILES:

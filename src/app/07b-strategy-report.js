@@ -1409,7 +1409,7 @@ ${HOT_JS}
 (function(){var bar=document.getElementById('read-progress');if(!bar)return;var upd=function(){var h=document.documentElement.scrollHeight-innerHeight;bar.style.width=(h>0?Math.min(100,scrollY/h*100):0)+'%';};addEventListener('scroll',upd,{passive:true});upd();})();
 ${anydWordDoc.toString()}
 function anydDownloadWord(){ var b=new Blob([anydWordDoc(document)],{type:'application/msword'}), a=document.createElement('a'); a.href=URL.createObjectURL(b); a.download=${JSON.stringify(fname + '.doc')}; document.body.appendChild(a); a.click(); a.remove(); }
-</script></body></html>`;
+<\/script></body></html>`;
 }
 
 function strategyOnePagerHtml(rp){
