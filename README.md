@@ -1,75 +1,150 @@
-# anyd-dev · AnyD for GfK 二次开发工程
+# AnyD 多维数据分析工作台 · GfK（v5.1.0）
 
-由官方发布包 `anyd-gfk-skill_html_v4.15.1.zip` **无损拆解**而来的模块化源码工程。
-纯 Python 3 标准库构建，无需 Node / npm；未改动源码时，构建产物与原发布包 **8/8 文件字节一致**。
+**AnyD for GfK** 是一套面向家电 GfK 零售监测数据的**零安装、纯离线、全链路多维数据分析工作台**（支持浏览器单文件 HTML 版与 Windows Electron 桌面端，并可与智小能 AI 技能双向联动）。
 
-> 架构与扩展点见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
+> 维护人：**陈贇豪**（工号：`20022510`） · 当前版本：**v5.1.0** · 架构详解见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 
-## 目录
+---
 
+## 一、v5.1.0 核心特性
+
+- **2.0 秒「艺术 × 科技」交互开屏 + 后台静默预热**
+  - 开场融合流体极光绸带、三环雷达、激光扫描、四角锁角准星与 `HAIER` 科技描边背景，支持鼠标 3D 景深视差与点击能量涟漪，退场后自动释放监听，零残留开销。
+  - 在 2.0 秒开屏窗口内分帧后台预热数据签名、主力型号排名缓存、欧洲/全球地理轮廓、国家大盘汇总及 861 KB 离线 Excel 解析引擎，进入工作台即刻丝滑响应。
+- **全工程极速流畅度与精工 GPU 动效**
+  - 消除根级 `body:has(...)` 重排陷阱与首屏双倍计算；5 大板块启用脏标记缓存（未改数据时切页零重建）与多图表分帧懒挂载；滚轮缩放走单帧 `requestAnimationFrame` 合批。
+  - 五大板块前 8 张核心卡片启用 24ms 精工微错峰进场（`460ms` 自动回收类名，同页筛选与微调绝不重弹），搭配浅色冷石灰 / 深海军暗色双主题及顶栏 GPU 滑动切换胶囊。
+- **产品对阵页全面升级**
+  - 画板内独立双向真冻结（列头不透明贴顶、价位带贴左、左上角「价格档」表头永不遮挡），紧凑双层工具栏，网页端精致微浮雕纸卡，支持 8 维度自由切换、3D 嵌套表头与跨板块深链互通。
+  - 导出 PPT 与 16:9 PNG 预览彻底极简透明化，仅保留产品实物图/线框与纯文字框，单页自适应最低压至 `3pt` 可编辑原生 PowerPoint 对象。
+- **市场引领策略报告**
+  - 内置确定性算法与四道验算闭环，支持输出高管一页纸、完整 HTML 交互报告与 16:9 原生 PPTX。
+
+---
+
+## 二、快速开始（三种使用方式）
+
+### 方式 1：Windows 桌面版（推荐高频使用）
+
+无需配置浏览器权限，适合日常本地分析与多文件夹管理：
+
+1. **安装或解压运行**
+   - **安装版**（`AnyD-Setup-5.1.0-x64.exe`）：免管理员权限安装至当前用户目录，自动创建桌面快捷方式。
+   - **绿色便携版**（`AnyD-Portable-5.1.0-win-x64.zip`）：解压后直接双击 `AnyD.exe` 运行；如需把配置存在程序目录而非 `%APPDATA%`，在 `AnyD.exe` 同级目录新建空文件 `portable.flag` 或空文件夹 `data` 即可。
+   - 若首次启动触发 Windows SmartScreen 提示「Windows 已保护你的电脑」，点击 **更多信息 → 仍要运行**。
+2. **自动恢复工作文件夹**
+   - 桌面版通过原生桥接持久记忆上次打开的工作文件夹，下次启动静默重连，免去每次重新点击目录授权，并支持原生导出 PDF。
+
+### 方式 2：浏览器离线单文件 HTML 版
+
+1. 使用新版 **Microsoft Edge** 或 **Google Chrome** 直接双击打开单文件产物 `AnyD工作台_v5.1.0.html`（或构建包内的 `scripts/anyd_app.html`）。
+2. **工作文件夹模式 vs 示例模式**
+   - 点击 **「选择工作文件夹…」**：绑定本地工作目录，所有数据、分类口径、看板、报告与产品图库均自动落盘保存；并开启 **智小能 AI 联动**。
+   - 点击 **「先看示例数据」**：进入内置虚构数据集直接预览全部图表与功能（改动仅留存内存，关闭页面不保存）。
+3. **累积导入 GfK 原表 / Hitlist**
+   - 点击顶栏 **「导入新数据」**，支持多选 `.xlsx` / `.xls` / `.csv` / `.txt` 文件：按「同国家同月份整批覆盖、其余月份增量累积」方式自动合表，原始自定义列自动保留。
+
+### 方式 3：配合智小能 AI 技能联动
+
+1. 保持浏览器/桌面端已绑定工作文件夹，右上角显示 **`智小能 · 联动就绪`**。
+2. 工作台会自动维护工作文件夹根目录下的 `AnyD索引.md`（数据签名、月份、市场、口径版本及分析模板目录），AI 会先读索引再向 `AnyD联动/html-commands/` 投递确定性指令。
+3. 常用联动场景：
+   - *“帮我导入这两个月法国与英国 GfK 原表并检查数据质量。”*
+   - *“按当前口径分析英国嵌入式市场，重点看 Haier 表现并导出 PPT 报告。”*
+   - *“基于欧洲 Combi60 生成竞品价格矩阵对阵图并附参数 PK。”*
+   - *“为法国市场输出一份市场引领策略一页纸与完整报告。”*
+
+---
+
+## 三、五大核心板块功能说明
+
+| 板块 | 核心定位 | 关键能力 |
+| :--- | :--- | :--- |
+| **大盘**（国家大盘） | 区域宏观巡检 | 离线欧洲 45 国 / 全球 160+ 国矢量地图着重展示、区域/国家胶囊一键下钻、月度走势、集团竞争格局、核心诊断图表与分析图钉板（`pin`） |
+| **分析**（多维分析） | 灵活切片与图表探索 | 句式 / 拖拽双布局切换、统计范围（分母）与关注对象（分子）双区筛选、动态计算份额/均价/YoY/MoM/首位度、40+ 商业图表（含地图/帕累托/瀑布/雷达/箱线/散点/气泡/小多图）、型号榜与 PI 指数 |
+| **看板**（主题看板） | 专题仪表盘 | 按主题文件夹归类管理常用分析视图，支持主题级统一期间与市场口径、一键刷新与沉浸式侧栏浏览 |
+| **报告**（报告中心） | 成果汇编与策略报告 | 常规主题报告 + **市场引领策略报告**，内置 3 层确定性自动解读、章节增删撤销，原生导出 **HTML / Word (.doc) / 16:9 PPTX / PDF** |
+| **对阵**（产品对阵） | 价格矩阵与竞品 PK | **完全独立于分析页**：8 维度自由切换横纵轴 + 3D 嵌套列头（`列1 × 列2 × 纵轴`）、自由价格分档、轴限选与双口径分母、拖拽合系列、多视角产品实物图库、参数 PK 与极简无外框 16:9 PPTX / PNG / XLSX 导出 |
+
+### 关键通用能力
+
+- **分类口径版本引擎**：点击顶栏 **「口径 ▾」**，支持规则表（门数、宽高深 cm 开闭区间、冷冻位置、F/B）与 Excel 公式转换/来源核对双模式；所有「分类」字段由原始字段现算并受版本锁保护。
+- **产品实物图库与多视角**：在工作文件夹 `AnyD数据/产品图库/<品牌>/` 下放入图片即可自动递归匹配；支持单卡 `⌘/Ctrl+V` 直接粘贴截图、同系型号零冗余共享、缺图品牌帕累托补齐与关门/开门大图灯箱切换。
+- **活口径透明核对**：对阵页列头、行头及右下角「`?` 口径」按钮可随时打开当前屏幕数字的实时真实算式与分母覆盖率校验。
+
+---
+
+## 四、常用快捷键与高效手势
+
+| 操作 | 快捷键 / 手势 | 说明 |
+| :--- | :--- | :--- |
+| 打开全局命令面板 | `⌘ + K` / `Ctrl + K` | 快速跳转五大板块、切换主题/市场、触发导入与常用功能 |
+| 全局撤销 / 重做 | `⌘ + Z` / `⌘ + Shift + Z` | 统一覆盖分析页、对阵矩阵调整、大盘笔记与报告删改 |
+| 双区智能缩放 | 滚轮 + ctrl / 快捷键 `+/- / 0` | 指针在主画板外缩放整页；在对阵区内等比例缩放卡片而工具栏保持 100% |
+| 快捷贴图配图 | 选中卡片/弹窗后 `⌘ + V` | 直接将剪贴板产品图压缩并写入本地图库 |
+| 演示模式退出 / 跳过开屏 | `Esc` | 退出对阵/大盘全屏演示、关闭弹窗或跳过开场动画 |
+
+---
+
+## 五、工作文件夹目录结构
+
+```text
+你的工作文件夹/
+├─ AnyD数据/                  # 累积合表数据、产品实物图库（产品图库/<品牌>/）、离线附件（禁止手动篡改内部库文件）
+├─ AnyD联动/                  # AI 指令与心跳目录（anyd_heartbeat.json / html-commands / anyd_status.json / results）
+├─ AnyD导出/                  # 自动生成的 HTML / Word / PPTX / PNG / XLSX 成果文件
+└─ AnyD索引.md                # 工作台自动维护的数据快照、口径版本与分析清单索引
 ```
+
+---
+
+## 六、二次开发与工程结构（`anyd-dev/`）
+
+本工程纯依赖 **Python 3 标准库** 完成模块化源码拼装、校验与打包（开发前端源码零 Node/npm 依赖；仅打包 Windows Electron 安装包时需 Node 20+）。
+
+### 目录结构
+
+```text
 anyd-dev/
-├─ VERSION                    唯一版本源（X.Y.Z），用 bump 命令同步到其他 3 处
+├─ VERSION                     唯一版本源（当前 5.1.0），通过 bump 同步全仓
+├─ README.md                   使用说明与开发手册（本文件）
+├─ docs/ARCHITECTURE.md        核心引擎与数据流架构说明
 ├─ src/
-│  ├─ template/               head.html（到 <style> 为止）· body.html（</style> 起到 gfk-shell）· layout.html
-│  ├─ styles/main.css         全部 CSS（1686 行，含 :root 设计令牌与深色主题）
-│  ├─ vendor/                 echarts.min.js · xlsx.full.min.js（第三方，勿改）
-│  ├─ core/                   9 个纯逻辑/引擎模块，各自内联为一个 <script>，共享全局作用域
-│  │    binning · engine · classify · chart · sample · versioning
-│  │    browser-runtime · lineup · ppt
-│  └─ app/                    9 个 UI/应用切片，拼成同一个 IIFE（共享闭包）
-│       01-core … 09-workspace-boot，以及 _prologue.js / _epilogue.js（IIFE 首尾）
-├─ skill/                     技能文件原样：SKILL.md · references/*.md · scripts/{get_app.py,html_bridge.py,html_bridge.mjs}
-├─ baseline/v4.15.1.sha256.json   原发布包各文件的 SHA-256（verify --strict-baseline 用）
-├─ tools/
-│  ├─ build.py                构建 / 校验 / 监听 / 开发服 / 打包 / 部署 / 升版
-│  └─ unpack.py               一次性：把发布 zip 拆成本工程（已执行，通常不再需要）
-├─ dist/                      构建输出（gitignore）
-└─ .backup/                   部署时自动备份的旧版技能包（gitignore，如 4.9.2/）
+│  ├─ template/                head.html · body.html · layout.html
+│  ├─ styles/                  7 个模块化样式分片（00-tokens .. 06-strategy-report）
+│  ├─ vendor/                  echarts.min.js · xlsx.full.min.js（第三方库，按需延迟激活）
+│  ├─ core/                    11 个纯逻辑引擎（内联独立 <script>）
+│  │    binning · engine · classify · geo-map · chart · sample
+│  │    versioning · desktop-bridge · browser-runtime · lineup · ppt
+│  └─ app/                     15 个 UI 与交互切片（IIFE 闭包组装）
+│       01-core .. 07b-strategy-report · 08a..08e(对阵/图库/导出) · 09-workspace-boot · 10-overview
+├─ desktop/                    Electron Windows 桌面壳（anyd:// 安全协议 + 原生文件桥）
+├─ skill/                      AI 联动技能包（SKILL.md · references/*.md · scripts/）
+├─ tools/build.py              构建 / 校验 / 监听 / 本地开发服 / 打包 / 部署 / 升版 / 桌面端同步
+└─ dist/                       构建输出目录（已 gitignore）
 ```
 
-## 命令
+### 构建与发布命令
 
 ```bash
-cd /Users/chenyunhao/Documents/ANYD/anyd-dev
+cd anyd-dev
 
-python3 tools/build.py build                      # 生成 dist/anyd-gfk-html/（技能目录）
-python3 tools/build.py build --out-html ~/t.html  # 同时另存一份工作台 HTML 便于直接打开
-python3 tools/build.py verify                     # 构建 + 结构/版本一致性检查
-python3 tools/build.py verify --strict-baseline   # 另与 baseline 逐字节比对（仅未改动源码时应全过）
-python3 tools/build.py watch [--deploy]           # 监听 src/ skill/ VERSION 自动重编，可同步到技能目录
-python3 tools/build.py serve [--port 4151]        # 开发服：源码分文件加载，DevTools 断点对应真实文件
-python3 tools/build.py pack                       # dist/anyd-gfk-skill_html_v<VERSION>.zip（与官方包同结构）
-python3 tools/build.py deploy [--target DIR]      # 备份旧版 → 替换 ../.agents/skills/anyd-gfk-html
-python3 tools/build.py bump 4.16.0                # 同步 VERSION / versioning.js / get_app.py / SKILL.md / desktop
-python3 tools/build.py desktop-sync               # 生成 desktop/app/anyd_app.html 并校验版本一致
+python3 tools/build.py serve --port 4156         # 本地开发服（/ 分文件加载便于断点；/__dev/singlefile.html 为单文件形态）
+python3 tools/build.py build                     # 拼装生成 dist/anyd-gfk-html/scripts/anyd_app.html
+python3 tools/build.py verify                    # 构建 + CSS 规范（禁 body:has / transition:all）与版本一致性校验
+python3 tools/build.py desktop-sync              # 同步构建单文件 HTML 到 desktop/app/anyd_app.html
+python3 tools/build.py deploy                    # 备份并部署到 ../.agents/skills/anyd-gfk-html
+python3 tools/build.py pack                      # 生成发布压缩包 dist/anyd-gfk-skill_html_v<VERSION>.zip
+python3 tools/build.py bump 5.1.0                # 同步版本号到 VERSION / versioning.js / get_app.py / SKILL.md / desktop
 ```
 
-## Windows 桌面版封装（`desktop/`）
+### Windows 桌面端自动构建
 
-`desktop/` 目录是基于 Electron 的 Windows 桌面壳工程，通过自定义安全协议 `anyd://app/index.html` 加载单文件工作台，并经由 `src/core/desktop-bridge.js` + `desktop/src/fs-bridge.js` 提供原生文件系统桥接（启动自动恢复上次工作文件夹、免反复浏览器授权弹窗、原子写防杀毒锁冲突、原生 PDF 导出），与 `AnyD数据/`、`AnyD联动/`、`AnyD导出/` 及智小能 Skill 100% 互通。
+- **GitHub Actions 云端构建（推荐）**：向仓库推送 `vX.Y.Z` 标签或在 Actions 手动触发 `Build Windows Desktop App`，自动执行校验、单测、Electron 冒烟测试并产出 `AnyD-Setup-<VERSION>-x64.exe` 与 `AnyD-Portable-<VERSION>-win-x64.zip`。
+- **本地 Windows 构建**：在安装有 Node.js 20+ 与 Python 3 的环境中运行 `desktop\scripts\build-win.bat`。
 
-- **云端自动构建（推荐）**：将本仓库推送至 GitHub，在 Actions 中手动触发 `Build Windows Desktop App` 或推送 `vX.Y.Z` 标签，自动在 `windows-latest` 上跑完校验、单测、Electron 冒烟测试并产出：
-  - 安装版：`AnyD-Setup-<VERSION>-x64.exe`（免管理员权限，简体中文引导）
-  - 绿色便携版：`AnyD-Portable-<VERSION>-win-x64.zip`（解压即用；同目录建 `portable.flag` 可将配置存在 `./data/`）
-- **Windows 本地构建**：在装有 Node.js 20+ 与 Python 3 的 Windows 电脑上双击或运行 `desktop\scripts\build-win.bat`。
+### 开发与数据安全红线
 
-`serve` 路由：`/` 分文件版（CSS 与 core 脚本独立加载，app 层合并为 `/__dev/app.bundle.js`，带 sourceURL）；
-`/__dev/singlefile.html` 与正式构建产物一致（测试「导出带数据的工作台」依赖单文件形态，因其读取 `window.__GFK_SHELL`）。
-
-## 日常二次开发流程
-
-1. `python3 tools/build.py serve`，浏览器打开 `http://127.0.0.1:4151/` 改源码、刷新即生效。
-   （File System Access API 需 Edge/Chrome；`127.0.0.1` 属安全上下文，可选工作文件夹联动。）
-2. 改完 `verify`（不带 `--strict-baseline`；基线只对应原版 4.15.1）。
-3. 功能涉及 AI 联动指令 / 设置码 / 口径时，同步改 `skill/SKILL.md` 与 `skill/references/*.md`。
-4. `bump` 升版 → `pack` 出包 → `deploy` 部署到工作区技能目录。
-5. 可为新版本补一份 `baseline/vX.Y.Z.sha256.json`（把 `unpack.py` 的基线生成逻辑对新 zip 跑一遍，或手工生成）。
-
-## 红线
-
-- **绝不触碰** `../AnyD数据/`、`../AnyD导出/`、`../AnyD联动/`、`../AnyD索引.md`（用户业务数据与联动队列）。构建/部署脚本只写 `dist/`、`.backup/` 与目标技能目录。
-- GfK 为付费版权数据：严禁把业务数据（含 `sample.js` 以外的真实数据、报告、截图）放进 `src/`、`skill/` 或提交到仓库。
-- `src/core/*.js` 为经典 `<script>`，**共享全局词法作用域**：新增顶层 `const/let/function` 要避免重名；`app/*.js` 在同一 IIFE 内，同样不能重名。
-- 构建按 `tools/build.py` 里 `VENDOR / CORE / APP` 列表的顺序拼装；新增模块需同时登记到该列表。
-- 所有源文件为 UTF-8 + LF；`vendor/` 文件含特殊换行字符，编辑器请勿自动改行尾/格式化。
+1. **严禁触碰真实业务数据目录**：绝不将 `../AnyD数据/`、`../AnyD导出/`、`../AnyD联动/`、真实报告或截图放进 `src/`、`skill/` 或提交至 Git 仓库（GfK 为付费版权数据，仅限本地内部分析）。
+2. **禁止全页重排样式与未逃逸结束标签**：`build.py verify` 会强制拦截 `body:has(`、`transition: all` 与未转义 `</script>`。
+3. **作用域与编码约束**：`src/core/*.js` 共享全局词法作用域，`src/app/*.js` 共享同一 IIFE 闭包，新增顶层符号须防重名；新增源码模块需同步登记至 `tools/build.py` 的 `VENDOR / CORE / STYLES / APP` 列表，所有文件保持 UTF-8 + LF。
