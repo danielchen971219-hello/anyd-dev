@@ -3,7 +3,7 @@
   "version": "5.1.0",
   "productName": "AnyD",
   "author": "陈贇豪 (20022510)",
-  "description": "AnyD for GfK 多维数据分析工作台 Windows 桌面版",
+  "description": "AnyD for GfK 多维数据分析工作台桌面版 (Windows / macOS)",
   "main": "src/main.js",
   "private": true,
   "scripts": {
@@ -13,7 +13,10 @@
     "start": "electron .",
     "test": "node --test test/fs-bridge.test.mjs",
     "smoke": "node test/smoke.mjs",
-    "dist:win": "npm run prepare && electron-builder --win --x64 --config electron-builder.yml --publish never"
+    "dist:win": "npm run prepare && electron-builder --win --x64 --config electron-builder.yml --publish never",
+    "dist:mac": "npm run prepare && electron-builder --mac --config electron-builder.yml --publish never",
+    "dist:mac:arm64": "npm run prepare && electron-builder --mac --arm64 --config electron-builder.yml --publish never",
+    "dist:mac:x64": "npm run prepare && electron-builder --mac --x64 --config electron-builder.yml --publish never"
   },
   "devDependencies": {
     "@resvg/resvg-js": "^2.6.2",

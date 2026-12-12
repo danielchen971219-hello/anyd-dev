@@ -35,3 +35,24 @@ nsis:
     - zh_CN
   language: "2052"
   deleteAppDataOnUninstall: false
+mac:
+  category: public.app-category.business
+  icon: build/icon.png
+  artifactName: AnyD-${version}-mac-${arch}.${ext}
+  hardenedRuntime: false
+  gatekeeperAssess: false
+  target:
+    - target: dmg
+      arch:
+        - arm64
+        - x64
+dmg:
+  artifactName: AnyD-${version}-mac-${arch}.${ext}
+  title: AnyD ${version}
+  contents:
+    - x: 140
+      y: 170
+    - x: 400
+      y: 170
+      type: link
+      path: /Applications

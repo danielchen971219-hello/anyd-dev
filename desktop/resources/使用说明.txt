@@ -1,11 +1,12 @@
-AnyD for GfK 多维数据分析工作台 · Windows 桌面版使用说明
-==================================================
+AnyD for GfK 多维数据分析工作台 · 桌面版使用说明（Windows / macOS）
+=============================================================
 
-1. 两个分发版本说明
-   - 安装版（AnyD-Setup-x.y.z-x64.exe）：支持免管理员权限安装到当前用户目录，自动创建桌面和开始菜单快捷方式。
-   - 绿色便携版（AnyD-Portable-x.y.z-win-x64.zip）：解压到任意目录后直接双击 AnyD.exe 运行。
-     如需将软件偏好配置（窗口大小、上次文件夹记录等）保存在程序目录内而不写入 %APPDATA%，
-     只需在 AnyD.exe 同级目录新建一个空文件 portable.flag 或空文件夹 data。
+1. 分发版本说明
+   - Windows 安装版（AnyD-Setup-x.y.z-x64.exe）：免管理员权限安装到当前用户目录，自动创建桌面和开始菜单快捷方式。
+   - Windows 绿色便携版（AnyD-Portable-x.y.z-win-x64.zip）：解压到任意目录后直接双击 AnyD.exe 运行。
+     如需将软件偏好配置保存于程序目录内而不写入 %APPDATA%，可在 AnyD.exe 同级目录新建空文件 portable.flag 或空文件夹 data。
+   - macOS 安装镜像（AnyD-x.y.z-mac-arm64.dmg / AnyD-x.y.z-mac-x64.dmg）：打开后将 AnyD.app 拖入「应用程序」即可运行；
+     偏好配置与窗口状态默认保存在 ~/Library/Application Support/AnyD。
 
 2. 工作文件夹与免反复授权
    - 首次打开后，选择已有的 AnyD 工作文件夹或空文件夹开始使用。
@@ -13,6 +14,7 @@ AnyD for GfK 多维数据分析工作台 · Windows 桌面版使用说明
    - 数据、分类口径、看板、报告和导出成果仍完整保存在工作文件夹内（AnyD数据 / AnyD联动 / AnyD导出 / AnyD索引.md），
      与浏览器 HTML 版及智小能 AI 技能 100% 互通。
 
-3. 首次运行 SmartScreen 提示
-   - 若本版本未配置企业代码签名证书，Windows 首次启动可能弹出“Windows 已保护你的电脑”提示。
-   - 请点击「更多信息」→「仍要运行」即可正常使用。
+3. 首次运行安全提示（未签发商业代码证书时）
+   - Windows：若弹出“Windows 已保护你的电脑”，点击「更多信息」→「仍要运行」。
+   - macOS：若弹出“无法验证开发者 / 已损坏”，可在访达中右键 AnyD.app 点「打开」，或在终端执行：
+     xattr -cr /Applications/AnyD.app

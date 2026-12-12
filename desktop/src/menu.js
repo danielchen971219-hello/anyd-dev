@@ -3,12 +3,43 @@
 const { Menu, app, dialog } = require('electron');
 
 function buildAppMenu({ getMainWindow, openActiveWorkspace, exportWindowPdf }) {
+  const isMac = process.platform === 'darwin';
+  const showAbout = () => {
+    const win = getMainWindow();
+    dialog.showMessageBox(win || undefined, {
+      type: 'info',
+      title: '关于 AnyD 多维数据分析工作台',
+      message: `AnyD for GfK 桌面版 v${app.getVersion()}`,
+      detail: [
+        '维护人: 陈贇豪 (20022510)',
+        `Electron: ${process.versions.electron}`,
+        `Chromium: ${process.versions.chrome}`,
+        `Node.js: ${process.versions.node}`,
+        `配置目录: ${app.getPath('userData')}`,
+      ].join('\n'),
+      buttons: ['确定'],
+    });
+  };
   const template = [
+    ...(isMac ? [{
+      label: app.name,
+      submenu: [
+        { label: '关于 AnyD', click: showAbout },
+        { type: 'separator' },
+        { role: 'services', label: '服务' },
+        { type: 'separator' },
+        { role: 'hide', label: '隐藏 AnyD' },
+        { role: 'hideOthers', label: '隐藏其他' },
+        { role: 'unhide', label: '全部显示' },
+        { type: 'separator' },
+        { role: 'quit', label: '退出 AnyD' },
+      ],
+    }] : []),
     {
       label: '文件',
       submenu: [
         {
-          label: '在资源管理器中打开当前工作文件夹',
+          label: isMac ? '在访达中显示当前工作文件夹' : '在资源管理器中打开当前工作文件夹',
           accelerator: 'CmdOrCtrl+Shift+O',
           click: () => openActiveWorkspace(),
         },
@@ -30,7 +61,7 @@ function buildAppMenu({ getMainWindow, openActiveWorkspace, exportWindowPdf }) {
           },
         },
         { type: 'separator' },
-        { role: 'quit', label: '退出' },
+        isMac ? { role: 'close', label: '关闭窗口' } : { role: 'quit', label: '退出' },
       ],
     },
     {
@@ -79,22 +110,7 @@ function buildAppMenu({ getMainWindow, openActiveWorkspace, exportWindowPdf }) {
       submenu: [
         {
           label: '关于 AnyD',
-          click: () => {
-            const win = getMainWindow();
-            dialog.showMessageBox(win || undefined, {
-              type: 'info',
-              title: '关于 AnyD 多维数据分析工作台',
-              message: `AnyD for GfK 桌面版 v${app.getVersion()}`,
-              detail: [
-                '维护人: 陈贇豪 (20022510)',
-                `Electron: ${process.versions.electron}`,
-                `Chromium: ${process.versions.chrome}`,
-                `Node.js: ${process.versions.node}`,
-                `配置目录: ${app.getPath('userData')}`,
-              ].join('\n'),
-              buttons: ['确定'],
-            });
-          },
+          click: showAbout,
         },
       ],
     },

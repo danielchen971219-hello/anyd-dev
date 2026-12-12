@@ -22,7 +22,7 @@ const isSmokeMode = process.argv.includes('--smoke-test');
 
 // 便携模式：打包版检测到程序同级存在 portable.flag 或 data/ 目录且可写时，将 userData 重定向到 ./data
 function configurePortableUserData() {
-  if (!app.isPackaged || isSmokeMode) return;
+  if (!app.isPackaged || isSmokeMode || process.platform === 'darwin') return;
   try {
     const exeDir = path.dirname(app.getPath('exe'));
     const flagPath = path.join(exeDir, 'portable.flag');
@@ -240,6 +240,9 @@ function createWindow() {
     clearTimeout(winStateTimer);
     saveWindowState(win, true);
   });
+  win.on('closed', () => {
+    if (mainWindow === win) mainWindow = null;
+  });
 
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (!url || url === 'about:blank' || url.startsWith('blob:') || url.startsWith('anyd:')) {
@@ -372,6 +375,9 @@ app.on('second-instance', () => {
 });
 
 app.whenReady().then(() => {
+  if (process.platform === 'darwin' && !isSmokeMode && app.dock && fs.existsSync(ICON_PATH)) {
+    app.dock.setIcon(ICON_PATH);
+  }
   fsBridge = new FsBridge({
     stateFile: path.join(app.getPath('userData'), 'desktop-state.json'),
     dialog,
@@ -401,10 +407,22 @@ app.whenReady().then(() => {
   }
 });
 
+app.on('activate', () => {
+  if (isSmokeMode) return;
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    mainWindow = createWindow();
+  } else {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+  }
+});
+
 app.on('before-quit', () => {
   if (fsBridge) fsBridge.cleanup().catch(() => {});
 });
 
 app.on('window-all-closed', () => {
-  app.quit();
+  if (process.platform !== 'darwin' || isSmokeMode) {
+    app.quit();
+  }
 });

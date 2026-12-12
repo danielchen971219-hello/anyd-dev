@@ -1703,12 +1703,12 @@ function renderLineupMatrix(host,lu,mr,matrix,hiddenCount,hiddenModels){
     const step=Math.max(cardW+22,Math.round((scrollWrap.clientWidth||600)*0.45));
     const target=Math.max(0,Math.min(maxX,(scrollWrap.scrollLeft||0)+dir*step));
     if(typeof scrollWrap.scrollTo==='function'){
-      try{ scrollWrap.scrollTo({left:target,behavior:'smooth'}); }catch{ scrollWrap.scrollLeft=target; }
+      try{ scrollWrap.scrollTo({left:target,behavior:'smooth'}); }catch{ scrollWrap.scrollLeft=target; syncXBar(); }
     }else{
       scrollWrap.scrollLeft=target;
+      syncXBar();
     }
     LINEUP_MX_SCROLL_X=target;
-    syncXBar();
   };
   const navPrev=h('button',{type:'button',class:'lu-xnav prev',title:'向左翻列（也可按住 Shift + 滚轮横移）','aria-label':'向左翻列',hidden:true,onclick:()=>stepCols(-1)},'‹');
   const navNext=h('button',{type:'button',class:'lu-xnav next',title:'向右翻列（也可按住 Shift + 滚轮横移）','aria-label':'向右翻列',hidden:true,onclick:()=>stepCols(1)},'›');
@@ -1721,8 +1721,18 @@ function renderLineupMatrix(host,lu,mr,matrix,hiddenCount,hiddenModels){
   const xNextBtn=h('button',{type:'button',class:'lu-xbar-btn',title:'向右翻列','aria-label':'向右翻列',onclick:()=>stepCols(1)},'›');
   const xBar=h('div',{id:'luStickyXBar',class:'lu-xbar',hidden:true},xPrevBtn,xTrack,xNextBtn,xPosLbl);
 
-  let syncingX=false;
-  const syncXBar=()=>{
+  let syncLock='', syncLockRaf=0, lastSpacerW=-1;
+  const lockSync=dir=>{
+    syncLock=dir;
+    if(syncLockRaf&&typeof cancelAnimationFrame==='function') cancelAnimationFrame(syncLockRaf);
+    if(typeof requestAnimationFrame==='function'){
+      syncLockRaf=requestAnimationFrame(()=>{ syncLock=''; syncLockRaf=0; });
+    }else{
+      syncLock='';
+    }
+  };
+  const syncXBar=opt=>{
+    const fromTrack=!!(opt&&opt.fromTrack);
     const sw=scrollWrap.scrollWidth||0;
     const cw=scrollWrap.clientWidth||0;
     const maxX=Math.max(0,sw-cw);
@@ -1733,12 +1743,20 @@ function renderLineupMatrix(host,lu,mr,matrix,hiddenCount,hiddenModels){
       navNext.hidden=true;
       return;
     }
-    xSpacer.style.width=sw+'px';
+    const trackCw=xTrack.clientWidth||0;
+    const spacerW=trackCw>0?Math.round(trackCw+maxX):Math.round(sw);
+    if(spacerW!==lastSpacerW){
+      lastSpacerW=spacerW;
+      xSpacer.style.width=spacerW+'px';
+    }
     const curX=Math.max(0,Math.min(maxX,scrollWrap.scrollLeft||0));
-    if(!syncingX){
-      syncingX=true;
-      xTrack.scrollLeft=curX;
-      syncingX=false;
+    if(!fromTrack){
+      const trackMaxX=Math.max(0,(xTrack.scrollWidth||0)-trackCw);
+      const targetTrackX=(trackMaxX>0&&maxX>0)?Math.round((curX/maxX)*trackMaxX):curX;
+      if(Math.abs((xTrack.scrollLeft||0)-targetTrackX)>1){
+        lockSync('wrap');
+        xTrack.scrollLeft=targetTrackX;
+      }
     }
     const atStart=curX<=2;
     const atEnd=curX>=maxX-2;
@@ -1751,35 +1769,41 @@ function renderLineupMatrix(host,lu,mr,matrix,hiddenCount,hiddenModels){
   LINEUP_MX_SYNC_XBAR=syncXBar;
   scrollWrap.onscroll=()=>{
     LINEUP_MX_SCROLL_X=scrollWrap.scrollLeft||0;
-    if(!syncingX){
-      syncingX=true;
-      xTrack.scrollLeft=LINEUP_MX_SCROLL_X;
-      syncingX=false;
+    if(syncLock==='track'){
+      syncXBar({fromTrack:true});
+      return;
     }
     syncXBar();
   };
   xTrack.onscroll=()=>{
-    if(syncingX) return;
-    syncingX=true;
-    scrollWrap.scrollLeft=xTrack.scrollLeft||0;
+    if(syncLock==='wrap') return;
+    const sw=scrollWrap.scrollWidth||0;
+    const cw=scrollWrap.clientWidth||0;
+    const maxX=Math.max(0,sw-cw);
+    const trackCw=xTrack.clientWidth||0;
+    const trackMaxX=Math.max(0,(xTrack.scrollWidth||0)-trackCw);
+    const rawTrackX=xTrack.scrollLeft||0;
+    const targetWrapX=(trackMaxX>0&&maxX>0)?Math.round((rawTrackX/trackMaxX)*maxX):Math.max(0,Math.min(maxX,rawTrackX));
+    lockSync('track');
+    scrollWrap.scrollLeft=targetWrapX;
     LINEUP_MX_SCROLL_X=scrollWrap.scrollLeft||0;
-    syncingX=false;
+    syncXBar({fromTrack:true});
+  };
+  const onHorizontalWheel=e=>{
+    if((scrollWrap.scrollWidth||0)<=(scrollWrap.clientWidth||0)+4) return;
+    const forceShift=e.shiftKey&&!e.ctrlKey&&!e.metaKey;
+    const onBar=e.currentTarget===xBar;
+    if(!forceShift&&!onBar) return;
+    const d=Math.abs(e.deltaY||0)>=Math.abs(e.deltaX||0)?(e.deltaY||0):(e.deltaX||0);
+    if(!d) return;
+    e.preventDefault();
+    const maxX=Math.max(0,(scrollWrap.scrollWidth||0)-(scrollWrap.clientWidth||0));
+    scrollWrap.scrollLeft=Math.max(0,Math.min(maxX,(scrollWrap.scrollLeft||0)+d));
+    LINEUP_MX_SCROLL_X=scrollWrap.scrollLeft||0;
     syncXBar();
   };
-  if(typeof scrollWrap.addEventListener==='function'){
-    scrollWrap.addEventListener('wheel',e=>{
-      if(e.shiftKey&&!e.ctrlKey&&!e.metaKey&&(scrollWrap.scrollWidth||0)>(scrollWrap.clientWidth||0)+4){
-        const d=Math.abs(e.deltaY||0)>=Math.abs(e.deltaX||0)?(e.deltaY||0):(e.deltaX||0);
-        if(d){
-          e.preventDefault();
-          const maxX=Math.max(0,(scrollWrap.scrollWidth||0)-(scrollWrap.clientWidth||0));
-          scrollWrap.scrollLeft=Math.max(0,Math.min(maxX,(scrollWrap.scrollLeft||0)+d));
-          LINEUP_MX_SCROLL_X=scrollWrap.scrollLeft||0;
-          syncXBar();
-        }
-      }
-    },{passive:false});
-  }
+  if(typeof scrollWrap.addEventListener==='function') scrollWrap.addEventListener('wheel',onHorizontalWheel,{passive:false});
+  if(typeof xBar.addEventListener==='function') xBar.addEventListener('wheel',onHorizontalWheel,{passive:false});
   board.append(navRail,scrollWrap,xBar);
   host.append(board);
   if(typeof ResizeObserver!=='undefined'){
@@ -2380,7 +2404,6 @@ function openLineupCaliberModal(lu,matrix,focusTarget){
 
 /* ---------- 主入口：渲染「对阵」工作区 ---------- */
 function renderLineupTab(){
-  if(typeof TAB_DIRTY!=='undefined'){ TAB_DIRTY.lineup=false; TAB_RENDERED.lineup=true; }
   const root=$('#lineupView'); if(!root) return;
   disposeLineupPkChart();
   disposeLineupMatrixObservers();
@@ -2388,11 +2411,13 @@ function renderLineupTab(){
   root.innerHTML='';
   if(!DS||!DS.cols||!DS.cols.MODEL){
     root.append(h('div',{class:'lu-empty compact'},h('h3',null,'当前数据缺少型号列')));
+    if(typeof TAB_DIRTY!=='undefined'){ TAB_DIRTY.lineup=false; TAB_RENDERED.lineup=true; }
     return;
   }
-
+  try{
   const lu=activeLineup();
-  const {mr, matrix, hiddenCount, hiddenModels}=luBuildCurrentMatrix(lu);
+  const {mr, matrix:rawMatrix, hiddenCount, hiddenModels}=luBuildCurrentMatrix(lu);
+  const matrix=rawMatrix||{cols:[],bands:[],rows:[],cards:[],multiBrand:false,is3d:false,rowAxis:luRowAxis(lu),colAxis:luColAxis(lu),subColAxis:luSubColAxis(lu),totalU:0,totalE:0};
 
   // 全屏演示悬浮条
   root.append(h('div',{class:'lu-pres-bar'},
@@ -2725,5 +2750,15 @@ function renderLineupTab(){
     onclick:()=>openLineupCaliberModal(lu,matrix,null),
   },h('i',{class:'lu-cal-fab-ic','aria-hidden':'true'},'?'),h('span',null,'口径')));
   if(typeof applyContentZoom==='function') applyContentZoom('lineup',null,{skipSave:true,announce:false});
+  if(typeof TAB_DIRTY!=='undefined'){ TAB_DIRTY.lineup=false; TAB_RENDERED.lineup=true; }
+  }catch(err){
+    console.error('renderLineupTab failed',err);
+    if(typeof TAB_DIRTY!=='undefined') TAB_DIRTY.lineup=true;
+    root.replaceChildren(h('div',{class:'lu-empty compact'},
+      h('h3',null,'对阵视图加载遇到异常'),
+      h('p',{class:'note'},err&&err.message?String(err.message):'请点击下方按钮重试加载'),
+      h('div',{class:'lu-empty-acts'},
+        h('button',{type:'button',class:'btn primary',onclick:()=>renderLineupTab()},'重新加载对阵'))));
+  }
 }
 /* ===== END 08c-lineup-render.js ===== */

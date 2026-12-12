@@ -331,7 +331,7 @@ function setTab(t){
     viewEl.classList.add('tab-enter');
     viewEl._tabEnterT=setTimeout(()=>viewEl.classList.remove('tab-enter'),460);
   }
-  const cached=!TAB_DIRTY[t]&&TAB_RENDERED[t];
+  const cached=!TAB_DIRTY[t]&&TAB_RENDERED[t]&&!(t==='lineup'&&!$('#lineupView')?.children?.length);
   if(cached){
     requestAnimationFrame(()=>resizeTabCharts(t));
   }else{

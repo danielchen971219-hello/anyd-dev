@@ -375,7 +375,7 @@ function folderMenu(anchor){
  if(!w&&WEB_SAVED_HANDLE)items.push({label:'继续访问上次的文件夹',hint:shortName(WEB_SAVED_HANDLE.name),fn:connectXiaoneng});
  if(w)items.push({note:'分类口径：'+(projectRulesReady()?RULESET.name+' · 第 '+((RULE_POLICY&&RULE_POLICY.version)||1)+' 版':'尚未确认')});
  items.push(['打开其他工作文件夹…',()=>openFolderSwitch(false,'existing')],['新建工作文件夹…',()=>openFolderSwitch(false,'new')]);
- if(w){items.push('-', ['备份与恢复…',webBackups], exportModeMenuItem());if(window.__ANYD_DESKTOP__?.revealInExplorer)items.push(['在资源管理器中打开文件夹',()=>window.__ANYD_DESKTOP__.revealInExplorer(w.dir)]);if(w.save==='dirty')items.push(['立即保存',()=>webFlush().catch(webFault)]);if(w.blocked||w.queue?.blocked)items.push(['重新保存',()=>webRetry().catch(e=>toast(e.message))]);if(w.linkError)items.push(['重新允许访问文件夹',()=>webReauthorize().catch(e=>toast(e.message))]);items.push('-', ['故障处理…',webTroubleshoot],['关闭当前工作文件夹',()=>webDisconnect().catch(e=>toast(e.message))]);}else{items.push('-', exportModeMenuItem());}
+ if(w){items.push('-', ['备份与恢复…',webBackups], exportModeMenuItem());if(window.__ANYD_DESKTOP__?.revealInExplorer)items.push([window.__ANYD_DESKTOP__.platform==='darwin'?'在访达中打开文件夹':'在资源管理器中打开文件夹',()=>window.__ANYD_DESKTOP__.revealInExplorer(w.dir)]);if(w.save==='dirty')items.push(['立即保存',()=>webFlush().catch(webFault)]);if(w.blocked||w.queue?.blocked)items.push(['重新保存',()=>webRetry().catch(e=>toast(e.message))]);if(w.linkError)items.push(['重新允许访问文件夹',()=>webReauthorize().catch(e=>toast(e.message))]);items.push('-', ['故障处理…',webTroubleshoot],['关闭当前工作文件夹',()=>webDisconnect().catch(e=>toast(e.message))]);}else{items.push('-', exportModeMenuItem());}
  menu(anchor,{title:w?w.dir.name:'工作文件夹',sub:w?folderSaveText(w):'示例模式 · 改动不保存'},items);
 }
 function webPanel(kind,title,lead){const body=$('#modalBody');$('#modal .modal-box').classList.remove('xl');body.dataset.web=kind;body.replaceChildren(h('h2',null,title),h('p',{class:'workspace-lead'},lead));$('#modal').hidden=false;return body;}
@@ -447,8 +447,9 @@ function markIntroBootReady(){
 function playIntro(replay=false){
  const box=$('#intro');if(!box)return;
  const reduced=window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+ const isDesktop=!!(window.__ANYD_DESKTOP__&&window.__ANYD_DESKTOP__.isDesktop);
  let seen=false;try{seen=sessionStorage.getItem('anyd-intro-v6')==='1';sessionStorage.setItem('anyd-intro-v6','1');}catch{}
- if(reduced||(!replay&&(seen||ls.get('hasUsedFolder',false)||WEB_SAVED_HANDLE))){ INTRO_BOOT_READY=true; return; }
+ if(reduced||(!replay&&(seen||(!isDesktop&&(ls.get('hasUsedFolder',false)||WEB_SAVED_HANDLE))))){ INTRO_BOOT_READY=true; return; }
  if(INTRO_FINISH)INTRO_FINISH();const previous=document.activeElement,skip=$('#introSkip');let timer,waitCap,ptrRaf=0,lx=0,ly=0;
  const key=e=>{if(e.key==='Escape'){e.preventDefault();finish();}else if(e.key==='Tab'){e.preventDefault();skip.focus();}};
  const onMove=e=>{
@@ -471,7 +472,7 @@ function playIntro(replay=false){
    box.append(rp);
    setTimeout(()=>rp.remove(),750);
  };
- const finish=()=>{clearTimeout(timer);clearTimeout(waitCap);if(ptrRaf){cancelAnimationFrame(ptrRaf);ptrRaf=0;}box.removeEventListener('pointermove',onMove);box.removeEventListener('pointerdown',onDown);box.querySelectorAll('.intro-ripple').forEach(n=>n.remove());box.style.removeProperty('--mx');box.style.removeProperty('--my');box.style.removeProperty('--px');box.style.removeProperty('--py');box.hidden=true;box.classList.remove('playing','is-waiting','is-exiting');syncBodyOverlays();document.removeEventListener('keydown',key,true);INTRO_FINISH=null;if(document.activeElement===skip&&previous?.isConnected)previous.focus({preventScroll:true});};
+ const finish=()=>{clearTimeout(timer);clearTimeout(waitCap);if(ptrRaf){cancelAnimationFrame(ptrRaf);ptrRaf=0;}box.removeEventListener('pointermove',onMove);box.removeEventListener('pointerdown',onDown);box.querySelectorAll('.intro-ripple').forEach(n=>n.remove());box.style.removeProperty('--mx');box.style.removeProperty('--my');box.style.removeProperty('--px');box.style.removeProperty('--py');box.hidden=true;box.classList.remove('playing','is-waiting','is-exiting');syncBodyOverlays();requestAnimationFrame(()=>{if(typeof resizeTabCharts==='function'&&typeof curActiveTab==='function')resizeTabCharts(curActiveTab());});document.removeEventListener('keydown',key,true);INTRO_FINISH=null;if(document.activeElement===skip&&previous?.isConnected)previous.focus({preventScroll:true});};
  INTRO_FINISH=finish;
  setIntroStatus(replay?'SYSTEM READY · 移动指针或点击体验交互':'初始化多维数据分析引擎…');
  box.classList.remove('playing','is-waiting','is-exiting');box.hidden=false;syncBodyOverlays();void box.offsetWidth;box.classList.add('playing');

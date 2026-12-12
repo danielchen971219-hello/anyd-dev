@@ -10,7 +10,8 @@ const svgPath = path.join(buildDir, 'icon.svg');
 const pngPath = path.join(buildDir, 'icon.png');
 const icoPath = path.join(buildDir, 'icon.ico');
 
-const SIZES = [16, 32, 48, 64, 128, 256];
+const ICO_SIZES = [16, 32, 48, 64, 128, 256];
+const PNG_SIZE = 1024;
 
 function renderPng(svgText, size) {
   const resvg = new Resvg(svgText, {
@@ -46,9 +47,9 @@ function packIco(frames) {
 }
 
 const svg = fs.readFileSync(svgPath, 'utf-8');
-const frames = SIZES.map((size) => ({ size, png: renderPng(svg, size) }));
-const png256 = frames.find((f) => f.size === 256).png;
+const frames = ICO_SIZES.map((size) => ({ size, png: renderPng(svg, size) }));
+const png1024 = renderPng(svg, PNG_SIZE);
 
-fs.writeFileSync(pngPath, png256);
+fs.writeFileSync(pngPath, png1024);
 fs.writeFileSync(icoPath, packIco(frames));
-console.log(`Generated ${path.relative(process.cwd(), pngPath)} (${png256.length} B) and ${path.relative(process.cwd(), icoPath)} (${SIZES.join('/')}px)`);
+console.log(`Generated ${path.relative(process.cwd(), pngPath)} (${PNG_SIZE}px, ${png1024.length} B) and ${path.relative(process.cwd(), icoPath)} (${ICO_SIZES.join('/')}px)`);

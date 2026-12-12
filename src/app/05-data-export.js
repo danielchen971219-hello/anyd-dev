@@ -116,7 +116,7 @@ function afterDataChange(){
   updateBoardCount(); updateLineupCount();
   const active=typeof curActiveTab==='function'?curActiveTab():'explore';
   if(active==='board'){ if(typeof TAB_DIRTY!=='undefined') TAB_DIRTY.board=false; renderBoard(); }
-  else if(active==='lineup'){ if(typeof TAB_DIRTY!=='undefined') TAB_DIRTY.lineup=false; renderLineupTab(); }
+  else if(active==='lineup'){ renderLineupTab(); }
   else if(active==='overview'){ if(typeof TAB_DIRTY!=='undefined') TAB_DIRTY.overview=false; renderOverviewTab(); }
   else if(active==='report'){ if(typeof TAB_DIRTY!=='undefined') TAB_DIRTY.report=false; if(typeof renderReportTab==='function') renderReportTab(); }
   else { render(); }
@@ -293,7 +293,7 @@ function rerenderAll(){
   const active=typeof curActiveTab==='function'?curActiveTab():'explore';
   if(active==='explore'){ render(); }
   else if(active==='board'){ if(typeof TAB_DIRTY!=='undefined') TAB_DIRTY.board=false; renderBoard(); }
-  else if(active==='lineup'){ if(typeof TAB_DIRTY!=='undefined') TAB_DIRTY.lineup=false; renderLineupTab(); }
+  else if(active==='lineup'){ renderLineupTab(); }
   else if(active==='overview'){ if(typeof TAB_DIRTY!=='undefined') TAB_DIRTY.overview=false; renderOverviewTab(); }
   else if(active==='report'&&typeof renderReportTab==='function'){ if(typeof TAB_DIRTY!=='undefined') TAB_DIRTY.report=false; renderReportTab(); }
 }
@@ -438,7 +438,7 @@ function applyContentZoom(tab,factor,opt){
   if(typeof hideTip==='function'&&$('#tip')) hideTip();
   const popEl=$('#pop');
   if(popEl&&!popEl.hidden&&typeof POP_ANCHOR!=='undefined'&&POP_ANCHOR&&typeof placePop==='function') placePop(popEl,POP_ANCHOR);
-  if(t==='lineup'&&typeof syncLineupXBar==='function') syncLineupXBar();
+  if(t==='lineup'&&typeof syncLineupXBar==='function'){ syncLineupXBar(); if(typeof requestAnimationFrame==='function') requestAnimationFrame(()=>{ if(typeof syncLineupXBar==='function') syncLineupXBar(); }); }
   clearTimeout(ZOOM_RESIZE_T);
   ZOOM_RESIZE_T=setTimeout(resizeVisibleCharts,60);
   if(opt.announce){

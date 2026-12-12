@@ -1,6 +1,6 @@
 # AnyD 多维数据分析工作台 · GfK（v5.1.0）
 
-**AnyD for GfK** 是一套面向家电 GfK 零售监测数据的**零安装、纯离线、全链路多维数据分析工作台**（支持浏览器单文件 HTML 版与 Windows Electron 桌面端，并可与智小能 AI 技能双向联动）。
+**AnyD for GfK** 是一套面向家电 GfK 零售监测数据的**零安装、纯离线、全链路多维数据分析工作台**（支持浏览器单文件 HTML 版与 Windows / macOS Electron 桌面端，并可与智小能 AI 技能双向联动）。
 
 > 维护人：**陈贇豪**（工号：`20022510`） · 当前版本：**v5.1.0** · 架构详解见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 
@@ -24,15 +24,19 @@
 
 ## 二、快速开始（三种使用方式）
 
-### 方式 1：Windows 桌面版（推荐高频使用）
+### 方式 1：Windows / macOS 桌面版（推荐高频使用）
 
 无需配置浏览器权限，适合日常本地分析与多文件夹管理：
 
-1. **安装或解压运行**
+1. **Windows 安装或解压运行**
    - **安装版**（`AnyD-Setup-5.1.0-x64.exe`）：免管理员权限安装至当前用户目录，自动创建桌面快捷方式。
    - **绿色便携版**（`AnyD-Portable-5.1.0-win-x64.zip`）：解压后直接双击 `AnyD.exe` 运行；如需把配置存在程序目录而非 `%APPDATA%`，在 `AnyD.exe` 同级目录新建空文件 `portable.flag` 或空文件夹 `data` 即可。
    - 若首次启动触发 Windows SmartScreen 提示「Windows 已保护你的电脑」，点击 **更多信息 → 仍要运行**。
-2. **自动恢复工作文件夹**
+2. **macOS 安装与运行（Apple Silicon / Intel）**
+   - 打开对应的镜像文件（Apple Silicon M 芯片选 `AnyD-5.1.0-mac-arm64.dmg`，Intel 芯片选 `AnyD-5.1.0-mac-x64.dmg`），将 `AnyD.app` 拖入「应用程序（Applications）」。
+   - 若因未配置 Apple Developer 公证证书首次打开弹出「无法验证开发者 / 已损坏」提示：可在访达右键点击 `AnyD.app` 选择 **打开**，或在终端执行 `xattr -cr /Applications/AnyD.app` 后正常双击启动。
+   - 本地源码运行/自打包（需 Node.js 20+ 与 Python 3）：进入 `desktop/` 执行 `npm install && npm start` 即可直接以原生 Mac 应用启动测试，或运行 `bash desktop/scripts/build-mac.sh` 打出 `.dmg`。
+3. **自动恢复工作文件夹**
    - 桌面版通过原生桥接持久记忆上次打开的工作文件夹，下次启动静默重连，免去每次重新点击目录授权，并支持原生导出 PDF。
 
 ### 方式 2：浏览器离线单文件 HTML 版
@@ -100,7 +104,7 @@
 
 ## 六、二次开发与工程结构（`anyd-dev/`）
 
-本工程纯依赖 **Python 3 标准库** 完成模块化源码拼装、校验与打包（开发前端源码零 Node/npm 依赖；仅打包 Windows Electron 安装包时需 Node 20+）。
+本工程纯依赖 **Python 3 标准库** 完成模块化源码拼装、校验与打包（开发前端源码零 Node/npm 依赖；仅打包 Windows / macOS Electron 安装包时需 Node 20+）。
 
 ### 目录结构
 
@@ -118,7 +122,7 @@ anyd-dev/
 │  │    versioning · desktop-bridge · browser-runtime · lineup · ppt
 │  └─ app/                     15 个 UI 与交互切片（IIFE 闭包组装）
 │       01-core .. 07b-strategy-report · 08a..08e(对阵/图库/导出) · 09-workspace-boot · 10-overview
-├─ desktop/                    Electron Windows 桌面壳（anyd:// 安全协议 + 原生文件桥）
+├─ desktop/                    Electron 跨平台桌面壳（Windows / macOS · anyd:// 安全协议 + 原生文件桥）
 ├─ skill/                      AI 联动技能包（SKILL.md · references/*.md · scripts/）
 ├─ tools/build.py              构建 / 校验 / 监听 / 本地开发服 / 打包 / 部署 / 升版 / 桌面端同步
 └─ dist/                       构建输出目录（已 gitignore）
@@ -138,10 +142,11 @@ python3 tools/build.py pack                      # 生成发布压缩包 dist/an
 python3 tools/build.py bump 5.1.0                # 同步版本号到 VERSION / versioning.js / get_app.py / SKILL.md / desktop
 ```
 
-### Windows 桌面端自动构建
+### Windows & macOS 桌面端自动构建
 
-- **GitHub Actions 云端构建（推荐）**：向仓库推送 `vX.Y.Z` 标签或在 Actions 手动触发 `Build Windows Desktop App`，自动执行校验、单测、Electron 冒烟测试并产出 `AnyD-Setup-<VERSION>-x64.exe` 与 `AnyD-Portable-<VERSION>-win-x64.zip`。
+- **GitHub Actions 云端构建（推荐）**：向仓库推送 `vX.Y.Z` 标签或在 Actions 手动触发 `Build Desktop App (Windows & macOS)`，自动并在 Windows 与 macOS 上并行执行校验、单测、Electron 冒烟测试，并产出 `AnyD-Setup-<VERSION>-x64.exe`、`AnyD-Portable-<VERSION>-win-x64.zip`、`AnyD-<VERSION>-mac-arm64.dmg` 与 `AnyD-<VERSION>-mac-x64.dmg`。
 - **本地 Windows 构建**：在安装有 Node.js 20+ 与 Python 3 的环境中运行 `desktop\scripts\build-win.bat`。
+- **本地 macOS 构建 / 运行**：在安装有 Node.js 20+ 与 Python 3 的 Mac 上运行 `bash desktop/scripts/build-mac.sh`（支持传参 `arm64` / `x64`），或 `cd desktop && npm install && npm start` 直接启动开发测试。
 
 ### 开发与数据安全红线
 
