@@ -256,7 +256,7 @@ async function exportOutInner(kind,name,blob,folder,opt){
 const XLSX_TYPE='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
 /* ---------- 逐个视图出图：报告、批量导出共用。临时切到浅色、分析页，结束后恢复原来的视图 ---------- */
-const curTab=()=>!$('#overviewView').hidden?'overview':!$('#board').hidden?'board':!$('#reportView').hidden?'report':!$('#lineupView').hidden?'lineup':'explore';
+const curTab=()=>!$('#overviewView').hidden?'overview':!$('#board').hidden?'board':!$('#reportView').hidden?'report':!$('#lineupView').hidden?'lineup':($('#npdView')&&!$('#npdView').hidden)?'npd':'explore';
 async function withViews(fn,opt){
   opt=opt||{};
   const root=document.documentElement, keep={st:clone(STATE),mkt:CUR_MKT,item:ACTIVE_ITEM,tab:curTab(),theme:root.dataset.theme,lock:PANE_LOCK,last:ls.get('last',null)};
@@ -798,6 +798,17 @@ async function saveReport(rp,formats){   // 已连接 → 写进 AnyD导出/<文
   if(formats.includes('onepager')&&rp.type==='strategy'){if(WEB?.busy)await WEB.queue.progress('写入一页纸总结…');f.push(await saveExport('report',rp.folder,base+'-一页总结.html',new Blob([strategyOnePagerHtml(rp)],{type:'text/html'})));}
   if(formats.includes('doc')){if(WEB?.busy)await WEB.queue.progress('生成并写入 Word 文件…');f.push(await saveExport('report',rp.folder,base+'.doc',new Blob([anydWordDoc(rp.html)],{type:'application/msword'})));}
   if(formats.includes('pptx')){if(WEB?.busy)await WEB.queue.progress('生成并写入 PPT 文件…');const ppt=rp.type==='strategy'&&window.AnyDPPT.buildStrategyPptxBlob?window.AnyDPPT.buildStrategyPptxBlob(rp):window.AnyDPPT.buildReportPptxBlob(rp);f.push(await saveExport('report',rp.folder,base+'.pptx',ppt.blob));}
+  if(formats.includes('pdf')){
+    if(!window.__ANYD_DESKTOP__?.renderHtmlToPdf) throw new Error('自动导出 PDF 需要使用本地 AnyD 桌面版；浏览器版请在报告页点击「存为 PDF」。');
+    if(WEB?.busy)await WEB.queue.progress('渲染并写入 PDF 文件…');
+    const pdfBytes=await window.__ANYD_DESKTOP__.renderHtmlToPdf(rp.html,{pageSize:'A4',landscape:false});
+    f.push(await saveExport('report',rp.folder,base+'.pdf',new Blob([pdfBytes],{type:'application/pdf'})));
+    if(rp.type==='strategy'&&formats.includes('onepager')){
+      if(WEB?.busy)await WEB.queue.progress('渲染并写入一页纸 PDF…');
+      const opBytes=await window.__ANYD_DESKTOP__.renderHtmlToPdf(strategyOnePagerHtml(rp),{pageSize:'A4',landscape:true});
+      f.push(await saveExport('report',rp.folder,base+'-一页总结.pdf',new Blob([opBytes],{type:'application/pdf'})));
+    }
+  }
   return f;
 }
 function reportDone(rp,saved){

@@ -1166,7 +1166,7 @@ function openLineupPicker(){
     tbl.append(tb);
     list.innerHTML=''; list.append(tbl);
   };
-  q.oninput=draw;
+  q.oninput=debounce(draw,90);
   const bar=h('div',{class:'mtool'},q,
     h('button',{class:'btn sm',onclick:()=>{ const {added}=addModelsToLineup(curRows.slice(0,12).map(r=>r.model),lu.id); toast(added?`已批量加入前 ${added} 款型号`:'前 12 款均已在阵容中'); draw(); }},'＋ 加入当前前 12'),
     cnt);
@@ -1613,7 +1613,7 @@ function renderLineupMatrix(host,lu,mr,matrix,hiddenCount,hiddenModels){
           });
 
           const el=h('article',{
-            class:'lu-card'+(sel?' on':'')+(card.badge?' leader':'')+(isFocus?' is-focus':'')+(spotMatch?(hasSpotFilter?' spot-hit':''):' dim')+(showBrand||isBi?'':' no-brand'),
+            class:'lu-card'+(sel?' on':'')+(card.badge&&!card.isVirtual?' leader':'')+(card.isVirtual?' is-virtual':'')+(isFocus?' is-focus':'')+(spotMatch?(hasSpotFilter?' spot-hit':''):' dim')+(showBrand||isBi?'':' no-brand'),
             draggable:'true',
             'data-card-id':card.id,
             style:`--lu-brand:${clr}`,
@@ -1626,7 +1626,7 @@ function renderLineupMatrix(host,lu,mr,matrix,hiddenCount,hiddenModels){
             h('div',{class:'lu-card-body'},
               wfNode,
               h('div',{class:'lu-card-info'},...infoNodes)),
-            card.badge?h('span',{class:'lu-badge'+(card.badge==='量额双首'?' dual':'')},card.badge):null);
+            card.badge?h('span',{class:card.isVirtual?'lu-badge-eprel':('lu-badge'+(card.badge==='量额双首'?' dual':''))},card.badge):null);
 
           el.ondragstart=e=>{
             if(e.target&&/^(INPUT|BUTTON)$/i.test(e.target.tagName)){ e.preventDefault(); return; }
@@ -1807,7 +1807,14 @@ function renderLineupMatrix(host,lu,mr,matrix,hiddenCount,hiddenModels){
   board.append(navRail,scrollWrap,xBar);
   host.append(board);
   if(typeof ResizeObserver!=='undefined'){
-    LINEUP_MX_RO=new ResizeObserver(()=>syncXBar());
+    LINEUP_MX_RO=new ResizeObserver(()=>{
+      if(LINEUP_MX_RO_RAF) return;
+      if(typeof requestAnimationFrame==='function'){
+        LINEUP_MX_RO_RAF=requestAnimationFrame(()=>{ LINEUP_MX_RO_RAF=0; syncXBar(); });
+      }else{
+        syncXBar();
+      }
+    });
     LINEUP_MX_RO.observe(scrollWrap);
     LINEUP_MX_RO.observe(tbl);
   }

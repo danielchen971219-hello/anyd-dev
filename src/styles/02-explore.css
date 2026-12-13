@@ -4,7 +4,8 @@
 .explore[data-layout="C"]{grid-template-columns:212px minmax(0,1fr) 316px}
 .explore[data-layout="B"] .lib{display:none}
 .main{min-width:0;display:flex;flex-direction:column;gap:12px}
-.card{background:var(--surface);border:1px solid var(--border);border-radius:var(--r);padding:14px 16px;min-width:0;box-shadow:var(--shadow-sm);contain:layout style;transition:border-color 180ms var(--ease),box-shadow 180ms var(--ease)}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:var(--r);padding:14px 16px;min-width:0;box-shadow:var(--shadow-sm);contain:layout style;transition:border-color 160ms var(--ease),box-shadow 160ms var(--ease)}
+.card:hover{border-color:color-mix(in srgb,var(--accent) 18%,var(--border))}
 
 /* 布局 B：句式配置 */
 .sentence{display:flex;flex-wrap:wrap;align-items:center;gap:8px 6px;font-size:var(--fs-md);line-height:1.9;color:var(--ink-2)}
@@ -54,15 +55,16 @@
 .tag.den{background:var(--den-soft);color:var(--den);border:1px solid var(--border)}
 .scope .say{color:var(--ink-2)}
 
-/* ---------- KPI（去套娃：统一单卡细线指标带） ---------- */
-.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(138px,1fr));gap:1px;background:var(--grid);border:1px solid var(--border);border-radius:var(--r);overflow:hidden;box-shadow:var(--shadow-sm)}
-.kpi{background:var(--surface);border:0;border-radius:0;padding:11px 14px;min-width:0;box-shadow:none;transition:background-color 140ms var(--ease)}
-.kpi:hover{background:var(--surface-2)}
+/* ---------- KPI（精密仪控指标带：去套娃 + 顶部微光刻度） ---------- */
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(138px,1fr));gap:1px;background:var(--grid);border:1px solid color-mix(in srgb,var(--accent) 14%,var(--border));border-radius:var(--r);overflow:hidden;box-shadow:var(--shadow-sm)}
+.kpi{position:relative;background:var(--surface);border:0;border-radius:0;padding:11px 14px;min-width:0;box-shadow:none;transition:background-color 140ms var(--ease)}
+.kpi:hover{background:color-mix(in srgb,var(--accent) 3.5%,var(--surface))}
 .kpi .k{font-size:var(--fs-xs);color:var(--muted);font-weight:500;display:flex;align-items:center;gap:5px;white-space:nowrap;overflow:hidden}
-.kpi .v{font-size:21px;font-weight:700;margin-top:2px;letter-spacing:-.02em;white-space:nowrap;font-variant-numeric:tabular-nums;line-height:1.25}
-.kpi .d{font-size:var(--fs-xs);margin-top:2px;white-space:nowrap}
+.kpi .v{font-size:21px;font-weight:750;margin-top:2px;letter-spacing:-.025em;white-space:nowrap;font-variant-numeric:tabular-nums;font-feature-settings:"tnum" 1,"cv11" 1;line-height:1.25}
+.kpi .d{font-size:var(--fs-xs);margin-top:2px;white-space:nowrap;font-variant-numeric:tabular-nums}
 .kpi .d em{font-style:normal;color:var(--muted);margin-left:4px}
-.kpi.focus{background:color-mix(in srgb,var(--accent) 5%,var(--surface));box-shadow:inset 0 2px 0 var(--accent)}
+.kpi.focus{background:linear-gradient(180deg,color-mix(in srgb,var(--accent) 8%,var(--surface)) 0%,var(--surface) 100%)}
+.kpi.focus::before{content:'';position:absolute;left:0;right:0;top:0;height:2px;background:linear-gradient(90deg,var(--accent),var(--cyan))}
 .up{color:var(--up)}.down{color:var(--down)}.flat{color:var(--muted)}
 
 /* ---------- 图表卡 ---------- */

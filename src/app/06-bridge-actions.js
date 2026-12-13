@@ -629,12 +629,89 @@ const ACTIONS={
   /* ---- 分类口径、显示 ---- */
   listRulesets:()=>({rulesets:allRulesets().map(r=>({name:r.name,builtin:!!r.builtin,current:RULESET.id===r.id}))}),
   setRuleset:c=>{ const n=String(need(c.name,'请给出分类口径名称（name）')).trim(); const rs=allRulesets().find(r=>r.name===n)||allRulesets().find(r=>r.name.includes(n)); if(!rs) throw new Error(`找不到分类口径「${n}」`); setRuleset(rs,true); render(); return {message:`分类口径已切换为「${rs.name}」`}; },
-  setTheme:c=>{ const t=c.theme==='dark'||c.theme==='深色'?'dark':'light'; document.documentElement.dataset.theme=t; ls.set('theme',t); rerenderAll(); return {message:t==='dark'?'已切换为深色':'已切换为浅色'}; },
+  setTheme:c=>{ const t=c.theme==='dark'||c.theme==='深色'?'dark':'light'; document.documentElement.dataset.theme=t; ls.set('theme',t); if(typeof syncDesktopTheme==='function') syncDesktopTheme(); rerenderAll(); return {message:t==='dark'?'已切换为深色':'已切换为浅色'}; },
   setUnit:c=>{ UNIT=c.unit==='M'||c.unit==='M€'?'M':'auto'; ls.set('unit',UNIT); rerenderAll(); return {message:UNIT==='M'?'金额单位：M€（百万欧元）':'金额单位：€'}; },
   resetView:()=>{ STATE=normCfg(clone(DEFAULT)); ACTIVE_ITEM=null; setTab('explore'); render(); return {message:'已恢复默认视图'}; },
   /* ---- 型号榜 ---- */
   showModels:c=>{ if(c.measure!=null){ const v=String(c.measure); if(!['units','eur'].includes(v)) throw new Error('measure 只能是 units（销量）或 eur（销售额）'); if(v==='eur'&&!DS.cols.EUR) throw new Error('数据里没有销售额列，不能按销售额看型号'); MB.sort={k:v==='eur'?'e':'u',dir:-1}; MB.fam=v==='eur'?'e':'u'; }   /* 3.8.0：只决定型号榜排序，不改分析页的指标 */ setTab('explore'); MB.q=c.search!=null?String(c.search):MB.q; MB.limit=100; if(c.model){ MB.q=String(c.model); MB.sel=String(c.model); } setBT('models'); $('#modelPane').scrollIntoView({block:'start'});
     return {message:'已打开型号榜'+(MB.q?`（搜索「${MB.q}」）`:''),count:MB.rows?MB.rows.length:0,excluded:(()=>{ const r=modelRank(Object.assign({},STATE,{measure:'units'}),[]); return r&&r.excluded?{models:r.excluded.labels,unitShare:+r.excluded.share.toFixed(4)}:undefined; })(),measure:MB.fam==='e'?'eur':'units',top:(MB.rows||[]).slice(0,10).map(r=>{ const o=modelRow(r,{measure:MB.fam==='e'?'eur':'units',hasE:!!DS.cols.EUR}); delete o.集团; return o; })}; },
   showTable:()=>{ setTab('explore'); setBT('table'); return {message:'已切换到数据表'}; },
+  /* ---- 新品布局（EU EPREL 雷达 / 主动盯盘预警 / 立项草案） ---- */
+  importEprel:async c=>{
+    const names=[].concat(need(c.files||c.file,'请给出共享文件夹里的 EPREL 文件名（files 或 file）')), files=[];
+    for(const n of names){ try{ files.push(await (await BRIDGE.dir.getFileHandle(n)).getFile()); }catch(e){ throw new Error(`共享文件夹里没有「${n}」`); } }
+    const res=await importEprelFiles(files,{silent:true});
+    if(c.show!==false) setTab('npd');
+    const cache=computeNpdCache();
+    return {message:`已导入 EPREL 备案数据：新增 ${res.added} 款，更新 ${res.updated} 款（库内共 ${res.total} 款）`,added:res.added,updated:res.updated,total:res.total,unlaunched:cache?cache.diff.records.filter(r=>r.status==='unlaunched').length:0,highAlerts:cache?cache.activeAlerts.filter(a=>a.severity==='high').length:0};
+  },
+  listNpdRadar:c=>{
+    const cache=computeNpdCache();
+    if(!cache) throw new Error('当前暂无可分析的 GfK / EPREL 数据');
+    if(c&&c.show) setTab('npd');
+    const unlaunched=cache.diff.records.filter(r=>r.status==='unlaunched'&&(!c?.group||r.group===c.group)&&(!c?.seg||r.seg===c.seg));
+    const platforms=cache.platforms.filter(p=>p.hasUnlaunched&&(!c?.group||p.group===c.group)&&(!c?.seg||p.seg===c.seg));
+    return {
+      message:`EPREL 雷达共 ${cache.diff.records.length} 款，未上盘新品 ${unlaunched.length} 款（${platforms.length} 平台），活跃预警 ${cache.activeAlerts.length} 条`,
+      summary:{total:cache.diff.records.length,unlaunched:unlaunched.length,platforms:platforms.length,unreadHigh:cache.unreadHigh,unreadAll:cache.unreadAll,leadMedianMonths:cache.diff.overallLead.median},
+      alerts:cache.activeAlerts.slice(0,15).map(a=>({id:a.id,severity:a.severity,rule:a.ruleLabel,group:a.group,seg:a.seg,title:a.title,models:a.models.slice(0,4),date:a.date})),
+      topOpportunities:(cache.matrix.rows||[]).slice(0,8).map(o=>({seg:o.seg,band:o.band,score:o.score,ourShare:o.ourShare,leaderGroup:o.leaderGroup,rivalPlatforms:o.rivalPlatforms})),
+      unlaunchedTop:unlaunched.slice(0,30).map(r=>({group:r.group,brand:r.brand,model:r.model,seg:r.seg,fb:r.fb,eec:r.eec,kwh:r.kwh,vol:r.vol,noise:r.noise,dims:r.heightMm&&r.widthMm?`${r.heightMm}×${r.widthMm}×${r.depthMm||''}`:'',eprelId:r.eprelId,date:r.marketDate})),
+      concepts:(NPD.concepts||[]).map(x=>({id:x.id,name:x.name,seg:x.seg,eec:x.eec,vol:x.vol,noise:x.noise,targetAsp:x.targetAsp,score:x.score})),
+    };
+  },
+  saveNpdConcept:c=>{
+    const name=String(need(c.name,'请给出新品立项草案名称（name）')).trim();
+    const seg=String(need(c.seg,'请给出目标分类（seg）')).trim();
+    const cache=computeNpdCache();
+    const draft={
+      id:c.id||('npd_'+uid()), name, seg,
+      fb:c.fb==='BI'?'BI':'FS', band:c.band||'', market:c.market||'ALL',
+      ourGroup:c.ourGroup||NPD.rules.ourGroup||'Haier',
+      eec:c.eec||'A', kwh:Number(c.kwh)||112, noise:Number(c.noise)||34, vol:Number(c.vol)||385,
+      widthMm:Number(c.widthMm)||595, heightMm:Number(c.heightMm)||2010, depthMm:Number(c.depthMm)||665,
+      targetAsp:Number(c.targetAsp)||799, benchmarkModel:c.benchmarkModel||'', notes:c.notes||'',
+      updatedAt:new Date().toISOString(),
+    };
+    const ev=AnyDNpd.scoreConcept(draft,DS,RULESET,cache.diff);
+    draft.score=ev.total;
+    const i=NPD.concepts.findIndex(x=>x.id===draft.id||x.name===draft.name);
+    if(i>=0) NPD.concepts[i]=draft; else NPD.concepts.unshift(draft);
+    saveNpd();
+    if(c.show!==false){ NPD_UI.subtab='definer'; NPD_UI.draft=clone(draft); NPD_UI.editingConceptId=draft.id; setTab('npd'); }
+    return {message:`已保存新品立项草案「${draft.name}」（竞争力 ${ev.total}/100）`,concept:draft,evaluation:{total:ev.total,priceIndex:ev.priceIndex,dims:ev.dims,verdict:ev.verdict}};
+  },
+  addWatchSite:c=>{
+    const url=String(need(c.url,'请给出关注网站 URL（url）')).trim();
+    if(!/^https?:\/\//i.test(url)) throw new Error('url 必须以 http:// 或 https:// 开头');
+    const sites=Array.isArray(NPD.watchSites)?NPD.watchSites:(NPD.watchSites=[]);
+    let site=sites.find(s=>s.url===url||(c.name&&s.name===c.name));
+    if(site){
+      Object.assign(site,{name:c.name||site.name,url,siteType:c.siteType||site.siteType||'custom',groupHint:c.groupHint??site.groupHint,brandHint:c.brandHint??site.brandHint,modelRegex:c.modelRegex??site.modelRegex,enabled:c.enabled!==false});
+    }else{
+      site={id:'ws_'+uid(),name:c.name||url.replace(/^https?:\/\/(www\.)?/i,'').split('/')[0],url,siteType:c.siteType||'custom',groupHint:c.groupHint||'',brandHint:c.brandHint||'',modelRegex:c.modelRegex||'',enabled:c.enabled!==false,lastCheckedAt:null,lastStatus:'idle',lastSummary:'',lastError:''};
+      sites.unshift(site);
+    }
+    saveNpd();
+    if(c.show!==false){ NPD_UI.subtab='sites'; setTab('npd'); }
+    return {message:`已保存关注竞品网站「${site.name}」`,site,totalSites:sites.length};
+  },
+  ingestWebModels:c=>{
+    const siteName=String(c.siteName||c.name||'智小能抓取站点').trim();
+    const siteUrl=String(c.siteUrl||c.url||'').trim();
+    const sites=Array.isArray(NPD.watchSites)?NPD.watchSites:(NPD.watchSites=[]);
+    let site=sites.find(s=>(siteUrl&&s.url===siteUrl)||s.name===siteName);
+    if(!site){
+      site={id:'ws_'+uid(),name:siteName,url:siteUrl,siteType:c.siteType||'retail',groupHint:c.groupHint||'',brandHint:c.brandHint||'',modelRegex:c.modelRegex||'',enabled:true,lastCheckedAt:null,lastStatus:'idle',lastSummary:'',lastError:''};
+      sites.unshift(site);
+    }
+    const payload=Array.isArray(c.models)?c.models:(c.html||c.text||'');
+    if(!payload||(typeof payload==='string'&&!payload.trim())||(Array.isArray(payload)&&!payload.length)){
+      throw new Error('请提供网页 html/text 或已提取的 models 数组');
+    }
+    const stat=ingestSiteContent(site,payload,{silent:true,skipUndo:true});
+    if(c.show!==false){ NPD_UI.subtab='catalog'; NPD_UI.catStatus='unlaunched'; setTab('npd'); }
+    return Object.assign({message:`已从「${site.name}」摘取 ${stat.total} 款，其中库中无同款新品 ${stat.novel} 款（新入池 ${stat.added}，跨源补全 ${stat.updated}）`,site:site.name},stat);
+  },
 };
 /* ===== END 06-bridge-actions.js ===== */

@@ -1,4 +1,6 @@
-> **4.x 兼容边界**：仅连接主版本 4 的 HTML 工作台（兼容项目 schema 2/3/4/5，不迁移 2.x 旧项目）。心跳含 protocolMajor:4、rulePolicy:pending/locked、ruleVersion / ruleName。任务 status 为 succeeded / failed 等结束状态时，brief 与完整结果文件已经写好。
+> **4.x / 5.x 兼容边界**：连接 `protocolMajor: 4`（版本 `4.x` / `5.x`）的浏览器与本地 Electron 桌面工作台（兼容项目 schema 2/3/4/5，不迁移 2.x 旧项目）。心跳含 `protocolMajor:4`、`desktop:true/false`、`client:"desktop"|"browser"`、`rulePolicy:pending/locked`、`ruleVersion` / `ruleName`。任务 `status` 为 `succeeded` / `failed` 等结束状态时，`brief` 与完整结果文件已经写好。
+>
+> **5.1+ 本地桌面端双模增强**：桌面端额外提供原生 `fs.watch`（约 45ms 毫秒级唤醒队列）、本机 `127.0.0.1` 随机端口 Bearer 令牌直连（运行态写于 `~/.anyd/desktop-runtime.json`，权限 `0600`，不进共享文件夹）、CLI `--workspace <目录>` 自动拉起与空闲安全切文件夹，以及原生静默 `formats:["pdf"]` 报告导出。云端或浏览器环境自动无感回落到文件队列。
 
 # HTML 联动协议（4.x）
 
@@ -74,21 +76,22 @@ cancelTask / taskStatus 带 taskId，listTasks 不带；查询通常直接读 an
 
 第一次 buildReport 不带解读，返回 sourceToken。第二次同 title、同设置、传 sourceToken 和 texts / summary。令牌与数据 / 分类口径及各节结果绑定；不匹配会拒绝。生成报告后数据改变，原报告保留历史快照；生成新版时重新取数解读。
 
-HTML 自动导出 html / doc / pptx（4.4.0 起新增原生可编辑 PowerPoint `.pptx`）；PDF 由用户在报告页点击「导出 ▾ → 存为 PDF」，通过浏览器打印保存。含 dataSig / sourceToken 的结果用于核对，不用文件名或行数代替内容版本。
+HTML 自动导出 `html` / `doc` / `pptx` / `onepager`；本地 Electron 桌面端额外支持静默原生 **`pdf`**（`formats:["pdf"]`，策略报告同传 `onepager` 时一并输出横向一页纸 PDF）；浏览器版 PDF 由用户在报告页点击「导出 ▾ → 存为 PDF」保存。含 dataSig / sourceToken 的结果用于核对，不用文件名或行数代替内容版本。
 
 ## 工具辅助
 
 有 Python 并能直接访问工作目录时：
 
 ```sh
+python scripts/html_bridge.py ensure --workspace <目录>                                    # 检测连接，必要时自动拉起桌面版或安全空闲切换
 python scripts/html_bridge.py submit --workspace <目录> --command <指令JSON文件>
 python scripts/html_bridge.py status --workspace <目录> --task <任务id>
 python scripts/html_bridge.py check --workspace <目录>
-python scripts/html_bridge.py submit --workspace <目录> --command <指令JSON文件> --wait   # 提交并等到结束
+python scripts/html_bridge.py submit --workspace <目录> --command <指令JSON文件> --wait   # 提交并立刻唤醒桌面端等待结束
 python scripts/html_bridge.py wait --workspace <目录> --task <任务id>                    # 单次最多 90 秒，未结束就再调用
 ```
 
-Node 版 `scripts/html_bridge.mjs` 命令相同。wait 结束时直接输出精简结果；`done:false` 表示还在执行（再调用 wait 即可），`page-not-responding` / `save-error` 表示需要用户处理页面。
+Node 版 `scripts/html_bridge.mjs` 命令完全相同（加 `--no-launch` 可关闭自动拉起）。本机桌面端就绪时自动走 `127.0.0.1` 令牌通道毫秒唤醒与 0.25s 高频等待；无本地桌面端（如云端沙箱）自动回落至文件队列。
 
 `check` 按上面的顺序汇总心跳、排队文件、任务和拒收记录。脚本只是读写协议文件，不启动浏览器、不直接分析数据、不绕过工作空间权限。否则用智小能提供的文件写入 / 下载工具完成同样操作。
 

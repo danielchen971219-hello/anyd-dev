@@ -1,6 +1,6 @@
 {
   "name": "anyd-desktop",
-  "version": "5.1.0",
+  "version": "5.2.0",
   "productName": "AnyD",
   "author": "陈贇豪 (20022510)",
   "description": "AnyD for GfK 多维数据分析工作台桌面版 (Windows / macOS)",
@@ -11,7 +11,7 @@
     "prepare:icon": "node scripts/gen-icon.mjs",
     "prepare": "node scripts/prepare.mjs",
     "start": "electron .",
-    "test": "node --test test/fs-bridge.test.mjs",
+    "test": "node --test test/fs-bridge.test.mjs test/local-rpc.test.mjs",
     "smoke": "node test/smoke.mjs",
     "dist:win": "npm run prepare && electron-builder --win --x64 --config electron-builder.yml --publish never",
     "dist:mac": "npm run prepare && electron-builder --mac --config electron-builder.yml --publish never",

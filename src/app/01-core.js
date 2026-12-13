@@ -13,6 +13,13 @@ function h(tag,attrs,...kids){
 }
 const uid=()=>Math.random().toString(36).slice(2,9);
 const numOrNull=v=>v===''||v==null||!Number.isFinite(+v)?null:+v;
+function debounce(fn,ms=90){
+  let t=0;
+  return function(...args){
+    clearTimeout(t);
+    t=setTimeout(()=>fn.apply(this,args),ms);
+  };
+}
 const tipEl=t=>h('span',{class:'i','data-tip':t,tabindex:'0'},'?');
 /* v4.17 极简线性 SVG 图标系统（16×16 stroke=currentColor，零外链替代彩色 Emoji） */
 const UI_IC={

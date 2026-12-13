@@ -24,11 +24,12 @@ const LINEUP_LENSES=new Set();
 const LINEUP_PK_HIDDEN=new Set();
 let LINEUP_PK_ORDER=[], LINEUP_PK_SCROLL_X=0, LINEUP_MX_SCROLL_X=0;
 let LINEUP_PK_CHART=null, LINEUP_PK_RO=null;
-let LINEUP_MX_RO=null, LINEUP_MX_SYNC_XBAR=null;
+let LINEUP_MX_RO=null, LINEUP_MX_RO_RAF=0, LINEUP_MX_SYNC_XBAR=null;
 let LINEUP_STALE_BANNER=null;
 const LINEUP_SEL=new Set();
 function syncLineupXBar(){ if(typeof LINEUP_MX_SYNC_XBAR==='function') LINEUP_MX_SYNC_XBAR(); }
 function disposeLineupMatrixObservers(){
+  if(LINEUP_MX_RO_RAF&&typeof cancelAnimationFrame==='function'){ cancelAnimationFrame(LINEUP_MX_RO_RAF); LINEUP_MX_RO_RAF=0; }
   if(LINEUP_MX_RO){ try{ LINEUP_MX_RO.disconnect(); }catch{} LINEUP_MX_RO=null; }
   LINEUP_MX_SYNC_XBAR=null;
 }

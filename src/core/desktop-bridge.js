@@ -220,9 +220,61 @@ root.__ANYD_DESKTOP__={
     const payload=dir&&dir._rootId?{rootId:dir._rootId,rel:dir._rel||[],name:dir.name}:null;
     Promise.resolve(ipc.setActiveWorkspace(payload)).catch(()=>{});
   },
+  notifyTheme(theme){
+    if(typeof ipc.setTheme!=='function')return;
+    const t=theme==='dark'?'dark':theme==='light'?'light':'auto';
+    Promise.resolve(ipc.setTheme(t)).catch(()=>{});
+  },
+  async getPendingWorkspace(){
+    if(typeof ipc.getPendingWorkspace!=='function')return null;
+    const res=unwrap(await ipc.getPendingWorkspace());
+    if(!res||!res.rootId)return null;
+    return new DesktopDirHandle(res.rootId,[],res.name);
+  },
+  onWakeup(fn){
+    if(typeof ipc.onWakeup!=='function')return ()=>{};
+    return ipc.onWakeup(fn);
+  },
+  async renderHtmlToPdf(html,opts={}){
+    if(typeof ipc.renderHtmlToPdf!=='function')throw makeError({name:'NotSupportedError',message:'当前桌面端不支持静默 PDF 导出'});
+    const data=unwrap(await ipc.renderHtmlToPdf(String(html||''),opts||{}));
+    return data.bytes instanceof Uint8Array?data.bytes:new Uint8Array(data.bytes||[]);
+  },
   async printPdf(){
     if(typeof ipc.printPdf!=='function')return null;
     return unwrap(await ipc.printPdf());
+  },
+  async eprelHasKey(){
+    if(typeof ipc.eprelHasKey!=='function')return false;
+    return Boolean(unwrap(await ipc.eprelHasKey()));
+  },
+  async eprelSaveKey(apiKey){
+    if(typeof ipc.eprelSaveKey!=='function')throw makeError({name:'NotSupportedError',message:'当前版本不支持本机密钥保存'});
+    return unwrap(await ipc.eprelSaveKey(String(apiKey||'')));
+  },
+  async eprelClearKey(){
+    if(typeof ipc.eprelClearKey!=='function')return false;
+    return unwrap(await ipc.eprelClearKey());
+  },
+  async eprelFetch(params){
+    if(typeof ipc.eprelFetch!=='function')throw makeError({name:'NotSupportedError',message:'当前版本不支持桌面端 EPREL 直连'});
+    return unwrap(await ipc.eprelFetch(params||{}));
+  },
+  async fetchSiteHtml(url,opts){
+    if(typeof ipc.fetchSiteHtml!=='function')throw makeError({name:'NotSupportedError',message:'直接抓取外部站点需使用本地 AnyD 桌面版（浏览器版可使用「粘贴源码摘取」）'});
+    return unwrap(await ipc.fetchSiteHtml(String(url||''),opts||{}));
+  },
+  async agentBrowserStatus(force){
+    if(typeof ipc.agentBrowserStatus!=='function')return {available:false,version:'',binPath:'',installCmd:'npm install -g agent-browser && agent-browser install'};
+    return unwrap(await ipc.agentBrowserStatus(Boolean(force)));
+  },
+  async agentBrowserFetch(url){
+    if(typeof ipc.agentBrowserFetch!=='function')throw makeError({name:'NotSupportedError',message:'本地调用 agent-browser CLI 需使用 AnyD 桌面版（浏览器版可复制技能指令交由智小能执行）'});
+    return unwrap(await ipc.agentBrowserFetch(String(url||'')));
+  },
+  notify(title,body){
+    if(typeof ipc.notify!=='function')return;
+    Promise.resolve(ipc.notify(String(title||''),String(body||''))).catch(()=>{});
   },
   wrapRoot(rootId,name){
     return new DesktopDirHandle(rootId,[],name);

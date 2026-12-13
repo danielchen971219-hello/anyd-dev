@@ -23,7 +23,7 @@ function renderChart(res){
   el.style.height=(spec.tall?Math.min(1100,spec.tall):spec.horiz?Math.max(320,Math.min(1600,spec.NX*(res.cfg.s?28:24)+90)):(innerWidth<960?380:440))+'px';
   if(!window.echarts){ el.textContent='图表库未加载（缺少 lib/echarts.min.js）'; return; }
   if(!chart) chart=echarts.init(el,null,{renderer:'canvas'}); else chart.resize();
-  spec.option.animationDuration=260; spec.option.animationDurationUpdate=200; if(BRIDGE.instant) spec.option.animation=false;
+  spec.option.animationDuration=200; spec.option.animationDurationUpdate=160; if(BRIDGE.instant) spec.option.animation=false;
   const tf=spec.option.tooltip&&spec.option.tooltip.formatter;
   if(tf) spec.option.tooltip.formatter=p=>{ const ix=Array.isArray(p)?null:chartIdx(p,spec,res); return tf(p)+(ix?`<div class="tt-say">${esc(cellSentence(res,ix[0],ix[1]))}</div>`:'')+'<div class="tt-foot">点击查看文字说明和对应型号</div>'; };
   chart.setOption(spec.option,true);
@@ -101,7 +101,7 @@ function openChartOpts(anchor){
   if(STATE.x) b.append(showRow('x',[[5,'前 5'],[10,'前 10'],[15,'前 15'],[20,'前 20'],[30,'前 30'],[50,'前 50'],[100,'前 100'],[0,'全部']]));
   if(STATE.s) b.append(showRow('s',[[3,'前 3'],[5,'前 5'],[8,'前 8'],[12,'前 12'],[20,'前 20'],[0,'全部']]));
   b.append(row('排序',sel([['auto','自动'],['value','按数值'],['label','按名称'],...(DS.cols.EUR?[['asp','按均价（低 → 高）']]:[])],STATE.sort,v=>{ STATE.sort=v; schedule(); }),'自动：有顺序的字段（月份、能效、分段）按自身顺序，其余按数值从大到小'));
-  const hl=h('input',{class:'inp',value:STATE.hl||'',list:'hlList',placeholder:'如 Haier'}); hl.oninput=()=>{ STATE.hl=hl.value; schedule(); };
+  const hl=h('input',{class:'inp',value:STATE.hl||'',list:'hlList',placeholder:'如 Haier'}); hl.oninput=debounce(()=>{ STATE.hl=hl.value; schedule(); },120);
   const dl=h('datalist',{id:'hlList'}); if(lastRes) [...new Set([...lastRes.sel.x.labels,...lastRes.sel.s.labels.filter(Boolean)])].filter(l=>l!==OTHER).slice(0,60).forEach(l=>dl.append(h('option',{value:l})));
   b.append(row('高亮',hl,'单色柱图里把这一项标成主色、其余变灰；多条折线时加粗这一条'),dl);
   for(const k of [STATE.x,STATE.s]) if(k&&F(k).kind==='num') b.append(binEditor(k));
@@ -361,7 +361,7 @@ function modelBrowser(root,extra,st,opt){
     if(nextIdx>=0&&rows[nextIdx]) show(rows[nextIdx]);
   };
   colsBtn.onclick=()=>{ allCols=!allCols; ls.set('modelAllCols',allCols); syncColBtn(); draw(); if(st.cardChart) requestAnimationFrame(()=>st.cardChart&&st.cardChart.resize()); };
-  q.oninput=()=>{ st.q=q.value; st.limit=100; draw(); };
+  q.oninput=debounce(()=>{ st.q=q.value; st.limit=100; draw(); },90);
   q.onkeydown=e=>{ if(e.key==='ArrowDown'||e.key==='ArrowUp') list.onkeydown(e); };
   draw();
   return st;
@@ -658,10 +658,11 @@ function renderPane(force){
 }
 function setMarket(v){
   CUR_MKT=v||'ALL'; ls.set('market',CUR_MKT); RANKS.clear(); schedule();
-  if(typeof markTabsDirty==='function') markTabsDirty(['board','report','lineup','overview']);
+  if(typeof markTabsDirty==='function') markTabsDirty(['board','report','lineup','overview','npd']);
   if(!$('#board').hidden){ if(typeof TAB_DIRTY!=='undefined') TAB_DIRTY.board=false; renderBoard(); }
   if(!$('#lineupView').hidden){ if(typeof TAB_DIRTY!=='undefined') TAB_DIRTY.lineup=false; renderLineupTab(); }
   if(!$('#overviewView').hidden){ if(typeof TAB_DIRTY!=='undefined') TAB_DIRTY.overview=false; renderOverviewTab(); }
+  if($('#npdView')&&!$('#npdView').hidden){ if(typeof TAB_DIRTY!=='undefined') TAB_DIRTY.npd=false; if(typeof renderNpdTab==='function') renderNpdTab(); }
 }
 function addFilterField(key,scope){
   const f=F(key); if(!f) return;

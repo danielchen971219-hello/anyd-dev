@@ -187,9 +187,15 @@ async function validateBatch(commands){
     if(c.cardPreset&&!AnyDLineup.CARD_PRESETS?.[c.cardPreset])throw new Error('cardPreset 仅支持 standard / compete / dense');
     if(c.formats&&(!Array.isArray(c.formats)||c.formats.some(x=>!['pptx','xlsx','png'].includes(x))))throw new Error('对阵导出格式仅支持 pptx / png / xlsx');
    }
-   if(c.formats&&!['buildLineup','exportLineup'].includes(a)&&(!Array.isArray(c.formats)||c.formats.some(x=>!['html','doc','pptx'].includes(x))))throw new Error('文件联动自动导出支持 html / doc / pptx；PDF 请在报告页点击「存为 PDF」。');
+   if(c.formats&&!['buildLineup','exportLineup'].includes(a)){
+     if(!Array.isArray(c.formats)||c.formats.some(x=>!['html','doc','pptx','onepager','pdf'].includes(x)))throw new Error('文件联动自动导出支持 html / doc / pptx / onepager / pdf（其中 pdf 需桌面端）。');
+     if(c.formats.includes('pdf')&&!window.__ANYD_DESKTOP__?.renderHtmlToPdf)throw new Error('自动导出 PDF 需要使用本地 AnyD 桌面版；浏览器版请在报告页点击「存为 PDF」。');
+   }
    if(a==='setRuleset'&&WEB){throw new Error('分类口径只能由用户在工作台顶部「口径」里修改并应用为新版本，智小能不能代改');}if(a==='setRuleset'){assertRuleMutable();name(c.name,allRulesets(),'分类口径');}if(WEB&&!projectRulesReady()&&!['importData','result','listRulesets','setTheme'].includes(a))requireProjectRules();
-   if(a==='importData'||a==='importLibrary'){const files=a==='importData'?[].concat(c.files||[]):[c.file];if(!files.length||files.some(x=>!x||/[\\/]/.test(x)||x==='..'))throw new Error('请给出工作空间根目录内的文件名');for(const f of files){try{if(WEB)await WEB.fs.bytes(f);else warnings.push('连接工作文件夹后检查文件：'+f);}catch{throw new Error(`工作空间中读不到「${f}」`);}}warnings.push('文件已找到；具体列名和数据质量在导入时检查。');}
+   if(a==='importData'||a==='importLibrary'||a==='importEprel'){const files=a==='importData'||a==='importEprel'?[].concat(c.files||c.file||[]):[c.file];if(!files.length||files.some(x=>!x||/[\\/]/.test(x)||x==='..'))throw new Error('请给出工作空间根目录内的文件名');for(const f of files){try{if(WEB)await WEB.fs.bytes(f);else warnings.push('连接工作文件夹后检查文件：'+f);}catch{throw new Error(`工作空间中读不到「${f}」`);}}warnings.push('文件已找到；具体列名和数据质量在导入时检查。');}
+   if(a==='saveNpdConcept'){if(!c.name||!String(c.name).trim())throw new Error('请给出新品立项草案名称（name）');if(!c.seg||!String(c.seg).trim())throw new Error('请给出目标分类（seg）');}
+   if(a==='addWatchSite'){if(!c.url||!/^https?:\/\//i.test(String(c.url).trim()))throw new Error('addWatchSite 需要以 http:// 或 https:// 开头的 url');}
+   if(a==='ingestWebModels'){if(!(Array.isArray(c.models)&&c.models.length)&&!(typeof c.html==='string'&&c.html.trim())&&!(typeof c.text==='string'&&c.text.trim()))throw new Error('ingestWebModels 需要提供 html、text 或非空 models 数组');}
   }catch(e){bad(i,e.message);}
  }
  return {ok:errors.length===0,errors,warnings,dataSig:dataSig(),checked:commands.length};
@@ -198,7 +204,7 @@ async function validateBatch(commands){
 /* HTML 项目：主存储、队列、心跳与授权恢复。 */
 let WEB_SAVED_HANDLE=null,WEB_CONNECTING=false;
 const WEB_HANDLE_KEY=EMB?'anyd-html-export-dir-'+EMB.id:'anyd-html-v3-dir-'+NS;   // 2.9.0：按工作台位置各记各的文件夹
-function appSettings(){return {rulePolicy:RULE_POLICY?clone(RULE_POLICY):null,lib:clone(LIB),reports:clone(REPORTS),trash:clone(TRASH),lineups:clone(LINEUPS),lineupActive:LINEUP_ACTIVE,rulesets:clone(RULESETS),ruleset:RULESET&&RULESET.id,hideBuiltin:builtinHidden(),last:clone(STATE),market:CUR_MKT,unit:UNIT,btab:BT,reportSel:REPORT_SEL,boardFolder:BOARD_FOLDER,activeItem:ACTIVE_ITEM,tab:curTab(),importCheck:LAST_CHECK};}
+function appSettings(){return {rulePolicy:RULE_POLICY?clone(RULE_POLICY):null,lib:clone(LIB),reports:clone(REPORTS),trash:clone(TRASH),lineups:clone(LINEUPS),lineupActive:LINEUP_ACTIVE,npd:typeof NPD!=='undefined'?clone(NPD):null,rulesets:clone(RULESETS),ruleset:RULESET&&RULESET.id,hideBuiltin:builtinHidden(),last:clone(STATE),market:CUR_MKT,unit:UNIT,btab:BT,reportSel:REPORT_SEL,boardFolder:BOARD_FOLDER,activeItem:ACTIVE_ITEM,tab:curTab(),importCheck:LAST_CHECK};}
 /* 保存出错：任务队列先停住（已执行未保存的那一步留着待补存），轮询和心跳照常，心跳报 error。
    非冲突类错误自动重试 3 次（3、10、30 秒后）；冲突 / 写入权变化不自动重试，需要「重新载入已保存内容」。 */
 function webFault(e){if(!WEB)return;const w=WEB,msg=e.message||String(e);if(w.queue)w.queue.blocked=true;if(w.blocked&&w.error===msg)return;w.error=msg;w.blocked=true;w.save='error';updateLinkBtn();
@@ -215,9 +221,9 @@ function webSaved(p,s){if(!WEB)return;WEB.saved=Math.max(WEB.saved,s.epoch);if(s
 async function webFlush(force=false,retrying=false){const w=WEB;if(!w||w.restoring||w.busy||REPORT_DEPTH||(!force&&w.queue?.running))return;if(!retrying&&(w.blocked||w.queue?.blocked))throw new Error('项目保存异常，请在「工作文件夹」菜单里点「重新保存」');if(w.writing){await w.writing;return webFlush(force,retrying);}if(w.epoch<=w.saved&&w.dataEpoch<=w.dataSaved)return;const snapshot=webSnapshot();w.save='saving';updateFolderBtn();w.writing=w.project.commit(snapshot).then(p=>webSaved(p,snapshot));try{await w.writing;}finally{w.writing=null;}if(w.epoch>w.saved)return webFlush(force,retrying);}
 function webCacheSettings(settings){if(!EMB)return;for(const [k,v]of Object.entries(settings)){try{localStorage.setItem(LSP+k,JSON.stringify(v));}catch{}}}
 async function webRestore(settings,packed){const w=WEB;w.restoring=true;try{
- w.settings=clone(settings);RULE_POLICY=settings.rulePolicy?clone(settings.rulePolicy):null;webCacheSettings(settings);loadLib();loadReports();loadTrash();loadLineups();RULESETS=(settings.rulesets||[]).filter(rulesetValid);RULESET=activeRuleset();CUR_MKT=settings.market||'ALL';UNIT=settings.unit==='M'?'M':'auto';BT=settings.btab==='models'?'models':'table';BOARD_FOLDER=settings.boardFolder;REPORT_SEL=settings.reportSel||null;REPORT_LIVE=null;ACTIVE_ITEM=settings.activeItem||null;LAST_CHECK=settings.importCheck||null;
+ w.settings=clone(settings);RULE_POLICY=settings.rulePolicy?clone(settings.rulePolicy):null;webCacheSettings(settings);loadLib();loadReports();loadTrash();loadLineups();if(typeof loadNpd==='function')loadNpd();RULESETS=(settings.rulesets||[]).filter(rulesetValid);RULESET=activeRuleset();CUR_MKT=settings.market||'ALL';UNIT=settings.unit==='M'?'M':'auto';BT=settings.btab==='models'?'models':'table';BOARD_FOLDER=settings.boardFolder;REPORT_SEL=settings.reportSel||null;REPORT_LIVE=null;ACTIVE_ITEM=settings.activeItem||null;LAST_CHECK=settings.importCheck||null;
  if(packed){DS=decodePackedDataset(packed.meta,packed.bytes);prepare(DS);DATA_CONTENT_HASH=await AnyDVersion.data(packed.meta,packed.bytes);if(EMB)try{await idb.set(DSKEY,{n:DS.n,ym:DS.ym,cols:DS.cols,source:DS.source,report:DS.report});}catch{}}
- STATE=normCfg(settings.last||clone(DEFAULT));if(settings.theme)document.documentElement.dataset.theme=settings.theme;setLayout(settings.layout||'B');$('#rulesName').textContent=RULESET.name;afterDataChange();setBT(BT);updateReportCount();updateLineupCount();setTab(settings.tab==='overview'?'overview':settings.tab==='board'?'board':settings.tab==='report'?'report':settings.tab==='lineup'?'lineup':'explore');
+ STATE=normCfg(settings.last||clone(DEFAULT));if(settings.theme)document.documentElement.dataset.theme=settings.theme;setLayout(settings.layout||'B');$('#rulesName').textContent=RULESET.name;afterDataChange();setBT(BT);updateReportCount();updateLineupCount();setTab(settings.tab==='overview'?'overview':settings.tab==='board'?'board':settings.tab==='report'?'report':settings.tab==='lineup'?'lineup':settings.tab==='npd'?'npd':'explore');
  w.saved=w.epoch;w.dataSaved=w.dataEpoch;
  }finally{w.restoring=false;}}
 function decodePackedDataset(meta,bytes){const n=meta.n;if(!Number.isInteger(n)||n<1||n>10000000)throw new Error('数据行数不正确');const buf=bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength),T={i32:Int32Array,i32n:Int32Array,f32:Float32Array,f64:Float64Array,Uint8Array,Uint16Array,Int32Array},view=(e,o)=>{if(!T[e])throw new Error('数据编码不正确');return new T[e](buf,o,n);};const ds={n,ym:Int32Array.from(view('i32',meta.ym.off)),cols:{},source:meta.source,report:meta.report};for(const[k,c]of Object.entries(meta.cols)){if(c.kind==='cat')ds.cols[k]={kind:'cat',header:c.header,labels:c.labels,codes:Int32Array.from(view(c.enc,c.off))};else ds.cols[k]={kind:'num',header:c.header,vals:Float64Array.from(view(c.enc,c.off),x=>c.enc==='i32n'&&x===-2147483648?NaN:x)};}decodeRaw(ds,meta,view);return ds;}
@@ -252,7 +258,7 @@ async function webConnectInner(dir,opt={}){
   if(opt.mode==='new'&&!fresh)throw new Error('这个文件夹已有 AnyD 项目。请使用「打开已有项目」，或选择其他文件夹新建。');
   operationStage(1,'加载「'+dir.name+'」的数据…');await tick();
   const settings=fresh?null:await project.settings(),packed=fresh?null:await project.loadData();if(packed)decodePackedDataset(packed.meta,packed.bytes);
-  const peer=await fs.json('AnyD联动/anyd_heartbeat.json');if(peer?.desktop&&peer.status!=='offline'&&Date.now()-Date.parse(peer.at)<30000)throw new Error('桌面 App 正在使用这个工作文件夹，请先退出桌面版，或选择其他文件夹。');
+  const peer=await fs.json('AnyD联动/anyd_heartbeat.json');if(peer?.desktop&&!window.__ANYD_DESKTOP__?.isDesktop&&peer.status!=='offline'&&Date.now()-Date.parse(peer.at)<30000)throw new Error('桌面 App 正在使用这个工作文件夹，请先退出桌面版，或选择其他文件夹。');
   if(sharedLease){if(old.project.current.projectId!==project.current.projectId)throw new Error('磁盘上的项目编号已改变，请先关闭当前文件夹，再重新打开。');lease=old.lease;await lease.check();}
   else{lease=new R.WriterLease(fs,project.current.projectId,webToken(),webBrowserId());await lease.acquire();}
   if(old){if(!opt.discardChanges)await webFlush(true);oldSettings=webSettings();oldData=encodeDataset(DS);oldCounters={saved:old.saved,dataSaved:old.dataSaved,save:old.save};oldPaused=true;await webPause(old);webRequireIdle(old,true);}
@@ -298,7 +304,7 @@ function webStartPolling(w){const source='let t;onmessage=()=>{clearInterval(t);
 /* 每秒一次：写心跳（每 5 秒）+ 扫描队列。读写偶尔出错不停机，连续 5 次才在按钮上提示；写入权变化才停止写入 */
 function webTick(w){if(w.stopped||w.poll||WEB_CONNECTING)return;w.poll=(async()=>{try{if(Date.now()-w.lastPulse>=5000)await webPulse(w);await w.queue.scan();w.tickErrors=0;if(w.linkError){w.linkError='';updateLinkBtn();}}
  catch(e){if(/写入权/.test(e.message))return webFault(e);w.tickErrors++;if(w.tickErrors>=5&&!w.linkError){w.linkError=e.name==='NotAllowedError'?'文件夹授权已失效，请在「工作文件夹 → 故障处理」里点「重新允许访问文件夹」':'读写文件夹出错：'+e.message;updateLinkBtn();}}})().finally(()=>w.poll=null);}
-async function webPulse(w){if(w.stopped)return;await w.lease.pulse();w.lastPulse=Date.now();const t=w.queue?.list().find(t=>t.status==='running'),q=w.queue?.stats()||{};await w.fs.write('AnyD联动/anyd_heartbeat.json',{version:AnyDVersion.app,runtime:'html',desktop:false,instanceId:w.lease.token,at:new Date().toISOString(),status:w.blocked||w.queue?.blocked?'error':!projectRulesReady()?'setup':t?'busy':'ready',protocolMajor:4,rulePolicy:projectRulesReady()?'locked':'pending',ruleVersion:projectRulesReady()?(RULE_POLICY.version||1):undefined,ruleName:projectRulesReady()?RULE_POLICY.ruleset.name:undefined,error:w.error||undefined,projectId:w.project.current.projectId,revision:w.project.current.revision,dataSig:dataSig(),taskId:t?.id,completed:t?.completed,total:t?.steps.length,progress:t?.progress,etaSeconds:q.etaSeconds??undefined,queued:q.queued,lastScanAt:q.lastScanAt,rejected:q.rejected,lastRejected:q.lastRejected||undefined,visibility:document.visibilityState,note:document.hidden&&(t||q.queued)?'工作台页面在后台，任务照常执行，可能稍慢；页面不能关闭':undefined});}
+async function webPulse(w){if(w.stopped)return;await w.lease.pulse();w.lastPulse=Date.now();const t=w.queue?.list().find(t=>t.status==='running'),q=w.queue?.stats()||{};const isDesk=!!(window.__ANYD_DESKTOP__?.isDesktop);await w.fs.write('AnyD联动/anyd_heartbeat.json',{version:AnyDVersion.app,runtime:'html',desktop:isDesk,client:isDesk?'desktop':'browser',platform:isDesk?(window.__ANYD_DESKTOP__.platform||undefined):undefined,instanceId:w.lease.token,at:new Date().toISOString(),status:w.blocked||w.queue?.blocked?'error':!projectRulesReady()?'setup':t?'busy':'ready',protocolMajor:4,rulePolicy:projectRulesReady()?'locked':'pending',ruleVersion:projectRulesReady()?(RULE_POLICY.version||1):undefined,ruleName:projectRulesReady()?RULE_POLICY.ruleset.name:undefined,error:w.error||undefined,projectId:w.project.current.projectId,revision:w.project.current.revision,dataSig:dataSig(),taskId:t?.id,completed:t?.completed,total:t?.steps.length,progress:t?.progress,etaSeconds:q.etaSeconds??undefined,queued:q.queued,lastScanAt:q.lastScanAt,rejected:q.rejected,lastRejected:q.lastRejected||undefined,visibility:document.visibilityState,note:document.hidden&&(t||q.queued)?'工作台页面在后台，任务照常执行，可能稍慢；页面不能关闭':undefined});}
 /* 任务结束提醒：页面上弹提示；页面在后台时标签标题显示「✓ 任务完成」，切回来后恢复 */
 function webNotifyDone(tasks){const w=WEB;if(!w)return;w.seen=w.seen||new Map();const DONE={succeeded:'已完成',failed:'失败',cancelled:'已停止',interrupted:'已中断'};
  for(const t of tasks){const was=w.seen.get(t.id);w.seen.set(t.id,t.status);if(was==='running'&&DONE[t.status]){const msg=`智小能的任务「${t.label||t.id}」${DONE[t.status]}（${t.completed}/${t.steps.length} 步）`;toast(msg);if(document.hidden)w.doneTitle=(t.status==='succeeded'?'✓ 任务完成':'⚠ 任务'+DONE[t.status])+' · AnyD 多维数据分析工作台';}}}
@@ -574,9 +580,10 @@ async function init(){
   if(!$('#intro')?.hidden) await new Promise(r=>requestAnimationFrame(r));
   if(EMB&&ls.get('seeded',null)==null){ ls.set('lib',EMB.lib||{folders:[],items:[]}); ls.set('rulesets',EMB.rulesets||[]); if(EMB.ruleset) ls.set('ruleset',EMB.ruleset); if(EMB.reports) ls.set('reports',EMB.reports); if(EMB.hideBuiltin) ls.set('hideBuiltin',true); ls.set('market',EMB.market||'ALL'); if(EMB.state) ls.set('last',EMB.state); if(EMB.rulePolicy)ls.set('rulePolicy',EMB.rulePolicy); ls.set('seeded',1); }
   const th=ls.get('theme',null); if(th) document.documentElement.dataset.theme=th;
+  if(typeof syncDesktopTheme==='function') syncDesktopTheme();
   if(typeof loadAppZoom==='function') loadAppZoom();
   setIntroStatus('载入分析库、报告与对阵模型…');
-  loadLib(); loadReports(); updateReportCount(); loadTrash(); loadLineups();
+  loadLib(); loadReports(); updateReportCount(); loadTrash(); loadLineups(); if(typeof loadNpd==='function') loadNpd();
   if(typeof loadModelPhotos==='function') loadModelPhotos().catch(()=>{});
   RULESETS=(v=>Array.isArray(v)?v.filter(rulesetValid):[])(ls.get('rulesets',[]));
   CUR_MKT=(v=>typeof v==='string'&&v?v:'ALL')(ls.get('market','ALL'));
@@ -587,13 +594,44 @@ async function init(){
   if(window.GFK_LAYOUT) $('#layoutSw').hidden=true;
   wire(); observeBodyOverlays(); setLayout(ls.get('layout','B')); setBT(BT);
   let ds=null, autoConnected=false;
+  if(window.__ANYD_DESKTOP__?.isDesktop){
+    window.__ANYD_DESKTOP__.onWakeup?.(()=>{ if(WEB) webTick(WEB); });
+    window.__ANYD_DESKTOP_HOST__={
+      getState:()=>({
+        connected:!!WEB,
+        workspaceName:WEB?.dir?.name||null,
+        busy:!!(WEB_CONNECTING||WEB?.busy||WEB?.queue?.running||WEB?.queue?.list?.().some(t=>t.status==='running'||t.status==='queued')),
+        dirty:!!(WEB&&WEB.epoch>WEB.saved),
+        tab:typeof curTab==='function'?curTab():'explore',
+        dataSig:typeof dataSig==='function'?dataSig():'',
+        rulePolicy:projectRulesReady()?'locked':'pending',
+        status:WEB?(WEB.blocked||WEB.queue?.blocked?'error':!projectRulesReady()?'setup':WEB.busy?'busy':'ready'):'idle',
+      }),
+      openWorkspace:async req=>{
+        try{
+          if(WEB_CONNECTING||WEB?.busy||WEB?.queue?.running||WEB?.queue?.list?.().some(t=>t.status==='running'||t.status==='queued')){
+            return {ok:false,code:'WORKSPACE_BUSY',error:'当前工作文件夹正在执行导入或分析任务，暂不自动切换'};
+          }
+          if(WEB&&WEB.epoch>WEB.saved&&!req?.force){
+            return {ok:false,code:'WORKSPACE_BUSY',error:'当前工作文件夹有尚未保存的改动，暂不自动切换'};
+          }
+          const dir=window.__ANYD_DESKTOP__.wrapRoot(req.rootId,req.name);
+          await enterFolder(dir);
+          return {ok:true,switched:true,workspaceName:dir.name};
+        }catch(e){
+          return {ok:false,error:e?.message||String(e)};
+        }
+      },
+    };
+  }
   if(!EMB){
     try{
-      WEB_SAVED_HANDLE=window.__ANYD_DESKTOP__?.loadDirHandle?await window.__ANYD_DESKTOP__.loadDirHandle(WEB_HANDLE_KEY):await idb.get(WEB_HANDLE_KEY);
+      const pendingHandle=window.__ANYD_DESKTOP__?.getPendingWorkspace?await window.__ANYD_DESKTOP__.getPendingWorkspace():null;
+      WEB_SAVED_HANDLE=pendingHandle||(window.__ANYD_DESKTOP__?.loadDirHandle?await window.__ANYD_DESKTOP__.loadDirHandle(WEB_HANDLE_KEY):await idb.get(WEB_HANDLE_KEY));
       if(WEB_SAVED_HANDLE){
         const p=await WEB_SAVED_HANDLE.queryPermission({mode:'readwrite'});
         if(p==='granted'){
-          setIntroStatus('正在连接上次工作文件夹…');
+          setIntroStatus(pendingHandle?`正在连接工作文件夹「${pendingHandle.name}」…`:'正在连接上次工作文件夹…');
           await webConnect(WEB_SAVED_HANDLE,{auto:true});
           autoConnected=!!(WEB&&DS);
         }else updateLinkBtn();

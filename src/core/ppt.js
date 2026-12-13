@@ -2644,7 +2644,83 @@ function buildStrategyPptxBlob(rp, opt){
   return {blob: new Blob([res.bytes], {type: PPTX_MIME}), slides: res.slides, images: res.images};
 }
 
-const api = {PPTX_MIME, planLineupSlides, buildReportPptxBytes, buildReportPptxBlob, buildStrategyPptxBytes, buildStrategyPptxBlob, buildLineupPptxBytes, buildLineupPptxBlob, buildOverviewPptxBytes, buildOverviewPptxBlob};
+/* ============================== 新品布局立项卡 → 原生 16:9 PPTX ============================== */
+function buildNpdConceptPptxBytes(concept, ctx){
+  concept = concept || {};
+  ctx = ctx || {};
+  const appVer = ctx.appVer || (root.AnyDVersion && root.AnyDVersion.app) || '5.1.0';
+  const mediaList = [];
+  const evalRes = ctx.evalRes || { total: concept.score || 0, priceIndex: 100, medAsp: concept.targetAsp || 0, dims: [], verdict: '', gfkRivals: [], eprelRivals: [] };
+  const spec = ctx.spec || { tiers: {} };
+  const mCell = ctx.mCell || null;
+  const title = concept.name || '新品立项定义卡';
+  const subtitle = `${concept.market === 'ALL' || !concept.market ? '欧洲全市场' : concept.market} · ${concept.seg || ''} (${concept.fb || 'FS'}) · 价位带 ${concept.band || '主流'} · 目标均价 €${concept.targetAsp || '—'}`;
+  const footerLeft = `AnyD 新品布局（EU EPREL × GfK）· ${ctx.dataPeriod || ''} · ${ctx.syncSource || 'EPREL'}`;
+
+  const sb = makeSlideBuilder(mediaList);
+  addChrome(sb, { title, subtitle, footerLeft, footerRight: `AnyD v${appVer} · 1 / 1` });
+
+  // 顶部 4 KPI 卡片
+  const kpis = [
+    { label: '综合竞争力评分', val: `${evalRes.total} / 100`, sub: `价格指数 PI ${evalRes.priceIndex || 100}（品类均价 €${evalRes.medAsp || '—'}）` },
+    { label: '目标能效 / 耗电', val: `${concept.eec || '—'} 级`, sub: `${concept.kwh || '—'} kWh/年 · 噪音 ${concept.noise || '—'} dB` },
+    { label: '容积与外型尺寸', val: `${concept.vol || '—'} L`, sub: `${concept.heightMm || '—'}×${concept.widthMm || '—'}×${concept.depthMm || '—'} mm` },
+    { label: '细分机会白点分', val: mCell ? `${mCell.score} / 100` : '定向企划', sub: mCell ? `我方份额 ${mCell.ourShare}% · EPREL 竞品待上 ${mCell.rivalPlatforms} 平台` : (concept.benchmarkModel ? `对标：${concept.benchmarkModel}` : '基于 EPREL 标杆生成') },
+  ];
+  kpis.forEach((k, i) => {
+    sb.addRect(`NpdKpi_${i}`, {
+      x: inEmu(0.38 + i * 3.18), y: inEmu(1.24), w: inEmu(3.04), h: inEmu(1.06),
+      fill: i === 0 ? PALETTE.softBlue : 'FFFFFF', stroke: PALETTE.border, strokeW: 0.75, round: true, adj: 2500, padX: 0.12, padY: 0.08, valign: 'ctr',
+      paragraphs: [
+        { text: k.label, size: 9, color: PALETTE.muted, spaceAfter: 2 },
+        { text: k.val, size: 15.5, bold: true, color: i === 0 ? PALETTE.titleBlue : PALETTE.ink, spaceAfter: 2 },
+        { text: truncateVisual(k.sub, 34), size: 8.5, color: PALETTE.ink2 },
+      ],
+    });
+  });
+
+  // 左中：三档目标规格对比表 + 草案定档
+  const tF = spec.tiers?.floor || {}, tM = spec.tiers?.mainstream || {}, tH = spec.tiers?.flagship || {};
+  const specRows = [
+    ['方案档位', '能效', '年耗电', '噪音', '容积', '目标均价'],
+    ['守底线（GfK 中位）', tF.eec || '—', tF.kwh ? `${tF.kwh}kWh` : '—', tF.noise ? `${tF.noise}dB` : '—', tF.vol ? `${tF.vol}L` : '—', tF.targetAsp ? `€${tF.targetAsp}` : '—'],
+    ['主力对标（Top20%）', tM.eec || '—', tM.kwh ? `${tM.kwh}kWh` : '—', tM.noise ? `${tM.noise}dB` : '—', tM.vol ? `${tM.vol}L` : '—', tM.targetAsp ? `€${tM.targetAsp}` : '—'],
+    ['引领标杆（EPREL P90）', tH.eec || '—', tH.kwh ? `${tH.kwh}kWh` : '—', tH.noise ? `${tH.noise}dB` : '—', tH.vol ? `${tH.vol}L` : '—', tH.targetAsp ? `€${tH.targetAsp}` : '—'],
+    ['★ 本次立项定义', concept.eec || '—', concept.kwh ? `${concept.kwh}kWh` : '—', concept.noise ? `${concept.noise}dB` : '—', concept.vol ? `${concept.vol}L` : '—', concept.targetAsp ? `€${concept.targetAsp}` : '—'],
+  ];
+  sb.addTable('NpdSpecTbl', { x: inEmu(0.38), y: inEmu(2.44), w: inEmu(6.35), h: inEmu(2.22), colWidths: [2.05, 0.72, 0.92, 0.84, 0.86, 0.96], rows: specRows });
+
+  // 右中：直接对撞欧盟 EPREL 未上盘竞品表
+  const rivalRows = [
+    ['EPREL 未上盘竞品', '集团', '能效', '容积/噪音', '尺寸(mm)'],
+    ...(evalRes.eprelRivals && evalRes.eprelRivals.length
+      ? evalRes.eprelRivals.slice(0, 4).map(r => [truncateVisual(r.model, 18), r.group || '—', r.eec || '—', `${r.vol || '—'}L / ${r.noise || '—'}dB`, r.dims || '—'])
+      : [['暂无同品类未上盘竞品', '—', '—', '—', '—']]),
+  ];
+  sb.addTable('NpdRivalTbl', { x: inEmu(6.92), y: inEmu(2.44), w: inEmu(6.03), h: inEmu(2.22), colWidths: [1.85, 0.88, 0.62, 1.28, 1.40], rows: rivalRows });
+
+  // 底部：5 维评估条 + 立项结论与备注
+  const dimTxt = (evalRes.dims || []).map(d => `${d.label} ${d.score}分`).join('   ｜   ');
+  sb.addRect('NpdVerdict', {
+    x: inEmu(0.38), y: inEmu(4.84), w: inEmu(12.57), h: inEmu(1.96),
+    fill: 'F8FAFC', stroke: PALETTE.border, strokeW: 0.75, round: true, adj: 2500, padX: 0.16, padY: 0.12, valign: 't',
+    paragraphs: [
+      { text: '五维竞争力拆解与企划结论', size: 11, bold: true, color: PALETTE.titleBlue, spaceAfter: 5 },
+      { text: dimTxt || '—', size: 10, bold: true, color: PALETTE.ink, spaceAfter: 6 },
+      { text: '综合判断：' + truncateVisual(evalRes.verdict || '', 120), size: 10, color: PALETTE.ink, spaceAfter: 5 },
+      { text: '企划备注：' + truncateVisual(concept.notes || '无额外备注（建议结合 EPREL 竞品前置周期 2–6 个月倒排量产与渠道铺货节奏）', 130), size: 9.5, color: PALETTE.ink2 },
+    ],
+  });
+
+  return packagePptxSlides([sb.render()], mediaList, title, appVer);
+}
+
+function buildNpdConceptPptxBlob(concept, ctx){
+  const res = buildNpdConceptPptxBytes(concept, ctx);
+  return { blob: new Blob([res.bytes], { type: PPTX_MIME }), slides: res.slides, images: res.images };
+}
+
+const api = {PPTX_MIME, planLineupSlides, buildReportPptxBytes, buildReportPptxBlob, buildStrategyPptxBytes, buildStrategyPptxBlob, buildLineupPptxBytes, buildLineupPptxBlob, buildOverviewPptxBytes, buildOverviewPptxBlob, buildNpdConceptPptxBytes, buildNpdConceptPptxBlob};
 if(typeof module !== 'undefined' && module.exports) module.exports = api;
 else root.AnyDPPT = api;
 })(globalThis);

@@ -113,12 +113,14 @@ function afterDataChange(){
   if($('#btnRules')) $('#btnRules').hidden=!F('SEG');
   if(chart){ chart.dispose(); chart=null; }
   if(typeof markTabsDirty==='function') markTabsDirty();
+  if(typeof refreshNpdOnDataChange==='function') refreshNpdOnDataChange();
   updateBoardCount(); updateLineupCount();
   const active=typeof curActiveTab==='function'?curActiveTab():'explore';
   if(active==='board'){ if(typeof TAB_DIRTY!=='undefined') TAB_DIRTY.board=false; renderBoard(); }
   else if(active==='lineup'){ renderLineupTab(); }
   else if(active==='overview'){ if(typeof TAB_DIRTY!=='undefined') TAB_DIRTY.overview=false; renderOverviewTab(); }
   else if(active==='report'){ if(typeof TAB_DIRTY!=='undefined') TAB_DIRTY.report=false; if(typeof renderReportTab==='function') renderReportTab(); }
+  else if(active==='npd'){ if(typeof TAB_DIRTY!=='undefined') TAB_DIRTY.npd=false; if(typeof renderNpdTab==='function') renderNpdTab(); }
   else { render(); }
 }
 /* 使用说明：一屏看完 */
@@ -296,6 +298,7 @@ function rerenderAll(){
   else if(active==='lineup'){ renderLineupTab(); }
   else if(active==='overview'){ if(typeof TAB_DIRTY!=='undefined') TAB_DIRTY.overview=false; renderOverviewTab(); }
   else if(active==='report'&&typeof renderReportTab==='function'){ if(typeof TAB_DIRTY!=='undefined') TAB_DIRTY.report=false; renderReportTab(); }
+  else if(active==='npd'&&typeof renderNpdTab==='function'){ if(typeof TAB_DIRTY!=='undefined') TAB_DIRTY.npd=false; renderNpdTab(); }
 }
 const safeName=s=>String(s||'chart').replace(/[\\/:*?"<>|]/g,'_').slice(0,80);
 function download(url,name){ const a=document.createElement('a'); a.href=url; a.download=name; document.body.appendChild(a); a.click(); a.remove(); }
@@ -328,7 +331,7 @@ const APP_ZOOM_MIN=0.6, APP_ZOOM_MAX=1.5, APP_ZOOM_STEP=0.1;
 let APP_ZOOM={mode:'manual', factor:1, applied:1};
 const CONTENT_ZOOM_MIN=0.5, CONTENT_ZOOM_MAX=1.6, CONTENT_ZOOM_STEP=0.1;
 const CONTENT_ZOOM={};
-const CONTENT_ZOOM_NAMES={lineup:'对阵内容',explore:'分析内容',board:'看板内容',report:'报告内容',overview:'大盘内容'};
+const CONTENT_ZOOM_NAMES={lineup:'对阵内容',explore:'分析内容',board:'看板内容',report:'报告内容',overview:'大盘内容',npd:'新品布局内容'};
 let LAST_POINTER_TARGET=null;
 let ZOOM_RESIZE_T=null;
 let WHEEL_ZOOM_RAF=0, WHEEL_APP_DELTA=0, WHEEL_CONTENT_DELTA=0, WHEEL_CONTENT_ZONE=null, ZOOM_SAVE_T=0, ZOOMING_T=0;
@@ -367,6 +370,10 @@ function getContentZoomEl(tab){
     const ov=$('#overviewView');
     return ov&&ov.querySelector?ov.querySelector('.ov-stage'):null;
   }
+  if(t==='npd'){
+    const nv=$('#npdView');
+    return nv&&nv.querySelector?nv.querySelector('.npd-stage'):null;
+  }
   return null;
 }
 function resolveContentZoomZone(target){
@@ -380,6 +387,7 @@ function resolveContentZoomZone(target){
   if(tab==='board') return target.closest('#boardGrid')?'board':null;
   if(tab==='report') return target.closest('#rvBody')?'report':null;
   if(tab==='overview') return target.closest('#overviewView .ov-stage')?'overview':null;
+  if(tab==='npd') return target.closest('#npdView .npd-stage')?'npd':null;
   return null;
 }
 function computeAutoZoom(){
@@ -401,6 +409,7 @@ function resizeVisibleCharts(){
   if(typeof REPORT_CHARTS!=='undefined'&&REPORT_CHARTS) REPORT_CHARTS.forEach(c=>c&&c.resize&&c.resize());
   if(typeof LINEUP_PK_CHART!=='undefined'&&LINEUP_PK_CHART&&!LINEUP_PK_CHART.isDisposed()) LINEUP_PK_CHART.resize();
   if(typeof resizeOverviewCharts==='function') resizeOverviewCharts();
+  if(typeof resizeNpdCharts==='function') resizeNpdCharts();
   if(typeof syncLineupXBar==='function') syncLineupXBar();
 }
 function syncZoomBtn(){
@@ -585,6 +594,7 @@ function curActiveTab(){
   if($('#board')&&!$('#board').hidden) return 'board';
   if($('#reportView')&&!$('#reportView').hidden) return 'report';
   if($('#lineupView')&&!$('#lineupView').hidden) return 'lineup';
+  if($('#npdView')&&!$('#npdView').hidden) return 'npd';
   return 'explore';
 }
 const HIST_ADAPTERS={};
@@ -652,6 +662,12 @@ function syncGlobalUndoBar(){
 }
 
 /* ---------- 统一外观主题切换 + 工作区菜单（#btnMore）+ 全局 ⌘K 命令面板 ---------- */
+function syncDesktopTheme(){
+  const root=document.documentElement;
+  const t=root&&root.dataset&&root.dataset.theme;
+  const resolved=t==='dark'||t==='light'?t:(typeof matchMedia==='function'&&matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light');
+  window.__ANYD_DESKTOP__?.notifyTheme?.(resolved);
+}
 function setAppTheme(mode){
   const root=document.documentElement;
   if(mode==='auto'||!mode){
@@ -661,6 +677,7 @@ function setAppTheme(mode){
     root.dataset.theme=mode==='dark'?'dark':'light';
     ls.set('theme',root.dataset.theme);
   }
+  syncDesktopTheme();
   rerenderAll();
 }
 function openWorkspaceMenu(anchor,toggleFsFn,isFsFn){
@@ -691,7 +708,7 @@ function openCommandPalette(){
   shell.classList.remove('xl','card-sheet','lu-cal-sheet','lu-photo-sheet');
   shell.classList.add('cmdk-box');
   const items=[];
-  [['overview','大盘 · 国家与区域故事板'],['explore','分析 · 多维图表与型号榜'],['board','看板 · 主题卡片墙'],['report','报告 · 三层自动总结'],['lineup','对阵 · 价格矩阵与参数 PK']].forEach(([t,l])=>{
+  [['overview','大盘 · 国家与区域故事板'],['explore','分析 · 多维图表与型号榜'],['board','看板 · 主题卡片墙'],['report','报告 · 三层自动总结'],['lineup','对阵 · 价格矩阵与参数 PK'],['npd','新品 · EU EPREL 雷达与新品定义']].forEach(([t,l])=>{
     items.push({grp:'切换板块',label:l,sub:t,keys:l+' '+t,run:()=>setTab(t)});
   });
   if(DS&&mktCol()){
@@ -716,6 +733,9 @@ function openCommandPalette(){
   });
   items.push(
     {grp:'快捷操作',label:'导入新数据（Excel / CSV）',sub:'导入',keys:'导入 excel csv 数据',run:()=>$('#btnImport')?.click()},
+    {grp:'快捷操作',label:'新品布局 · 导入 EPREL 或配置盯盘规则',sub:'EPREL',keys:'新品 eprel 欧盟 能源 备案 盯盘 预警',run:()=>{ setTab('npd'); if(typeof openNpdConfigModal==='function') openNpdConfigModal(); }},
+    {grp:'快捷操作',label:'新品布局 · 刷新关注竞品网站与新品雷达',sub:'刷新',keys:'刷新 竞品 网站 官网 电商 摘取 新品',run:()=>{ setTab('npd'); if(typeof refreshAllNpdSources==='function') refreshAllNpdSources(); }},
+    {grp:'快捷操作',label:'新品布局 · 管理关注竞品网站通道',sub:'关注网站',keys:'关注 网站 竞品 官网 电商 url',run:()=>{ if(typeof NPD_UI!=='undefined') NPD_UI.subtab='sites'; setTab('npd'); if(typeof renderNpdTab==='function') renderNpdTab(); }},
     {grp:'快捷操作',label:'数据概况与导出带数据工作台',sub:'数据',keys:'数据 模板 转发',run:openInfo},
     {grp:'快捷操作',label:'切换深色 / 浅色外观',sub:'主题',keys:'主题 深色 浅色 dark light',run:()=>{ const d=document.documentElement.dataset.theme==='dark'; setAppTheme(d?'light':'dark'); }},
     {grp:'快捷操作',label:'重置缩放为 100%',sub:'⌘0',keys:'缩放 zoom 100%',run:()=>{ setAppZoom(1,'manual',{announce:true}); setContentZoom(curActiveTab(),1,{announce:false}); }},
@@ -814,7 +834,7 @@ function wire(){
   document.addEventListener('fullscreenchange',onFsChange);
   document.addEventListener('webkitfullscreenchange',onFsChange);
   if($('#btnTheme')) $('#btnTheme').onclick=()=>{ const root=document.documentElement; const dark=root.dataset.theme?root.dataset.theme==='dark':matchMedia('(prefers-color-scheme: dark)').matches; setAppTheme(dark?'light':'dark'); };
-  try{ matchMedia('(prefers-color-scheme: dark)').addEventListener('change',()=>rerenderAll()); }catch(e){}
+  try{ matchMedia('(prefers-color-scheme: dark)').addEventListener('change',()=>{ syncDesktopTheme(); rerenderAll(); }); }catch(e){}
   $('.modal-x').onclick=closeModal;
   $('#modal').onclick=e=>{ if(e.target.id==='modal') closeModal(); };
   document.addEventListener('keydown',e=>{

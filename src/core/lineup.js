@@ -1176,7 +1176,44 @@ function matchPhotoFilename(filename, candidates){
 function buildSeriesCard(item, rowMap, enrichFn, photoFn){
   const memberNames = (item.members && item.members.length ? item.members : [item.model]).filter(Boolean);
   const found = memberNames.map(m => rowMap.get(m)).filter(Boolean);
-  if(!found.length) return null;
+  if(!found.length){
+    if(item.virtual && typeof item.virtual === 'object'){
+      const v = item.virtual;
+      const seg = v.seg || 'Combi60', segg = v.segg || 'BM', fb = v.fb || 'FS';
+      const attr = {
+        BRAND: v.brand || v.group || 'EPREL', GROUPF: v.group || 'other', SEG: seg, SEGG: segg, FB: fb,
+        WIDTH: v.width ? (v.width > 200 ? v.width / 10 : v.width) : null,
+        HEIGHT: v.height ? (v.height > 300 ? v.height / 10 : v.height) : null,
+        DEPTH: v.depth ? (v.depth > 200 ? v.depth / 10 : v.depth) : null,
+        VOL: v.vol || null, EEC: v.eec || '',
+      };
+      return {
+        id: item.id || ('lu_virt_' + (v.model || 'eprel')),
+        repModel: v.model || item.name || 'EPREL',
+        members: [v.model || item.name || 'EPREL'],
+        displayName: item.name || v.model || 'EPREL',
+        customName: item.name || '',
+        brand: attr.BRAND,
+        group: attr.GROUPF,
+        seg, segg, fb,
+        u: 0, e: NaN, asp: Number.isFinite(+v.asp) && +v.asp > 0 ? +v.asp : 699,
+        share: 0, eshare: NaN, gr: NaN, egr: NaN, isNew: true, shareChg: NaN, eshareChg: NaN, pidx: NaN,
+        rankU: null, rankE: null,
+        vol: Number.isFinite(+v.vol) ? Math.round(+v.vol) : null,
+        eec: v.eec || '',
+        dims: formatDimsMm(attr),
+        dimsCompact: formatDimsCompact(attr),
+        launchYm: '未上盘',
+        wireframe: buildWireframeSpec({seg, segg, fb, attr}),
+        features: [v.noise ? `${v.noise}dB` : '', v.kwh ? `${v.kwh}kWh` : ''].filter(Boolean),
+        attr,
+        image: item.image || null,
+        badge: v.badge || 'EPREL 未上盘',
+        isVirtual: true,
+      };
+    }
+    return null;
+  }
   found.sort((a, b) => (b.u || 0) - (a.u || 0));
   const rep = found[0];
   const u = found.reduce((s, r) => s + (r.u || 0), 0);

@@ -1,24 +1,23 @@
-# AnyD 多维数据分析工作台 · GfK（v5.1.0）
+# AnyD 多维数据分析工作台 · GfK（v5.2.0）
 
-**AnyD for GfK** 是一套面向家电 GfK 零售监测数据的**零安装、纯离线、全链路多维数据分析工作台**（支持浏览器单文件 HTML 版与 Windows / macOS Electron 桌面端，并可与智小能 AI 技能双向联动）。
+**AnyD for GfK** 是一套面向家电 GfK 零售监测数据的**零安装、纯离线、全链路多维数据分析工作台**（支持浏览器单文件 HTML 版与 Windows / macOS Electron 桌面端，并可与智小能 AI 技能及 `agent-browser` 双向联动）。
 
-> 维护人：**陈贇豪**（工号：`20022510`） · 当前版本：**v5.1.0** · 架构详解见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+> 维护人：**陈贇豪**（工号：`20022510`） · 当前版本：**v5.2.0** · 架构详解见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 
 ---
 
-## 一、v5.1.0 核心特性
+## 一、v5.2.0 核心特性
 
-- **2.0 秒「艺术 × 科技」交互开屏 + 后台静默预热**
-  - 开场融合流体极光绸带、三环雷达、激光扫描、四角锁角准星与 `HAIER` 科技描边背景，支持鼠标 3D 景深视差与点击能量涟漪，退场后自动释放监听，零残留开销。
-  - 在 2.0 秒开屏窗口内分帧后台预热数据签名、主力型号排名缓存、欧洲/全球地理轮廓、国家大盘汇总及 861 KB 离线 Excel 解析引擎，进入工作台即刻丝滑响应。
-- **全工程极速流畅度与精工 GPU 动效**
-  - 消除根级 `body:has(...)` 重排陷阱与首屏双倍计算；5 大板块启用脏标记缓存（未改数据时切页零重建）与多图表分帧懒挂载；滚轮缩放走单帧 `requestAnimationFrame` 合批。
-  - 五大板块前 8 张核心卡片启用 24ms 精工微错峰进场（`460ms` 自动回收类名，同页筛选与微调绝不重弹），搭配浅色冷石灰 / 深海军暗色双主题及顶栏 GPU 滑动切换胶囊。
-- **产品对阵页全面升级**
-  - 画板内独立双向真冻结（列头不透明贴顶、价位带贴左、左上角「价格档」表头永不遮挡），紧凑双层工具栏，网页端精致微浮雕纸卡，支持 8 维度自由切换、3D 嵌套表头与跨板块深链互通。
-  - 导出 PPT 与 16:9 PNG 预览彻底极简透明化，仅保留产品实物图/线框与纯文字框，单页自适应最低压至 `3pt` 可编辑原生 PowerPoint 对象。
-- **市场引领策略报告**
-  - 内置确定性算法与四道验算闭环，支持输出高管一页纸、完整 HTML 交互报告与 16:9 原生 PPTX。
+- **新增第 6 核心板块「新品布局（NPD Radar）」：EU EPREL 雷达 · 关注竞品网站 · 辅助新品定义**
+  - **多源新品采集与自动对撞**：支持欧盟 EPREL 官方 Public API 增量同步（桌面端免 CORS、密钥仅落盘本机 `userData` `0600`）、免密钥拖拽导入官网 CSV/JSON/XLSX，以及**「关注网站」竞品通道**（预置 14 个欧洲品牌官网与主流零售电商 + 自定义任意 URL），桌面端原生接入 **`agent-browser` CLI 技能**与双模合规抓取（HTTP+JSON-LD 优先，SPA 降级隐藏窗口，遇人机验证自动中止），自动与当前 GfK 数据库做三级型号对撞，仅将库中无相同型号的新品跨源合并入池。
+  - **6 类主动盯盘预警**：自动监控竞品高能效/超静音突袭、同宽段 P90/P10 标杆突破、单集团密集换代潮、我方防御空白、盯盘款正式登陆 GfK 以及官网/电商首发上新，联动顶栏未读角标、24h 自动巡检与桌面端系统原生通知。
+  - **机会白点矩阵 & 辅助定义新品**：8×8 透明评分热力矩阵联动「守底线 / 主力对标 / 引领标杆」三档参数建议与实时 5 维竞争力雷达，支持多方案草案保存、16:9 新品立项卡原生 PPTX 导出、以及将未上盘竞品/草案以虚拟卡形式送入「对阵」模拟卡位（不污染真实 GfK 销量）。
+- **精密仪控科技风（Precision Telemetry）& 全链路流畅度升级**
+  - 航空冷白 / 深空黑曜双主题与 Electron 零闪烁主题启动，高频检索输入防抖、`content-visibility: auto` 离屏渲染跳过、rAF 合批 ResizeObserver 与 ECharts 渐进渲染优化。
+- **智小能 × 本地桌面端双模联动增强**
+  - 新增本地回环安全桥接（`127.0.0.1` + Bearer Token + 45ms `fs.watch` 瞬时唤醒）、CLI `--workspace` 静默切区、原生无头 PDF 导出（`formats:["pdf"]`），并新增 `importEprel` / `addWatchSite` / `ingestWebModels` / `listNpdRadar` / `saveNpdConcept` 联动指令。
+- **开屏预热、产品对阵与市场引领策略报告**
+  - 保留 2.0 秒「艺术 × 科技」交互开屏与后台静默预热、对阵双向真冻结与极简透明 16:9 PPTX 导出、以及确定性四道验算的市场引领策略报告。
 
 ---
 
@@ -29,11 +28,11 @@
 无需配置浏览器权限，适合日常本地分析与多文件夹管理：
 
 1. **Windows 安装或解压运行**
-   - **安装版**（`AnyD-Setup-5.1.0-x64.exe`）：免管理员权限安装至当前用户目录，自动创建桌面快捷方式。
-   - **绿色便携版**（`AnyD-Portable-5.1.0-win-x64.zip`）：解压后直接双击 `AnyD.exe` 运行；如需把配置存在程序目录而非 `%APPDATA%`，在 `AnyD.exe` 同级目录新建空文件 `portable.flag` 或空文件夹 `data` 即可。
+   - **安装版**（`AnyD-Setup-5.2.0-x64.exe`）：免管理员权限安装至当前用户目录，自动创建桌面快捷方式。
+   - **绿色便携版**（`AnyD-Portable-5.2.0-win-x64.zip`）：解压后直接双击 `AnyD.exe` 运行；如需把配置存在程序目录而非 `%APPDATA%`，在 `AnyD.exe` 同级目录新建空文件 `portable.flag` 或空文件夹 `data` 即可。
    - 若首次启动触发 Windows SmartScreen 提示「Windows 已保护你的电脑」，点击 **更多信息 → 仍要运行**。
 2. **macOS 安装与运行（Apple Silicon / Intel）**
-   - 打开对应的镜像文件（Apple Silicon M 芯片选 `AnyD-5.1.0-mac-arm64.dmg`，Intel 芯片选 `AnyD-5.1.0-mac-x64.dmg`），将 `AnyD.app` 拖入「应用程序（Applications）」。
+   - 打开对应的镜像文件（Apple Silicon M 芯片选 `AnyD-5.2.0-mac-arm64.dmg`，Intel 芯片选 `AnyD-5.2.0-mac-x64.dmg`），将 `AnyD.app` 拖入「应用程序（Applications）」。
    - 若因未配置 Apple Developer 公证证书首次打开弹出「无法验证开发者 / 已损坏」提示：可在访达右键点击 `AnyD.app` 选择 **打开**，或在终端执行 `xattr -cr /Applications/AnyD.app` 后正常双击启动。
    - 本地源码运行/自打包（需 Node.js 20+ 与 Python 3）：进入 `desktop/` 执行 `npm install && npm start` 即可直接以原生 Mac 应用启动测试，或运行 `bash desktop/scripts/build-mac.sh` 打出 `.dmg`。
 3. **自动恢复工作文件夹**
@@ -41,7 +40,7 @@
 
 ### 方式 2：浏览器离线单文件 HTML 版
 
-1. 使用新版 **Microsoft Edge** 或 **Google Chrome** 直接双击打开单文件产物 `AnyD工作台_v5.1.0.html`（或构建包内的 `scripts/anyd_app.html`）。
+1. 使用新版 **Microsoft Edge** 或 **Google Chrome** 直接双击打开单文件产物 `AnyD工作台_v5.2.0.html`（或构建包内的 `scripts/anyd_app.html`）。
 2. **工作文件夹模式 vs 示例模式**
    - 点击 **「选择工作文件夹…」**：绑定本地工作目录，所有数据、分类口径、看板、报告与产品图库均自动落盘保存；并开启 **智小能 AI 联动**。
    - 点击 **「先看示例数据」**：进入内置虚构数据集直接预览全部图表与功能（改动仅留存内存，关闭页面不保存）。
@@ -110,7 +109,7 @@
 
 ```text
 anyd-dev/
-├─ VERSION                     唯一版本源（当前 5.1.0），通过 bump 同步全仓
+├─ VERSION                     唯一版本源（当前 5.2.0），通过 bump 同步全仓
 ├─ README.md                   使用说明与开发手册（本文件）
 ├─ docs/ARCHITECTURE.md        核心引擎与数据流架构说明
 ├─ src/
@@ -139,7 +138,7 @@ python3 tools/build.py verify                    # 构建 + CSS 规范（禁 bod
 python3 tools/build.py desktop-sync              # 同步构建单文件 HTML 到 desktop/app/anyd_app.html
 python3 tools/build.py deploy                    # 备份并部署到 ../.agents/skills/anyd-gfk-html
 python3 tools/build.py pack                      # 生成发布压缩包 dist/anyd-gfk-skill_html_v<VERSION>.zip
-python3 tools/build.py bump 5.1.0                # 同步版本号到 VERSION / versioning.js / get_app.py / SKILL.md / desktop
+python3 tools/build.py bump 5.2.0                # 同步版本号到 VERSION / versioning.js / get_app.py / SKILL.md / desktop
 ```
 
 ### Windows & macOS 桌面端自动构建

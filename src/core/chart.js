@@ -80,10 +80,12 @@ function chartSpec(res,T,mini){
   if(sp&&sp.option){
     const o0=sp.option;
     if(o0.animation===undefined) o0.animation=true;
-    if(o0.animationDuration===undefined) o0.animationDuration=240;
-    if(o0.animationDurationUpdate===undefined) o0.animationDurationUpdate=200;
+    if(o0.animationDuration===undefined) o0.animationDuration=200;
+    if(o0.animationDurationUpdate===undefined) o0.animationDurationUpdate=160;
     if(!o0.animationEasing) o0.animationEasing='cubicOut';
-    if(o0.animationThreshold===undefined) o0.animationThreshold=1200;
+    if(o0.animationThreshold===undefined) o0.animationThreshold=1000;
+    if(o0.hoverLayerThreshold===undefined) o0.hoverLayerThreshold=2000;
+    if(Array.isArray(o0.series)) o0.series.forEach(s=>{ if(s&&(s.type==='scatter'||s.type==='bar'||s.type==='line')&&s.progressive===undefined){ s.progressive=800; s.progressiveThreshold=1500; } });
   }
   if(!b||!sp||!sp.option) return sp;
   const o=sp.option, dy=mini?16:20, bump=x=>{ if(x&&typeof x.top==='number') x.top+=dy; else if(x&&x.top==null) x.top=(mini?40:60)+dy; };
@@ -1114,10 +1116,10 @@ function chartSpecCore(res,T,mini){
     const panelX={type:'value',gridIndex:1,splitNumber:3,axisLabel:{color:T.muted,fontSize:fs,formatter:axisFmt(ov.kind),hideOverlap:true},splitLine:{lineStyle:{color:T.grid}},axisLine:{show:false},axisTick:{show:false},boundaryGap:ovChg?['14%','14%']:[0,'18%']};
     const panelY=Object.assign({},catAxis,{gridIndex:1,axisLabel:{show:false},axisLine:{show:ovChg,onZero:true,lineStyle:{color:T.axis}}});
     return {type,horiz,NX,option:{textStyle,tooltip,legend,axisPointer:{link:[{yAxisIndex:'all'}]},
-      grid:[{left:8,right:'35%',top,bottom:6,containLabel:true},{left:'69%',right:mini?30:46,top,bottom:6,containLabel:true}],
+      grid:[{left:8,right:'37%',top,bottom:6,containLabel:true},{left:'70%',right:mini?30:46,top,bottom:6,containLabel:true}],
       xAxis:[valAxis,panelX],yAxis:[catAxis,panelY],series:out}};
   }
-  return {type,horiz,NX,option:{animation:true,animationDuration:240,animationDurationUpdate:200,animationEasing:'cubicOut',animationThreshold:1200,textStyle,tooltip,legend,
+  return {type,horiz,NX,option:{animation:true,animationDuration:200,animationDurationUpdate:160,animationEasing:'cubicOut',animationThreshold:1000,hoverLayerThreshold:2000,textStyle,tooltip,legend,
     grid:{left:8,right:endLab?84:(horiz?48:20),top,bottom:6,containLabel:true},
     xAxis:horiz?valAxis:catAxis,yAxis:horiz?catAxis:(valAxis2?[valAxis,valAxis2]:valAxis),series:out}};
 }

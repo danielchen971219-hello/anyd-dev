@@ -293,11 +293,11 @@ function navigateWithContext(tab,ctx){
   return true;
 }
 /* ============================== 看板页：一个文件夹一页 ============================== */
-const TAB_DIRTY={explore:false,board:true,report:true,lineup:true,overview:true};
-const TAB_RENDERED={explore:true,board:false,report:false,lineup:false,overview:false};
-const TAB_VIEW_MAP={explore:'#explore',board:'#board',report:'#reportView',lineup:'#lineupView',overview:'#overviewView'};
+const TAB_DIRTY={explore:false,board:true,report:true,lineup:true,overview:true,npd:true};
+const TAB_RENDERED={explore:true,board:false,report:false,lineup:false,overview:false,npd:false};
+const TAB_VIEW_MAP={explore:'#explore',board:'#board',report:'#reportView',lineup:'#lineupView',overview:'#overviewView',npd:'#npdView'};
 function markTabsDirty(tabs){
-  (tabs||['board','report','lineup','overview']).forEach(t=>{ if(t in TAB_DIRTY) TAB_DIRTY[t]=true; });
+  (tabs||['board','report','lineup','overview','npd']).forEach(t=>{ if(t in TAB_DIRTY) TAB_DIRTY[t]=true; });
 }
 function syncTabIndicator(instant){
   const ind=$('#tabIndicator'); if(!ind||!ind.style) return;
@@ -315,13 +315,14 @@ function resizeTabCharts(t){
   else if(t==='report'){ if(typeof REPORT_CHARTS!=='undefined') REPORT_CHARTS.forEach(c=>c&&!c.isDisposed?.()&&c.resize()); }
   else if(t==='lineup'){ if(typeof LINEUP_PK_CHART!=='undefined'&&LINEUP_PK_CHART&&!LINEUP_PK_CHART.isDisposed?.()) LINEUP_PK_CHART.resize(); if(typeof syncLineupXBar==='function') syncLineupXBar(); }
   else if(t==='overview'&&typeof resizeOverviewCharts==='function'){ resizeOverviewCharts(); }
+  else if(t==='npd'&&typeof resizeNpdCharts==='function'){ resizeNpdCharts(); }
 }
 function setTab(t){
   if(WEB&&!projectRulesReady()&&!WEB.restoring&&t!=='explore'){openProjectRules();return;}
   if(t!=='lineup'&&LINEUP_PRESENT) setLineupPresent(false);
   if(t!=='overview'&&typeof setOverviewPresent==='function'&&typeof OV!=='undefined'&&OV.present) setOverviewPresent(false);
   $$('.tab').forEach(b=>b.classList.toggle('on',b.dataset.tab===t));
-  $('#explore').hidden=t!=='explore'; $('#board').hidden=t!=='board'; $('#reportView').hidden=t!=='report'; $('#lineupView').hidden=t!=='lineup'; $('#overviewView').hidden=t!=='overview';
+  $('#explore').hidden=t!=='explore'; $('#board').hidden=t!=='board'; $('#reportView').hidden=t!=='report'; $('#lineupView').hidden=t!=='lineup'; $('#overviewView').hidden=t!=='overview'; if($('#npdView')) $('#npdView').hidden=t!=='npd';
   syncTabIndicator(false);
   const viewEl=$(TAB_VIEW_MAP[t]);
   if(viewEl&&viewEl.classList){
@@ -339,6 +340,7 @@ function setTab(t){
     else if(t==='report') renderReportTab();
     else if(t==='lineup') renderLineupTab();
     else if(t==='overview') renderOverviewTab();
+    else if(t==='npd'&&typeof renderNpdTab==='function') renderNpdTab();
     else setTimeout(()=>chart&&chart.resize(),0);
   }
   if(typeof APP_ZOOM!=='undefined'&&APP_ZOOM.mode==='auto'&&typeof applyAppZoom==='function'){
