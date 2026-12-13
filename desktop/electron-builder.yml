@@ -43,12 +43,9 @@ mac:
   gatekeeperAssess: false
   target:
     - target: dmg
-      arch:
-        - arm64
-        - x64
 dmg:
   artifactName: AnyD-${version}-mac-${arch}.${ext}
-  title: AnyD ${version}
+  title: AnyD ${version} (${arch})
   contents:
     - x: 140
       y: 170

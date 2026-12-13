@@ -148,7 +148,23 @@ jobs:
             unset CSC_LINK CSC_KEY_PASSWORD
             export CSC_IDENTITY_AUTO_DISCOVERY=false
           fi
-          npm run dist:mac
+          npm run prepare
+          build_arch() {
+            local arch="$1"
+            for attempt in 1 2; do
+              if npx electron-builder --mac "--${arch}" --config electron-builder.yml --publish never; then
+                return 0
+              fi
+              echo "DMG packaging failed for ${arch} (attempt ${attempt}), detaching any stale AnyD volumes before retry..."
+              for vol in /Volumes/AnyD*; do
+                [ -e "$vol" ] && hdiutil detach -force "$vol" || true
+              done
+              sleep 3
+            done
+            return 1
+          }
+          build_arch arm64
+          build_arch x64
 
       - name: Generate macOS SHA-256 checksums
         working-directory: desktop/dist
