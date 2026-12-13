@@ -985,17 +985,21 @@ function chartSpecCore(res,T,mini){
           label:{show:!labOff,position:'inside',color:'#fff',fontSize:mini?9:10,textShadowColor:'rgba(0,0,0,.45)',textShadowBlur:2,formatter:p=>lab(p.value[2])},labelLayout:{hideOverlap:true}},
         ...(hasE?[{type:'scatter',name:'量占比（虚线圈）',data:ring,z:3,itemStyle:{color:'rgba(0,0,0,0)',borderColor:T.ink2,borderType:'dashed',borderWidth:1.2},emphasis:{scale:false},silent:false}]:[])]}};
   }
-  if(type==='bubble'){   // 气泡：横轴份额、纵轴同比增长，气泡大小 = 数值
+  if(type==='bubble'){   // 气泡：横轴份额、纵轴同比增长，气泡大小 = 数值；支持鼠标框选批量进对阵
     const B=res.bub, xk=B.xKind, mx=Math.max(...B.size.map(v=>Number.isFinite(v)?v:0))||1;
     const data=xs.map((l,a)=>({name:l,_a:a,value:[B.x[a],B.gr[a],B.size[a]],symbolSize:Number.isFinite(B.size[a])&&B.size[a]>0?Math.max(8,Math.sqrt(B.size[a]/mx)*(mini?40:64)):0,
       itemStyle:{color:l===OTHER?T.other:(hl&&String(l).toLowerCase()===hl?T.s[1]:T.s[0]),opacity:0.72,borderColor:T.surface,borderWidth:1}})).filter(d=>Number.isFinite(d.value[0])&&Number.isFinite(d.value[1]));
-    return {type,NX,option:{textStyle,
+    const brushCfg=!mini?{
+      brush:{xAxisIndex:0,yAxisIndex:0,brushType:'rect',throttleType:'debounce',throttleDelay:160,outOfBrush:{colorAlpha:0.2}},
+      toolbox:{show:true,right:12,top:0,feature:{brush:{type:['rect','clear'],title:{rect:'鼠标框选一批项（可送对阵/筛选）',clear:'清除框选'}}}},
+    }:{};
+    return {type,NX,brushable:!mini,option:Object.assign({textStyle,
       tooltip:Object.assign({trigger:'item',formatter:p=>`<div class="tt-h">${esc(p.name)}</div>`+row(T.s[0],fmt(p.value[0],xk),B.xLabel)+row(T.s[2],fmt(p.value[1],'gr'),B.yLabel)+row(T.other,fmt(p.value[2],M.fmt,true),M.label)},ttBase),
-      grid:{left:12,right:80,top:24,bottom:30,containLabel:true},
+      grid:{left:12,right:80,top:mini?24:34,bottom:30,containLabel:true},
       xAxis:{type:'value',name:B.xLabel,max:v=>v.max+(v.max-Math.min(v.min,0))*0.06,nameLocation:'middle',nameGap:26,nameTextStyle:{color:T.muted,fontSize:fs},scale:xk!=='pct',axisLabel:{color:T.muted,fontSize:fs,formatter:axisFmt(xk),showMaxLabel:false},splitLine:{lineStyle:{color:T.grid}},axisLine:{lineStyle:{color:T.axis}}},
       yAxis:{type:'value',name:B.yLabel,nameTextStyle:{color:T.muted,fontSize:fs},axisLabel:{color:T.muted,fontSize:fs,formatter:axisFmt('gr')},splitLine:{lineStyle:{color:T.grid}},axisLine:{show:false}},
       series:[{type:'scatter',data,label:{show:!labOff,position:'right',color:T.ink2,fontSize:mini?9:10,formatter:p=>p.name},labelLayout:{hideOverlap:true},emphasis:{focus:'self'},
-        markLine:Number.isFinite(B.tot)?{silent:true,symbol:'none',lineStyle:{color:T.axis,type:'dashed'},label:{color:T.muted,fontSize:10,formatter:`整体 ${fmt(B.tot,'gr')}`,position:'insideEndTop'},data:[{yAxis:B.tot}]}:undefined}]}};
+        markLine:Number.isFinite(B.tot)?{silent:true,symbol:'none',lineStyle:{color:T.axis,type:'dashed'},label:{color:T.muted,fontSize:10,formatter:`整体 ${fmt(B.tot,'gr')}`,position:'insideEndTop'},data:[{yAxis:B.tot}]}:undefined}]},brushCfg)};
   }
   // ---- 直角坐标系：柱 / 条 / 堆叠 / 折线 / 面积
   const horiz=type==='barh'||type==='stackh', isLine=type==='line'||type==='area', stacked=type==='stack'||type==='stackh'||type==='area';
@@ -1040,8 +1044,55 @@ function chartSpecCore(res,T,mini){
       labelLayout:(labOn||segPct)&&multi?{hideOverlap:true}:undefined,
       emphasis:{focus:multi?'series':'none'}};
   });
-  const catAxis={type:'category',data:xs,inverse:horiz,boundaryGap:!isLine,axisLine:{onZero:false,lineStyle:{color:T.axis}},axisTick:{show:false},
-    axisLabel:{color:T.muted,fontSize:fs,interval:horiz?0:'auto',rotate:(!horiz&&!isLine&&NX>8)?35:0,width:horiz?150:96,overflow:'truncate',hideOverlap:!horiz}};
+  const isTimeX=!!(c.x&&F(c.x)&&F(c.x).kind==='time');
+  let xsDisp=xs.slice(), forecastMeta=null;
+  // 5.3.0：时间序列季节性预测（虚线叠加）+ 统计异动标红
+  if(isLine&&isTimeX&&!stacked&&!multi&&!delta&&typeof computeTimeSeriesInsights==='function'&&(c.forecast>0||c.anomaly)){
+    const ts=computeTimeSeriesInsights(xs,series[0].vals,{horizon:c.forecast||0,isPct:kind==='pct'});
+    forecastMeta=ts;
+    if(c.anomaly&&ts.anomalies.length&&out[0]){
+      out[0].markPoint={
+        symbolSize:34,
+        label:{color:'#fff',fontSize:9,formatter:p=>p.data&&p.data._dir==='spike'?'▲':'▼'},
+        data:ts.anomalies.map(an=>({
+          name:`异动(${an.dir==='spike'?'激增':'骤降'} z=${an.z})`,
+          coord:[an.index,an.value],
+          _dir:an.dir,
+          itemStyle:{color:an.dir==='spike'?T.pos:T.neg},
+        })),
+      };
+    }
+    if(c.forecast>0&&ts.forecast.length&&out[0]){
+      const pad=Array(Math.max(0,xs.length-1)).fill(null);
+      const lastV=series[0].vals[xs.length-1];
+      const fData=[...pad,Number.isFinite(lastV)?lastV:null,...ts.forecast.map(f=>f.value)];
+      xsDisp=[...xs,...ts.forecast.map(f=>f.label)];
+      out[0].data=[...out[0].data,...Array(ts.forecast.length).fill({value:null})];
+      out.push({
+        type:'line',
+        name:ts.mode==='seasonal'?'季节性趋势预测（参考）':'线性趋势预测（参考）',
+        data:fData,
+        symbol:'emptyCircle',symbolSize:5,showSymbol:true,connectNulls:false,
+        lineStyle:{width:2,type:'dashed',color:T.s[1]},
+        itemStyle:{color:T.s[1]},
+        label:labOn?{show:true,position:'top',color:T.s[1],fontSize:lfs,formatter:cfmt}:{show:false},
+      });
+    }
+  }
+  // 5.3.0：自定义目标参考线（支持横/竖柱、折线、面积图）
+  if(c.refLine&&Number.isFinite(c.refLine.value)&&out[0]){
+    const rv=c.refLine.value;
+    const rLab=(c.refLine.label?c.refLine.label+' ':'')+fmt(rv,kind,true);
+    const refData=horiz?{xAxis:rv}:{yAxis:rv};
+    out[0].markLine={
+      silent:true,symbol:'none',
+      lineStyle:{color:T.neg,type:'dashed',width:1.6},
+      label:{show:true,color:T.neg,fontWeight:600,fontSize:10,position:'insideEndTop',formatter:rLab},
+      data:[refData],
+    };
+  }
+  const catAxis={type:'category',data:xsDisp,inverse:horiz,boundaryGap:!isLine,axisLine:{onZero:false,lineStyle:{color:T.axis}},axisTick:{show:false},
+    axisLabel:{color:T.muted,fontSize:fs,interval:horiz?0:'auto',rotate:(!horiz&&!isLine&&xsDisp.length>8)?35:0,width:horiz?150:96,overflow:'truncate',hideOverlap:!horiz}};
   const valAxis={type:'value',axisLabel:{color:T.muted,fontSize:fs,formatter:axisFmt(kind)},splitLine:{lineStyle:{color:T.grid,type:'dashed'}},axisLine:{show:false},axisTick:{show:false},
     max:(stacked&&show==='pct_x')?1:null};
   const allEx=!c.s&&res.extras?res.extras:[], exNames=new Set(allEx.map(e=>e.label)), exVal=(e,a)=>{ const v=e.vals[a]; return v==null||!Number.isFinite(v)?null:v; };
@@ -1109,8 +1160,10 @@ function chartSpecCore(res,T,mini){
   if(ovLine&&!isLine){ valAxis.max=v=>v.max>0?v.max*2.05:v.max; valAxis.axisLabel.showMaxLabel=false; }
   const valAxis2=ovLine?{type:'value',position:'right',min:v=>{ const lo=Math.min(oMin,0), hi=oMax>lo?oMax:lo+1; return lo-(hi-lo)*1.3; },max:v=>oMax>Math.min(oMin,0)?oMax+(oMax-Math.min(oMin,0))*0.12:oMax+1,
     axisLabel:{color:T.s[1],fontSize:fs,formatter:v=>v<Math.min(oMin,0)-1e-9?'':axisFmt(ov.kind)(v)},splitLine:{show:false},axisLine:{show:false},axisTick:{show:false}}:null;
-  const legendOn=multi||!!ov, top=legendOn?34:14;
+  const legendOn=multi||!!ov||(forecastMeta&&c.forecast>0), top=legendOn?34:14;
   const legend=legendOn?{type:'scroll',top:0,left:0,itemWidth:14,itemHeight:8,itemGap:14,textStyle:{color:T.ink2,fontSize:fs},pageTextStyle:{color:T.muted},pageIconColor:T.ink2,pageIconInactiveColor:T.axis}:undefined;
+  const useZoom=!mini&&!horiz&&(c.zoom||(isTimeX&&xsDisp.length>=18));
+  const dataZoom=useZoom?[{type:'inside',xAxisIndex:0},{type:'slider',xAxisIndex:0,height:18,bottom:4,borderColor:T.grid,fillerColor:'rgba(1,90,170,.12)',handleSize:'70%',textStyle:{color:T.muted,fontSize:10}}]:undefined;
   if(ovPanel){
     if(!delta) valAxis.boundaryGap=[0,'14%'];   // 给条形末端的数字留位置，不挤进右侧一栏
     const panelX={type:'value',gridIndex:1,splitNumber:3,axisLabel:{color:T.muted,fontSize:fs,formatter:axisFmt(ov.kind),hideOverlap:true},splitLine:{lineStyle:{color:T.grid}},axisLine:{show:false},axisTick:{show:false},boundaryGap:ovChg?['14%','14%']:[0,'18%']};
@@ -1119,7 +1172,7 @@ function chartSpecCore(res,T,mini){
       grid:[{left:8,right:'37%',top,bottom:6,containLabel:true},{left:'70%',right:mini?30:46,top,bottom:6,containLabel:true}],
       xAxis:[valAxis,panelX],yAxis:[catAxis,panelY],series:out}};
   }
-  return {type,horiz,NX,option:{animation:true,animationDuration:200,animationDurationUpdate:160,animationEasing:'cubicOut',animationThreshold:1000,hoverLayerThreshold:2000,textStyle,tooltip,legend,
-    grid:{left:8,right:endLab?84:(horiz?48:20),top,bottom:6,containLabel:true},
+  return {type,horiz,NX,forecastMeta,option:{animation:true,animationDuration:200,animationDurationUpdate:160,animationEasing:'cubicOut',animationThreshold:1000,hoverLayerThreshold:2000,textStyle,tooltip,legend,dataZoom,
+    grid:{left:8,right:endLab?84:(horiz?48:20),top,bottom:useZoom?32:6,containLabel:true},
     xAxis:horiz?valAxis:catAxis,yAxis:horiz?catAxis:(valAxis2?[valAxis,valAxis2]:valAxis),series:out}};
 }

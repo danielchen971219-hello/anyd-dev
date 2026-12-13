@@ -2645,22 +2645,16 @@ function buildStrategyPptxBlob(rp, opt){
 }
 
 /* ============================== 新品布局立项卡 → 原生 16:9 PPTX ============================== */
-function buildNpdConceptPptxBytes(concept, ctx){
-  concept = concept || {};
-  ctx = ctx || {};
-  const appVer = ctx.appVer || (root.AnyDVersion && root.AnyDVersion.app) || '5.1.0';
-  const mediaList = [];
-  const evalRes = ctx.evalRes || { total: concept.score || 0, priceIndex: 100, medAsp: concept.targetAsp || 0, dims: [], verdict: '', gfkRivals: [], eprelRivals: [] };
-  const spec = ctx.spec || { tiers: {} };
-  const mCell = ctx.mCell || null;
-  const title = concept.name || '新品立项定义卡';
-  const subtitle = `${concept.market === 'ALL' || !concept.market ? '欧洲全市场' : concept.market} · ${concept.seg || ''} (${concept.fb || 'FS'}) · 价位带 ${concept.band || '主流'} · 目标均价 €${concept.targetAsp || '—'}`;
-  const footerLeft = `AnyD 新品布局（EU EPREL × GfK）· ${ctx.dataPeriod || ''} · ${ctx.syncSource || 'EPREL'}`;
-
+function buildNpdConceptSlideXml(mediaList, concept, ctx, pageNo, totalPages){
+  const appVer = (ctx && ctx.appVer) || '5.3.0';
+  const title = (concept && concept.name) ? `新品立项企划卡 · ${concept.name}` : '新品立项企划卡';
+  const sub = `${concept.market === 'ALL' ? '欧洲全市场' : (concept.market || '欧洲')}  ·  ${concept.seg || '—'} (${concept.fb || 'FS'})  ·  价位带 ${concept.band || '主流'}  ·  ${(ctx && ctx.dataPeriod) || ''}`;
   const sb = makeSlideBuilder(mediaList);
-  addChrome(sb, { title, subtitle, footerLeft, footerRight: `AnyD v${appVer} · 1 / 1` });
+  addChrome(sb, { title, subtitle: sub, footerLeft: `AnyD 新品布局 · ${(ctx && ctx.syncSource) || 'EU EPREL × GfK'}`, footerRight: `AnyD v${appVer} · ${pageNo} / ${totalPages}` });
 
-  // 顶部 4 KPI 卡片
+  const evalRes = (ctx && ctx.evalRes) || { total: 0, verdict: '', dims: [], eprelRivals: [], gfkRivals: [] };
+  const spec = (ctx && ctx.spec) || { tiers: {} };
+  const mCell = (ctx && ctx.mCell) || null;
   const kpis = [
     { label: '综合竞争力评分', val: `${evalRes.total} / 100`, sub: `价格指数 PI ${evalRes.priceIndex || 100}（品类均价 €${evalRes.medAsp || '—'}）` },
     { label: '目标能效 / 耗电', val: `${concept.eec || '—'} 级`, sub: `${concept.kwh || '—'} kWh/年 · 噪音 ${concept.noise || '—'} dB` },
@@ -2679,7 +2673,6 @@ function buildNpdConceptPptxBytes(concept, ctx){
     });
   });
 
-  // 左中：三档目标规格对比表 + 草案定档
   const tF = spec.tiers?.floor || {}, tM = spec.tiers?.mainstream || {}, tH = spec.tiers?.flagship || {};
   const specRows = [
     ['方案档位', '能效', '年耗电', '噪音', '容积', '目标均价'],
@@ -2690,7 +2683,6 @@ function buildNpdConceptPptxBytes(concept, ctx){
   ];
   sb.addTable('NpdSpecTbl', { x: inEmu(0.38), y: inEmu(2.44), w: inEmu(6.35), h: inEmu(2.22), colWidths: [2.05, 0.72, 0.92, 0.84, 0.86, 0.96], rows: specRows });
 
-  // 右中：直接对撞欧盟 EPREL 未上盘竞品表
   const rivalRows = [
     ['EPREL 未上盘竞品', '集团', '能效', '容积/噪音', '尺寸(mm)'],
     ...(evalRes.eprelRivals && evalRes.eprelRivals.length
@@ -2699,7 +2691,6 @@ function buildNpdConceptPptxBytes(concept, ctx){
   ];
   sb.addTable('NpdRivalTbl', { x: inEmu(6.92), y: inEmu(2.44), w: inEmu(6.03), h: inEmu(2.22), colWidths: [1.85, 0.88, 0.62, 1.28, 1.40], rows: rivalRows });
 
-  // 底部：5 维评估条 + 立项结论与备注
   const dimTxt = (evalRes.dims || []).map(d => `${d.label} ${d.score}分`).join('   ｜   ');
   sb.addRect('NpdVerdict', {
     x: inEmu(0.38), y: inEmu(4.84), w: inEmu(12.57), h: inEmu(1.96),
@@ -2711,8 +2702,14 @@ function buildNpdConceptPptxBytes(concept, ctx){
       { text: '企划备注：' + truncateVisual(concept.notes || '无额外备注（建议结合 EPREL 竞品前置周期 2–6 个月倒排量产与渠道铺货节奏）', 130), size: 9.5, color: PALETTE.ink2 },
     ],
   });
+  return sb.render();
+}
 
-  return packagePptxSlides([sb.render()], mediaList, title, appVer);
+function buildNpdConceptPptxBytes(concept, ctx){
+  const appVer = (ctx && ctx.appVer) || '5.3.0';
+  const title = (concept && concept.name) ? `新品立项企划卡 · ${concept.name}` : '新品立项企划卡';
+  const mediaList = [];
+  return packagePptxSlides([buildNpdConceptSlideXml(mediaList, concept, ctx, 1, 1)], mediaList, title, appVer);
 }
 
 function buildNpdConceptPptxBlob(concept, ctx){
@@ -2720,7 +2717,135 @@ function buildNpdConceptPptxBlob(concept, ctx){
   return { blob: new Blob([res.bytes], { type: PPTX_MIME }), slides: res.slides, images: res.images };
 }
 
-const api = {PPTX_MIME, planLineupSlides, buildReportPptxBytes, buildReportPptxBlob, buildStrategyPptxBytes, buildStrategyPptxBlob, buildLineupPptxBytes, buildLineupPptxBlob, buildOverviewPptxBytes, buildOverviewPptxBlob, buildNpdConceptPptxBytes, buildNpdConceptPptxBlob};
+/* ============================== 5.3.0：看板卡片墙 → 原生 16:9 PPTX（每页 2×2 或 1×1 宽图） ============================== */
+function buildBoardPptxBytes(bd){
+  const appVer = (bd && bd.appVer) || '5.3.0';
+  const titleBase = (bd && bd.title) || 'AnyD 主题看板';
+  const subBase = (bd && bd.subtitle) || '';
+  const cards = (bd && bd.cards) || [];
+  const mediaList = [];
+  const pages = [];
+  let cur = [];
+  cards.forEach(c => {
+    if(c.wide){
+      if(cur.length){ pages.push(cur); cur = []; }
+      pages.push([c]);
+    }else{
+      cur.push(c);
+      if(cur.length >= 4){ pages.push(cur); cur = []; }
+    }
+  });
+  if(cur.length) pages.push(cur);
+  if(!pages.length) pages.push([]);
+
+  const totalPages = pages.length;
+  const slides = pages.map((chunk, pi) => {
+    const sb = makeSlideBuilder(mediaList);
+    const pgTitle = totalPages > 1 ? `${titleBase}（${pi + 1}/${totalPages}）` : titleBase;
+    addChrome(sb, { title: pgTitle, subtitle: subBase, footerLeft: `AnyD 主题看板 · ${titleBase}`, footerRight: `AnyD v${appVer} · ${pi + 1} / ${totalPages}` });
+    if(!chunk.length){
+      sb.addRect('BdEmpty', {
+        x: inEmu(0.4), y: inEmu(1.5), w: inEmu(12.53), h: inEmu(4.8),
+        fill: 'F8FAFC', stroke: PALETTE.border, strokeW: 0.75, round: true, adj: 2500, valign: 'ctr', align: 'ctr',
+        paragraphs: [{ text: '当前主题看板暂无卡片', size: 14, color: PALETTE.muted }],
+      });
+      return sb.render();
+    }
+    const cols = chunk.length === 1 ? 1 : 2;
+    const twoRows = chunk.length > 2;
+    const gapX = 0.22, gapY = 0.18;
+    const cw = cols === 1 ? 12.63 : (12.63 - gapX) / 2;
+    const ch = twoRows ? (5.68 - gapY) / 2 : 5.68;
+    chunk.forEach((item, idx) => {
+      const colI = idx % cols, rowI = Math.floor(idx / cols);
+      const cx = 0.35 + colI * (cw + gapX), cy = 1.26 + rowI * (ch + gapY);
+      sb.addRect(`BdCard_${idx}`, {
+        x: inEmu(cx), y: inEmu(cy), w: inEmu(cw), h: inEmu(ch),
+        fill: 'FFFFFF', stroke: PALETTE.border, strokeW: 0.65, round: true, adj: 2800,
+      });
+      sb.addRect(`BdTitle_${idx}`, {
+        x: inEmu(cx + 0.10), y: inEmu(cy + 0.06), w: inEmu(cw - 0.20), h: inEmu(0.44),
+        padX: 0.04, padY: 0.02, valign: 'ctr',
+        paragraphs: [
+          { text: truncateVisual(item.title || '分析卡片', cols === 1 ? 76 : 40), size: 10.5, bold: true, color: PALETTE.titleBlue, spaceAfter: 1 },
+          { text: truncateVisual(item.subtitle || '', cols === 1 ? 92 : 48), size: 8, color: PALETTE.muted },
+        ],
+      });
+      if(item.dataUrl){
+        sb.addImage(`BdImg_${idx}`, item.dataUrl, {
+          x: inEmu(cx + 0.10), y: inEmu(cy + 0.52), w: inEmu(cw - 0.20), h: inEmu(ch - 0.62),
+        });
+      }else if(Array.isArray(item.rows) && item.rows.length){
+        const maxR = twoRows ? 7 : 12;
+        const tRows = item.rows.slice(0, maxR).map(r => r.slice(0, 6).map(v => truncateVisual(String(v ?? ''), 18)));
+        const nc = Math.max(1, (tRows[0] || []).length);
+        const colW = (cw - 0.24) / nc;
+        sb.addTable(`BdTbl_${idx}`, {
+          x: inEmu(cx + 0.12), y: inEmu(cy + 0.54), w: inEmu(cw - 0.24), h: inEmu(ch - 0.64),
+          colWidths: Array(nc).fill(colW), rows: tRows,
+        });
+      }else{
+        sb.addRect(`BdTxt_${idx}`, {
+          x: inEmu(cx + 0.12), y: inEmu(cy + 0.56), w: inEmu(cw - 0.24), h: inEmu(ch - 0.66),
+          padX: 0.06, padY: 0.06, valign: 't',
+          paragraphs: (item.facts && item.facts.length ? item.facts.slice(0, 5) : ['（该卡片无图表内容）']).map(f => ({
+            text: '• ' + truncateVisual(f, cols === 1 ? 96 : 52), size: 9.2, color: PALETTE.ink, spaceAfter: 4,
+          })),
+        });
+      }
+    });
+    return sb.render();
+  });
+  return packagePptxSlides(slides, mediaList, titleBase, appVer);
+}
+function buildBoardPptxBlob(bd){
+  const res = buildBoardPptxBytes(bd);
+  return { blob: new Blob([res.bytes], { type: PPTX_MIME }), slides: res.slides, images: res.images };
+}
+
+/* ============================== 5.3.0：新品布局组合立项包 → 多页 16:9 PPTX ============================== */
+function buildNpdPortfolioPptxBytes(portfolio){
+  const appVer = (portfolio && portfolio.appVer) || '5.3.0';
+  const titleBase = (portfolio && portfolio.title) || 'AnyD 欧洲新品布局与立项汇报包';
+  const concepts = (portfolio && portfolio.concepts) || [];
+  const alerts = (portfolio && portfolio.alerts) || [];
+  const topCells = (portfolio && portfolio.topCells) || [];
+  const totalPages = 1 + concepts.length;
+  const mediaList = [];
+  const slides = [];
+
+  // Slide 1：新品雷达预警与细分白点机会总览
+  const sb = makeSlideBuilder(mediaList);
+  addChrome(sb, {
+    title: titleBase,
+    subtitle: `${(portfolio && portfolio.dataPeriod) || ''}  ·  未上盘新品 ${(portfolio && portfolio.unlaunchedCount) || 0} 款  ·  已立案方案 ${concepts.length} 项`,
+    footerLeft: `AnyD 新品布局 · ${(portfolio && portfolio.syncSource) || 'EU EPREL × GfK'}`,
+    footerRight: `AnyD v${appVer} · 1 / ${totalPages}`,
+  });
+  const aRows = [
+    ['级别', '预警规则', '摘要与建议动作'],
+    ...(alerts.length ? alerts.slice(0, 6).map(a => [a.level === 'high' ? '高危' : a.level === 'mid' ? '关注' : '动态', truncateVisual(a.title || a.type, 22), truncateVisual(a.summary || a.desc || '', 56)]) : [['正常', '暂无高危预警', '当前周期未发现突袭新品或高危防线缺口']]),
+  ];
+  sb.addTable('NpdAlertTbl', { x: inEmu(0.38), y: inEmu(1.30), w: inEmu(12.57), h: inEmu(2.45), colWidths: [0.95, 3.05, 8.57], rows: aRows });
+
+  const cRows = [
+    ['细分品类', '价位带', '机会分', '我方份额', 'EPREL 待上竞品平台', '建议方向'],
+    ...(topCells.length ? topCells.slice(0, 6).map(c => [truncateVisual(c.seg, 18), truncateVisual(c.band, 14), String(c.score), `${c.ourShare}%`, `${c.rivalPlatforms} 平台`, c.ourShare < 8 ? '空白卡位' : '高能效防御']) : [['暂无机会矩阵数据', '—', '—', '—', '—', '—']]),
+  ];
+  sb.addTable('NpdOppTbl', { x: inEmu(0.38), y: inEmu(4.02), w: inEmu(12.57), h: inEmu(2.65), colWidths: [2.4, 1.8, 1.0, 1.3, 2.2, 3.87], rows: cRows });
+  slides.push(sb.render());
+
+  concepts.forEach((item, idx) => {
+    slides.push(buildNpdConceptSlideXml(mediaList, item.concept, item.ctx, idx + 2, totalPages));
+  });
+  return packagePptxSlides(slides, mediaList, titleBase, appVer);
+}
+function buildNpdPortfolioPptxBlob(portfolio){
+  const res = buildNpdPortfolioPptxBytes(portfolio);
+  return { blob: new Blob([res.bytes], { type: PPTX_MIME }), slides: res.slides, images: res.images };
+}
+
+const api = {PPTX_MIME, planLineupSlides, buildReportPptxBytes, buildReportPptxBlob, buildStrategyPptxBytes, buildStrategyPptxBlob, buildLineupPptxBytes, buildLineupPptxBlob, buildOverviewPptxBytes, buildOverviewPptxBlob, buildNpdConceptPptxBytes, buildNpdConceptPptxBlob, buildBoardPptxBytes, buildBoardPptxBlob, buildNpdPortfolioPptxBytes, buildNpdPortfolioPptxBlob};
 if(typeof module !== 'undefined' && module.exports) module.exports = api;
 else root.AnyDPPT = api;
 })(globalThis);

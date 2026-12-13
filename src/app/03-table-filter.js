@@ -2,6 +2,21 @@
 /* AnyD 应用模块 · 03-table-filter.js — 图表绘制与下钻、数据表、型号榜与型号卡、右侧统计范围/关注对象筛选与弹层 */
 async function exportBoardPage(skipAsk=false){if(!skipAsk&&ls.get('imageExportAsk',true)!==false)return openImageExportPrefs({exportAction:()=>exportBoardPage(true),batch:true});try{const r=await exportFolderAll(undefined,null,{onBoard:true});if(r&&r.cancelled)return false;toast(`已导出「${r.folder}」的 ${r.files.length} 个文件`+(r.customDir?`到自选文件夹「${r.folder}」`:r.zipped?`，打包为「${dirSafe(r.folder)}_图表.zip」`:`，在共享文件夹 AnyD导出/${r.folder}/ 里`));return r;}catch(e){toast('看板导出未完成：'+e.message);return false;}}
 async function exportChartPng(skipAsk=false){if(skipAsk!==true&&ls.get('imageExportAsk',true)!==false)return openImageExportPrefs({exportAction:()=>exportChartPng(true)});try{return await withOperation('导出图片',['生成图片','保存文件'],async()=>{const c=await chartCardCanvas();if(!c){toast('没有可导出的图');return;}const blob=await new Promise(r=>c.toBlob(r,'image/png'));operationStage(1,'保存图片…');return await exportOut('png',dimName()+'.png',blob);});}catch(e){toast('图片导出未完成：'+e.message);return false;}}
+async function copyChartPng(){
+  try{
+    const c=await chartCardCanvas();
+    if(!c){ toast('没有可复制的图'); return false; }
+    const blob=await new Promise(r=>c.toBlob(r,'image/png'));
+    if(!blob){ toast('生成图片失败'); return false; }
+    if(navigator.clipboard&&typeof ClipboardItem!=='undefined'){
+      await navigator.clipboard.write([new ClipboardItem({'image/png':blob})]);
+      toast('已复制高清图表到剪贴板，可直接粘贴到企微 / PPT');
+      return true;
+    }
+    toast('当前浏览器不支持写剪贴板，已自动保存为 PNG');
+    return await exportOut('png',dimName()+'.png',blob);
+  }catch(e){ toast('复制图片失败：'+(e?.message||e)); return false; }
+}
 /* 需要高度的图（气泡矩阵、小多图等 spec.tall）在报告页、看板卡片里按可用宽度等比缩小，保持原来的长宽比，不再压成固定高度 */
 const tallHeight=(sp,w,min,max)=>Math.max(min,Math.round(Math.min(max,sp.tall)*Math.min(1,(w||900)/1040)));
 function renderChart(res){
@@ -28,6 +43,39 @@ function renderChart(res){
   if(tf) spec.option.tooltip.formatter=p=>{ const ix=Array.isArray(p)?null:chartIdx(p,spec,res); return tf(p)+(ix?`<div class="tt-say">${esc(cellSentence(res,ix[0],ix[1]))}</div>`:'')+'<div class="tt-foot">点击查看文字说明和对应型号</div>'; };
   chart.setOption(spec.option,true);
   chart.off('click'); chart.on('click',p=>onChartClick(p,spec,res));
+  chart.off('brushSelected');
+  let brushBar=$('#chartBrushBar');
+  if(brushBar) brushBar.remove();
+  if(spec.brushable){
+    brushBar=h('div',{id:'chartBrushBar',style:'display:none;align-items:center;gap:8px;flex-wrap:wrap;padding:7px 12px;margin:6px 0 0;border-radius:8px;background:var(--accent-bg,rgba(1,90,170,.08));border:1px solid var(--bd);font-size:12px'});
+    el.insertAdjacentElement('afterend',brushBar);
+    const sData=(spec.option.series&&spec.option.series[0]&&spec.option.series[0].data)||[];
+    chart.on('brushSelected',ev=>{
+      const batch=ev&&ev.batch&&ev.batch[0], selArr=batch&&batch.selected&&batch.selected[0];
+      const idxs=selArr&&Array.isArray(selArr.dataIndex)?selArr.dataIndex:[];
+      const picked=idxs.map(i=>sData[i]).filter(Boolean).map(d=>String(d.name)).filter(n=>n&&n!==OTHER);
+      if(!picked.length){ brushBar.style.display='none'; brushBar.innerHTML=''; return; }
+      brushBar.style.display='flex';
+      const xKey=res.cfg.x;
+      const preview=picked.slice(0,4).join('、')+(picked.length>4?` 等 ${picked.length} 项`:'');
+      brushBar.replaceChildren(
+        h('b',null,`已框选 ${picked.length} 项：`),
+        h('span',{class:'note',style:'margin:0'},preview),
+        xKey?h('button',{type:'button',class:'btn sm primary',onclick:()=>{
+          STATE.filters=(STATE.filters||[]).filter(f=>!(f.key===xKey&&f.scope==='both'&&f.type==='values'));
+          STATE.filters.push({id:uid(),key:xKey,type:'values',values:picked,exclude:false,scope:'both'});
+          schedule(); toast(`已聚焦筛选框选的 ${picked.length} 项`);
+        }},'设为筛选'):null,
+        DS.cols.MODEL&&xKey?h('button',{type:'button',class:'btn sm',onclick:e=>{
+          const mExtra=[{key:xKey,type:'values',values:picked,scope:'num'}];
+          const mr=modelRank(Object.assign({},STATE,{filters:(STATE.filters||[]).concat(mExtra)}),[]);
+          const models=(mr&&mr.rows||[]).slice(0,12).map(r=>r.model);
+          if(!models.length){ toast('框选范围内无匹配型号'); return; }
+          openLineupAssignMenu(e.currentTarget,models,()=>toast(`已将框选范围内前 ${models.length} 款主力型号同步至对阵`));
+        }},'＋ 对应型号进对阵'):null,
+        h('button',{type:'button',class:'link muted',style:'margin-left:auto',onclick:()=>{ try{ chart.dispatchAction({type:'brush',areas:[]}); }catch{} brushBar.style.display='none'; }},'清除框选'));
+    });
+  }
 }
 function binEditor(key){
   const f=F(key), b=STATE.bins[key];
@@ -106,6 +154,28 @@ function openChartOpts(anchor){
   b.append(row('高亮',hl,'单色柱图里把这一项标成主色、其余变灰；多条折线时加粗这一条'),dl);
   for(const k of [STATE.x,STATE.s]) if(k&&F(k).kind==='num') b.append(binEditor(k));
   if(DS.cols.EUR) b.append(row('金额单位',sel([['auto','€（自动缩写）'],['M','M€（百万欧元）']],UNIT,v=>{ UNIT=v; ls.set('unit',v); rerenderAll(); })));
+  /* 5.3.0 专业 BI 高级图表控制：预测 / 异动 / 缩放 / 参考目标线 */
+  const isTimeNow=!!(STATE.x&&F(STATE.x)&&F(STATE.x).kind==='time');
+  if(isTimeNow){
+    b.append(row('趋势预测',sel([['0','关闭'],['3','未来 3 个月（季节性参考）'],['6','未来 6 个月（季节性参考）']],STATE.forecast||0,v=>{ STATE.forecast=+v; schedule(); }),'折线图单序列下自动叠加未来 3/6 月季节性外推虚线（<24月自动降级为线性趋势）'));
+    const anomCb=h('input',{type:'checkbox',checked:!!STATE.anomaly,onchange:()=>{ STATE.anomaly=anomCb.checked; schedule(); }});
+    b.append(row('异动标红',h('label',{style:'display:inline-flex;align-items:center;gap:6px;cursor:pointer'},anomCb,'自动标出突变月 (MAD Z≥2.2)')));
+  }
+  const zoomCb=h('input',{type:'checkbox',checked:!!STATE.zoom,onchange:()=>{ STATE.zoom=zoomCb.checked; schedule(); }});
+  b.append(row('时间轴缩放',h('label',{style:'display:inline-flex;align-items:center;gap:6px;cursor:pointer'},zoomCb,'显示底部 DataZoom 拖拽滑块')));
+  const curRef=STATE.refLine;
+  const refValInp=h('input',{class:'inp',style:'width:92px',placeholder:'如 15% 或 650',value:curRef?(lastRes&&lastRes.show!=='value'?(curRef.value*100).toFixed(1)+'%':String(curRef.value)):''});
+  const refLabInp=h('input',{class:'inp',style:'width:110px',placeholder:'标签，如 目标线',value:curRef?curRef.label:''});
+  const applyRef=()=>{
+    const raw=refValInp.value.trim();
+    if(!raw){ STATE.refLine=null; schedule(); return; }
+    const isPct=/%$/.test(raw);
+    const num=parseFloat(raw.replace(/%$/,''));
+    if(!Number.isFinite(num)){ toast('请输入有效数字（如 15% 或 650）'); return; }
+    STATE.refLine={value:isPct?num/100:num,label:refLabInp.value.trim()||'目标线'};
+    schedule();
+  };
+  b.append(row('目标参考线',h('div',{style:'display:flex;gap:5px;align-items:center;flex-wrap:wrap'},refValInp,refLabInp,h('button',{type:'button',class:'btn sm',onclick:applyRef},'应用'),curRef?h('button',{type:'button',class:'link muted',onclick:()=>{ STATE.refLine=null; refValInp.value=''; refLabInp.value=''; schedule(); }},'清除'):null),'在图表上画一条水平/垂直目标红线'));
   b.append(h('div',{class:'export-prefs-entry'},h('button',{class:'btn',onclick:()=>{closePop();openImageExportPrefs();}},'图片导出偏好…'),h('span',{class:'note'},'配置图片内容，以及每次导出前是否询问')));
   p.append(b); placePop(p,anchor);
 }
@@ -164,6 +234,138 @@ const CHART_NEED={waterfall:'瀑布图需要分组（没有组内区分）、可
 const NOCLICK=new Set(['sunburst','waterfall','slope','dumbbell','bump','season','multiples','pareto','histogram','boxplot','scatter','ladder','lifecycle','radar','pyramid','bullet','waffle','stream','polar','windrose','ecdf','ridgeline','violin','parallel','upset','parcats','density','splom','hexbin','errorbar']);
 function onChartClick(p,spec,res){ if(p&&p.data&&p.data._model){ MB.q=String(p.data._model); MB.sel=MB.q; MB.limit=100; setBT('models'); $('#modelPane').scrollIntoView({block:'start',behavior:'smooth'}); return; } if(NOCLICK.has(spec.type)) return; if((spec.type==='map'||spec.type==='bubblemap'||spec.type==='icicle'||spec.type==='dotplot')&&(!p||!p.data||!(p.data._a>=0))) return; const ix=chartIdx(p,spec,res); if(!ix){ toast('「其他」是合并项，换成柱图可以逐项点开'); return; } openDetail(ix[0],ix[1]); }
 function disposeCharts(root){ if(window.echarts) $$('[_echarts_instance_]',root).forEach(el=>{ const i=echarts.getInstanceByDom(el); if(i) i.dispose(); }); }
+const DRILL_PATHS=[['GROUPF','BRAND','MODEL'],['SEGG','SEG','PB'],['T_Y','T_Q','T_M']];
+const DRILL_STACK=[];
+function nextDrillDim(curKey){
+  for(const path of DRILL_PATHS){
+    const idx=path.indexOf(curKey);
+    if(idx>=0&&idx<path.length-1){
+      for(let j=idx+1;j<path.length;j++) if(F(path[j])) return path[j];
+    }
+  }
+  return null;
+}
+function drillDownTo(fromKey,valLabel,nextKey){
+  DRILL_STACK.push({label:fieldName(fromKey),cfg:clone(STATE)});
+  if(DRILL_STACK.length>8) DRILL_STACK.shift();
+  addValueFilter(fromKey,valLabel,false,'both');
+  setX(nextKey);
+  toast(`已下钻至「${fieldName(nextKey)}」（限定 ${valLabel}）`);
+}
+function popDrillUp(){
+  if(!DRILL_STACK.length) return;
+  const prev=DRILL_STACK.pop();
+  STATE=normCfg(prev.cfg);
+  schedule();
+  toast(`已返回上一层：${prev.label}`);
+}
+/* ============================== 5.3.0：PVM 量·价·结构自动归因瀑布弹窗 ============================== */
+function openPvmModal(initDim){
+  if(!DS||!DS.cols.EUR){ toast('当前数据缺少销售额列，无法进行量·价·结构归因'); return; }
+  const box=$('#modalBody'), shell=$('#modal .modal-box');
+  if(!box||!shell) return;
+  closePop(); disposeCharts(box);
+  shell.classList.remove('cmdk-box','card-sheet','lu-cal-sheet','lu-photo-sheet');
+  shell.classList.add('xl');
+  const dimOpts=['SEG','PB','COUNTRY','GROUPF','BRAND','SEGG'].filter(k=>F(k));
+  let curDim=initDim&&dimOpts.includes(initDim)?initDim:(dimOpts.includes(STATE.x)?STATE.x:dimOpts[0]);
+  const renderPvm=()=>{
+    disposeCharts(box);
+    box.innerHTML='';
+    const res=computePvmAttribution(STATE,curDim);
+    const pills=h('div',{style:'display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:10px'},
+      h('span',{class:'note',style:'margin:0'},'拆解维度：'),
+      ...dimOpts.map(k=>h('button',{type:'button',class:'chipb'+(k===curDim?' on':''),onclick:()=>{ curDim=k; renderPvm(); }},fieldName(k))));
+    if(!res.ok){
+      box.append(h('h2',null,'量 · 价 · 结构（PVM）自动归因'),pills,h('p',{class:'notice'},res.error));
+      showModalBox(); return;
+    }
+    const acts=h('div',{style:'display:flex;gap:6px;margin-left:auto'},
+      h('button',{type:'button',class:'btn sm',onclick:()=>{
+        const lines=[res.summary,'','Top 正贡献：',...res.topPos.map(r=>`• ${r.label}：销额 ${r.revDelta>=0?'+':''}${fmt(r.revDelta,'eur',true)}（均价 €${Math.round(r.p0||0)}→€${Math.round(r.p1||0)}）`),'Top 负拖累：',...res.topNeg.map(r=>`• ${r.label}：销额 ${fmt(r.revDelta,'eur',true)}（均价 €${Math.round(r.p0||0)}→€${Math.round(r.p1||0)}）`)];
+        navigator.clipboard?.writeText(lines.join('\n')).then(()=>toast('已复制 PVM 归因结论到剪贴板')).catch(()=>{});
+      }},'复制归因结论'),
+      h('button',{type:'button',class:'btn sm primary',onclick:async()=>{
+        try{
+          await ensureXLSX();
+          const mat=[[res.dimLabel,'基期销量','本期销量','基期均价€','本期均价€','基期销量占比','本期销量占比','纯价格效应(€/台)','结构+交互效应(€/台)','销售额变化(€)'],
+            ...res.rows.map(r=>[r.label,Math.round(r.u0),Math.round(r.u1),Number.isFinite(r.p0)?Math.round(r.p0):'',Number.isFinite(r.p1)?Math.round(r.p1):'',+(r.w0*100).toFixed(2)+'%',+(r.w1*100).toFixed(2)+'%',+r.aspPrice.toFixed(2),+r.aspMix.toFixed(2),Math.round(r.revDelta)])];
+          const wb=XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(mat),'PVM归因明细');
+          const buf=XLSX.write(wb,{type:'array',bookType:'xlsx'});
+          await exportOut('xlsx',`PVM归因_${res.dimLabel}_${safeName(res.periodCur)}.xlsx`,new Blob([buf],{type:XLSX_TYPE}));
+        }catch(e){ toast('导出失败：'+(e?.message||e)); }
+      }},'导出归因 Excel'));
+    pills.append(acts);
+    const chAsp=h('div',{style:'height:260px;flex:1;min-width:280px;border:1px solid var(--bd);border-radius:10px;padding:8px'});
+    const chRev=h('div',{style:'height:260px;flex:1;min-width:280px;border:1px solid var(--bd);border-radius:10px;padding:8px'});
+    const chartsRow=h('div',{style:'display:flex;gap:12px;flex-wrap:wrap;margin:10px 0'},chAsp,chRev);
+    const qaWarn=(res.skippedNeg||res.skippedNoPrice)?h('p',{class:'note',style:'margin:4px 0 8px'},`口径说明：归因仅计入有效正销量与有效销售额记录，已自动隔离 ${res.skippedNeg} 行负销量退货与 ${res.skippedNoPrice} 行缺价记录；三因子之和与总变化精确恒等闭合。`):null;
+    const tbl=h('div',{class:'table-wrap',style:'max-height:32vh'},
+      h('table',{class:'tbl'},
+        h('thead',null,h('tr',null,...[res.dimLabel,'基期均价','本期均价','销量占比变化','纯调价贡献(€)','结构迁移贡献(€)','销售额增量'].map((t,i)=>h('th',{class:i===0?'l':''},t)))),
+        h('tbody',null,...res.rows.slice(0,25).map(r=>h('tr',null,
+          h('td',{class:'l'},h('b',null,r.label)),
+          h('td',null,Number.isFinite(r.p0)?fmt(r.p0,'eur0'):'—'),
+          h('td',null,Number.isFinite(r.p1)?fmt(r.p1,'eur0'):'—'),
+          h('td',null,fmt(r.dw,'pp')),
+          h('td',{class:r.aspPrice>=0?'up':'down'},`${r.aspPrice>=0?'+':''}€${r.aspPrice.toFixed(1)}`),
+          h('td',{class:r.aspMix>=0?'up':'down'},`${r.aspMix>=0?'+':''}€${r.aspMix.toFixed(1)}`),
+          h('td',{class:r.revDelta>=0?'up':'down'},`${r.revDelta>=0?'+':''}${fmt(r.revDelta,'eur',true)}`))))));
+    box.append(
+      h('h2',null,`量 · 价 · 结构（PVM）自动归因 · ${res.cmpLabel}`),
+      pills,
+      h('div',{class:'notice',style:'margin:0 0 8px'},res.summary),
+      qaWarn,
+      chartsRow,
+      h('h3',{style:'margin:8px 0 6px'},`按「${res.dimLabel}」拆解贡献明细（按销额变化绝对值排序）`),
+      tbl);
+    showModalBox();
+    if(window.echarts){
+      const T=tokens();
+      const buildWf=(el,title,steps,fmtK)=>{
+        const ec=echarts.init(el,null,{renderer:'canvas'});
+        let run=0;
+        const base=[], pos=[], neg=[];
+        steps.forEach((st,idx)=>{
+          if(st.total){ base.push(0); pos.push(st.val>=0?{value:st.val,itemStyle:{color:T.s[0]}}:null); neg.push(st.val<0?{value:st.val,itemStyle:{color:T.s[0]}}:null); run=st.val; }
+          else{
+            const start=run, end=run+st.val; run=end;
+            base.push(Math.min(start,end));
+            pos.push(st.val>=0?st.val:null);
+            neg.push(st.val<0?Math.abs(st.val):null);
+          }
+        });
+        ec.setOption({
+          animation:false,
+          title:{text:title,left:6,top:0,textStyle:{fontSize:12,fontWeight:600,color:T.ink}},
+          grid:{left:12,right:12,top:34,bottom:26,containLabel:true},
+          xAxis:{type:'category',data:steps.map(s=>s.name),axisLabel:{color:T.muted,fontSize:10}},
+          yAxis:{type:'value',axisLabel:{color:T.muted,fontSize:10,formatter:axisFmt(fmtK)},splitLine:{lineStyle:{color:T.grid,type:'dashed'}}},
+          tooltip:{trigger:'axis',formatter:ps=>{ const i=ps[0].dataIndex, st=steps[i]; return `${esc(st.name)}：<b>${st.total?'':(st.val>=0?'+':'')}${esc(fmt(st.val,fmtK,true))}</b>`; }},
+          series:[
+            {type:'bar',stack:'wf',silent:true,itemStyle:{color:'transparent'},data:base},
+            {type:'bar',stack:'wf',itemStyle:{color:T.pos,borderRadius:[4,4,0,0]},label:{show:true,position:'top',fontSize:10,color:T.ink2,formatter:p=>p.value==null?'':(steps[p.dataIndex].total?'':'+')+fmt(steps[p.dataIndex].val,fmtK,true)},data:pos},
+            {type:'bar',stack:'wf',itemStyle:{color:T.neg,borderRadius:[4,4,0,0]},label:{show:true,position:'top',fontSize:10,color:T.ink2,formatter:p=>p.value==null?'':fmt(steps[p.dataIndex].val,fmtK,true)},data:neg},
+          ],
+        });
+      };
+      buildWf(chAsp,`均价（ASP）归因瀑布：€${Math.round(res.P0)} → €${Math.round(res.P1)}`,[
+        {name:'基期均价',val:res.P0,total:true},
+        {name:'同档调价',val:res.asp.price},
+        {name:'结构+交互',val:res.asp.mixTotal},
+        {name:'本期均价',val:res.P1,total:true},
+      ],'eur0');
+      buildWf(chRev,`销售额归因瀑布：${fmt(res.prev.totE,'eur',true)} → ${fmt(res.cur.totE,'eur',true)}`,[
+        {name:'基期销额',val:res.prev.totE,total:true},
+        {name:'销量规模',val:res.rev.vol},
+        {name:'同档调价',val:res.rev.price},
+        {name:'结构迁移',val:res.rev.mix},
+        {name:'本期销额',val:res.cur.totE,total:true},
+      ],'eur');
+    }
+  };
+  renderPvm();
+}
 function openDetail(a,b){
   const res=lastRes; if(!res) return; if(chart) chart.dispatchAction({type:'hideTip'});
   const c=res.cfg, xl=a>=0?res.sel.x.labels[a]:null, sl=b>=0&&c.s?res.sel.s.labels[b]:null;
@@ -171,6 +373,10 @@ function openDetail(a,b){
   box.append(h('h2',null,[xl,sl].filter(Boolean).join(' × ')||'合计'),h('p',{class:'say-line'},cellSentence(res,a,b)));
   const acts=h('div',{class:'detail-acts'});
   const act=(t,fn,primary)=>acts.append(h('button',{class:'btn sm'+(primary?' primary':''),onclick:()=>{ closeModal(); fn(); schedule(); }},t));
+  if(xl&&xl!==OTHER&&c.x){
+    const nxt=nextDrillDim(c.x);
+    if(nxt) acts.append(h('button',{class:'btn sm primary',title:`按预设层级下钻：${fieldName(c.x)} → ${fieldName(nxt)}`,onclick:()=>{ closeModal(); drillDownTo(c.x,xl,nxt); }},`⬇ 下钻到「${fieldName(nxt)}」`));
+  }
   for(const [key,lab] of [[c.x,xl],[c.s,sl]]) if(key&&lab&&lab!==OTHER){
     act(`只看 ${lab}`,()=>addValueFilter(key,lab,false,'both'));
     act(`排除 ${lab}`,()=>addValueFilter(key,lab,true,'both'));
@@ -298,14 +504,36 @@ function modelBrowser(root,extra,st,opt){
   const SPK={}, spkOf=f=>SPK[f]||(SPK[f]=modelSpark(Object.assign({},STATE,{measure:f==='e'?'eur':'units'}),extra,12));
   const q=h('input',{class:'inp',placeholder:'搜索型号、品牌、分类…',value:st.q});
   const colsBtn=h('button',{class:'btn sm mc-col-toggle',type:'button',title:'切换精简 7 列 / 全部 13 列'});
+  st.checked=st.checked instanceof Set?st.checked:new Set();
   const addLuBtn=h('button',{class:'btn sm',type:'button',title:'将当前前 8 款型号批量加入对阵',onclick:e=>{ const list8=(st.rows||[]).slice(0,8).map(x=>x.model); openLineupAssignMenu(e.currentTarget,list8,()=>draw()); }},'＋ 前 8 进对阵');
+  const bulkBar=h('div',{class:'mb-bulk',style:'display:none;align-items:center;gap:6px;flex-wrap:wrap;padding:6px 10px;margin:0 0 6px;border-radius:8px;background:var(--accent-bg,rgba(1,90,170,.08));border:1px solid var(--bd)'});
+  const syncBulkBar=()=>{
+    const picked=[...st.checked].filter(m=>(st.rows||[]).some(r=>r.model===m));
+    bulkBar.style.display=picked.length?'flex':'none';
+    if(!picked.length){ bulkBar.innerHTML=''; return; }
+    bulkBar.replaceChildren(
+      h('b',{style:'font-size:12px'},`已勾选 ${picked.length} 款型号`),
+      h('button',{type:'button',class:'btn sm primary',onclick:e=>openLineupAssignMenu(e.currentTarget,picked,()=>{ draw(); })},'＋ 批量进对阵'),
+      h('button',{type:'button',class:'btn sm',onclick:async()=>{
+        try{
+          if(typeof ensureXLSX==='function') await ensureXLSX();
+          const setP=new Set(picked), sub=(st.rows||[]).filter(r=>setP.has(r.model));
+          const rows=[['排名','型号','品牌','分类','销量','量份额','同比','销售额','均价'],...sub.map(r=>[r.rank,r.model,r.brand,r.seg,Math.round(r.u||0),Number.isFinite(r.share)?+(r.share*100).toFixed(2)+'%':'',Number.isFinite(r.gr)?+(r.gr*100).toFixed(1)+'%':'',Number.isFinite(r.e)?Math.round(r.e):'',Number.isFinite(r.asp)?Math.round(r.asp):''])];
+          const wb=XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(rows),'已选型号');
+          const buf=XLSX.write(wb,{type:'array',bookType:'xlsx'});
+          await exportOut('xlsx',`已选_${picked.length}款型号.xlsx`,new Blob([buf],{type:XLSX_TYPE}));
+        }catch(err){ toast('导出失败：'+(err?.message||err)); }
+      }},'导出选中 Excel'),
+      h('button',{type:'button',class:'btn sm',onclick:()=>{ navigator.clipboard?.writeText(picked.join('\n')).then(()=>toast(`已复制 ${picked.length} 个型号名（每行一个，可直接粘贴到对阵批量导入）`)).catch(()=>{}); }},'复制型号名'),
+      h('button',{type:'button',class:'link muted',style:'margin-left:auto',onclick:()=>{ st.checked.clear(); draw(); }},'清空勾选'));
+  };
   const cnt=h('span',{class:'cnt'}), list=h('div',{class:'table-wrap mb-list',tabindex:'0'}), card=h('aside',{class:'mcard'});
   const split=h('div',{class:'mb'+(allCols?' mb-wide':'')},list,card);
   if(opt.maxH){ list.style.maxHeight=opt.maxH; card.style.maxHeight=opt.maxH; }
   const syncColBtn=()=>{ colsBtn.textContent=allCols?'精简列':'全部列'; colsBtn.setAttribute('aria-pressed',allCols?'true':'false'); colsBtn.classList.toggle('on',allCols); split.classList.toggle('mb-wide',allCols); };
   syncColBtn();
   const X=data.excluded, exTag=X?h('span',{class:'tag mb-ex',title:`已自动排除汇总型号 ${X.labels.join('、')}（占 ${fmt(X.share,'pct')}），销量照常计入合计`},`已排除汇总型号 · ${fmt(X.share,'pct')}`):null;
-  root.append(h('div',{class:'mtool'},q,...(opt.tags||[]),exTag,addLuBtn,colsBtn,cnt),split);
+  root.append(h('div',{class:'mtool'},q,...(opt.tags||[]),exTag,addLuBtn,colsBtn,cnt),bulkBar,split);
   const show=r=>{ st.sel=r?r.model:null; $$('tr.sel',list).forEach(x=>x.classList.remove('sel')); if(r){ const tr=list.querySelector(`tr[data-m="${CSS.escape(r.model)}"]`); if(tr){ tr.classList.add('sel'); tr.scrollIntoView({block:'nearest'}); } } renderModelCard(card,r,st); };
   const draw=()=>{
     const LCOLS=listCols(hasE,allCols);
@@ -316,18 +544,24 @@ function modelBrowser(root,extra,st,opt){
     const toks=st.q.trim().toLowerCase().split(/\s+/).filter(Boolean).sort((a,b)=>b.length-a.length);
     const mark=s=>{ s=String(s); const t=toks.find(t=>s.toLowerCase().includes(t)); if(!t) return esc(s); const i=s.toLowerCase().indexOf(t); return esc(s.slice(0,i))+'<mark>'+esc(s.slice(i,i+t.length))+'</mark>'+esc(s.slice(i+t.length)); };
     const tipOf=(k,t)=>k==='rank'?`按${famL}排名`:k==='spark'?`近 12 月${famL}`:t||'';
-    const th=LCOLS.map(([k,l,al,t])=>`<th data-k="${k}" class="${al||''}${E_KEYS.includes(k)?' ecol':''}" title="${esc(tipOf(k,t))}">${l}${st.sort.k===k?`<span class="ar">${st.sort.dir>0?'▲':'▼'}</span>`:''}</th>`).join('')+'<th class="lu-act-th" title="快速加入/移出对阵"></th>';
+    const shownRows=rows.slice(0,st.limit);
+    const allChecked=shownRows.length>0&&shownRows.every(r=>st.checked.has(r.model));
+    const th=`<th class="mb-chk-th" style="width:26px;text-align:center"><input type="checkbox" class="mb-chk-all" title="全选/取消当前显示型号"${allChecked?' checked':''}></th>`+LCOLS.map(([k,l,al,t])=>`<th data-k="${k}" class="${al||''}${E_KEYS.includes(k)?' ecol':''}" title="${esc(tipOf(k,t))}">${l}${st.sort.k===k?`<span class="ar">${st.sort.dir>0?'▲':'▼'}</span>`:''}</th>`).join('')+'<th class="lu-act-th" title="快速加入/移出对阵"></th>';
     const nw='<span class="newtag">新</span>', cell=(k,r)=>{ switch(k){
       case 'rank': return `<td>${r.rank}</td>`; case 'model': return `<td>${mark(r.model)}</td>`; case 'brand': return `<td class="l">${mark(r.brand)}</td>`; case 'seg': return `<td class="l">${mark(r.seg)}</td>`;
       case 'u': return `<td>${fmt(r.u,'int')}</td>`; case 'share': return `<td>${fmt(r.share,'pct')}</td>`; case 'gr': return `<td>${r.isNew?nw:deltaHtml(r.gr,'gr')}</td>`;
       case 'e': return `<td class="ecol" title="${esc(fmt(r.e,'eur'))}">${fmt(r.e,'eur',true)}</td>`; case 'eshare': return `<td class="ecol">${fmt(r.eshare,'pct')}</td>`; case 'egr': return `<td class="ecol">${r.isNew?nw:deltaHtml(r.egr,'gr')}</td>`;
       case 'asp': return `<td>${fmt(r.asp,'eur0')}</td>`; case 'pidx': return `<td>${Number.isFinite(r.pidx)?Math.round(r.pidx):'–'}</td>`;
       case 'spark': return `<td class="spk">${spk?sparkSvg(spk.get(r.model),44,16):''}</td>`; } return '<td></td>'; };
-    const body=rows.slice(0,st.limit).map((r,i)=>{
-      const on=isInLineup(r.model);
-      return `<tr data-i="${i}" data-m="${esc(r.model)}"${r.model===st.sel?' class="sel"':''}>${LCOLS.map(([k])=>cell(k,r)).join('')}<td class="lu-act-td"><button type="button" class="mb-lu-btn${on?' on':''}" data-lu="${esc(r.model)}" title="${on?'已加入对阵（点击移出）':'加入对阵'}">${on?'✓':'＋'}</button></td></tr>`;
+    const body=shownRows.map((r,i)=>{
+      const on=isInLineup(r.model), ck=st.checked.has(r.model);
+      return `<tr data-i="${i}" data-m="${esc(r.model)}"${r.model===st.sel?' class="sel"':''}><td class="mb-chk-td" style="text-align:center"><input type="checkbox" class="mb-chk" data-m="${esc(r.model)}"${ck?' checked':''}></td>${LCOLS.map(([k])=>cell(k,r)).join('')}<td class="lu-act-td"><button type="button" class="mb-lu-btn${on?' on':''}" data-lu="${esc(r.model)}" title="${on?'已加入对阵（点击移出）':'加入对阵'}">${on?'✓':'＋'}</button></td></tr>`;
     }).join('');
     list.innerHTML=`<table class="models"><thead><tr>${th}</tr></thead><tbody>${body}</tbody></table>`+(rows.length>st.limit?`<div class="more-row"><button class="btn sm">再显示 100 个（余 ${nf0.format(rows.length-st.limit)}）</button></div>`:'')+(rows.length?'':'<p class="note" style="padding:18px;text-align:center">无匹配型号</p>');
+    const chkAll=$('.mb-chk-all',list);
+    if(chkAll) chkAll.onchange=()=>{ if(chkAll.checked) shownRows.forEach(r=>st.checked.add(r.model)); else shownRows.forEach(r=>st.checked.delete(r.model)); draw(); };
+    list.querySelectorAll('.mb-chk').forEach(cb=>{ cb.onclick=e=>e.stopPropagation(); cb.onchange=()=>{ if(cb.checked) st.checked.add(cb.dataset.m); else st.checked.delete(cb.dataset.m); syncBulkBar(); }; });
+    syncBulkBar();
     list.querySelectorAll('th[data-k]').forEach(x=>x.onclick=()=>{ const k=x.dataset.k; if(k==='spark') return; if(st.sort.k===k) st.sort.dir=-st.sort.dir; else st.sort={k,dir:['model','brand','seg','rank'].includes(k)?1:-1}; draw(); });
     list.querySelectorAll('tbody tr').forEach(tr=>tr.onclick=e=>{
       const btn=e.target.closest('.mb-lu-btn');

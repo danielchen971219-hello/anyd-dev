@@ -1,23 +1,24 @@
-# AnyD 多维数据分析工作台 · GfK（v5.2.0）
+# AnyD 多维数据分析工作台 · GfK（v5.3.0）
 
 **AnyD for GfK** 是一套面向家电 GfK 零售监测数据的**零安装、纯离线、全链路多维数据分析工作台**（支持浏览器单文件 HTML 版与 Windows / macOS Electron 桌面端，并可与智小能 AI 技能及 `agent-browser` 双向联动）。
 
-> 维护人：**陈贇豪**（工号：`20022510`） · 当前版本：**v5.2.0** · 架构详解见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+> 维护人：**陈贇豪**（工号：`20022510`） · 当前版本：**v5.3.0** · 架构详解见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 
 ---
 
-## 一、v5.2.0 核心特性
+## 一、v5.3.0 核心特性
 
-- **新增第 6 核心板块「新品布局（NPD Radar）」：EU EPREL 雷达 · 关注竞品网站 · 辅助新品定义**
-  - **多源新品采集与自动对撞**：支持欧盟 EPREL 官方 Public API 增量同步（桌面端免 CORS、密钥仅落盘本机 `userData` `0600`）、免密钥拖拽导入官网 CSV/JSON/XLSX，以及**「关注网站」竞品通道**（预置 14 个欧洲品牌官网与主流零售电商 + 自定义任意 URL），桌面端原生接入 **`agent-browser` CLI 技能**与双模合规抓取（HTTP+JSON-LD 优先，SPA 降级隐藏窗口，遇人机验证自动中止），自动与当前 GfK 数据库做三级型号对撞，仅将库中无相同型号的新品跨源合并入池。
-  - **6 类主动盯盘预警**：自动监控竞品高能效/超静音突袭、同宽段 P90/P10 标杆突破、单集团密集换代潮、我方防御空白、盯盘款正式登陆 GfK 以及官网/电商首发上新，联动顶栏未读角标、24h 自动巡检与桌面端系统原生通知。
-  - **机会白点矩阵 & 辅助定义新品**：8×8 透明评分热力矩阵联动「守底线 / 主力对标 / 引领标杆」三档参数建议与实时 5 维竞争力雷达，支持多方案草案保存、16:9 新品立项卡原生 PPTX 导出、以及将未上盘竞品/草案以虚拟卡形式送入「对阵」模拟卡位（不污染真实 GfK 销量）。
-- **精密仪控科技风（Precision Telemetry）& 全链路流畅度升级**
-  - 航空冷白 / 深空黑曜双主题与 Electron 零闪烁主题启动，高频检索输入防抖、`content-visibility: auto` 离屏渲染跳过、rAF 合批 ResizeObserver 与 ECharts 渐进渲染优化。
-- **智小能 × 本地桌面端双模联动增强**
-  - 新增本地回环安全桥接（`127.0.0.1` + Bearer Token + 45ms `fs.watch` 瞬时唤醒）、CLI `--workspace` 静默切区、原生无头 PDF 导出（`formats:["pdf"]`），并新增 `importEprel` / `addWatchSite` / `ingestWebModels` / `listNpdRadar` / `saveNpdConcept` 联动指令。
-- **开屏预热、产品对阵与市场引领策略报告**
-  - 保留 2.0 秒「艺术 × 科技」交互开屏与后台静默预热、对阵双向真冻结与极简透明 16:9 PPTX 导出、以及确定性四道验算的市场引领策略报告。
+- **专业 BI 四大核心能力（纯 GfK 零外部数据依赖）**
+  - **看板跨图交叉联动 + 层级下钻**：看板任一 ECharts 卡片点击柱子/扇区即可对同页其余卡片交叉筛选并弹出顶部「🔗 跨图联动筛选」胶囊条；分析页支持 `集团→品牌→型号` / `大类→分类→价位带` / `年→季→月` 一键下钻与面包屑上卷。
+  - **PVM「量 · 价 · 结构」自动归因瀑布**：数学精确闭合拆解均价变化（同档调价 / 结构迁移 / 交互）与销售额变化（销量规模 / 同档调价 / 结构迁移），支持 6 维切换、双瀑布 ECharts 与一键导出归因 Excel。
+  - **折线图高级能力（DataZoom + 目标参考线 + 趋势预测 + 异动标红）**：长周期时间轴拖拽缩放、自定义水平/垂直目标红线、未来 3/6 月季节性外推虚线（`<24` 月自动降级线性）及 MAD 稳健 Z-score 突变月自动标点。
+  - **气泡图框选直进对阵（Brush）+ 派生/自定义公式指标**：气泡图鼠标拉框批量筛项或送型号进对阵；新增 5 项纯 GfK 派生指标（单型号销额、高能效占比 A/B 级、大容积占比 ≥400L、新品销量占比 ≤12 月、铺货单点产出）与零 `eval` 安全公式自定义指标。
+- **多维数据中台提效与导入导出极速闭环（P0–P2）**
+  - **导入导出零摩擦**：修复全品类导出目录映射；桌面端手动导出报告直连无头高清 PDF（含策略一页纸横向 PDF）；已连工作文件夹默认防覆盖直存并带 Toast「定位文件」；新增「一键导出汇报大礼包（大盘 + 报告 + 看板 + 对阵）」、智能全窗口拖拽分流（GfK / EPREL / 口径与分析 JSON / 备份 / 实拍图）、大表 Worker 异步解析与去重、分析/大盘剪贴板拷图、分析表一键 Excel 及「导出带数据工作台」按国家裁剪。
+  - **跨板块协同与六板块深度升级**：新增全站市场·期间一键同步与自动联动、`Alt+1~6` 切页、增强 `⌘K`（直搜在库型号/报告/导出命令/最近导出）；看板补齐 16:9 PPTX 与 `⌘Z` 撤销/临时聚焦；分析页支持筛选预设与型号榜自由多选；策略报告对齐 v2 病灶阈值并升级 6 项质检 + 三口径声明条；对阵支持批量粘贴型号入阵、拖图自动配图与双 Sheet（含参数 PK）Excel；新品布局支持失败站点重试、多方案组合立项 PPT 与反向深链。
+- **既有核心底座（v5.2.0 延续）**
+  - **第 6 核心板块「新品布局（NPD Radar）」**：EU EPREL API/文件免密钥导入 + 关注竞品网站（14 个预置 + 自定义 URL）+ 原生 `agent-browser` CLI 抓取 + 6 类主动预警 + 8×8 机会白点矩阵 + 虚拟卡送对阵。
+  - **精密仪控科技风 & 智小能双模联动**：航空冷白/深空黑曜双主题、`127.0.0.1` 本地安全回环桥接、2.0 秒艺术×科技开屏预热、双向冻结对阵与 16:9 原生 PPTX 引擎。
 
 ---
 
@@ -28,11 +29,11 @@
 无需配置浏览器权限，适合日常本地分析与多文件夹管理：
 
 1. **Windows 安装或解压运行**
-   - **安装版**（`AnyD-Setup-5.2.0-x64.exe`）：免管理员权限安装至当前用户目录，自动创建桌面快捷方式。
-   - **绿色便携版**（`AnyD-Portable-5.2.0-win-x64.zip`）：解压后直接双击 `AnyD.exe` 运行；如需把配置存在程序目录而非 `%APPDATA%`，在 `AnyD.exe` 同级目录新建空文件 `portable.flag` 或空文件夹 `data` 即可。
+   - **安装版**（`AnyD-Setup-5.3.0-x64.exe`）：免管理员权限安装至当前用户目录，自动创建桌面快捷方式。
+   - **绿色便携版**（`AnyD-Portable-5.3.0-win-x64.zip`）：解压后直接双击 `AnyD.exe` 运行；如需把配置存在程序目录而非 `%APPDATA%`，在 `AnyD.exe` 同级目录新建空文件 `portable.flag` 或空文件夹 `data` 即可。
    - 若首次启动触发 Windows SmartScreen 提示「Windows 已保护你的电脑」，点击 **更多信息 → 仍要运行**。
 2. **macOS 安装与运行（Apple Silicon / Intel）**
-   - 打开对应的镜像文件（Apple Silicon M 芯片选 `AnyD-5.2.0-mac-arm64.dmg`，Intel 芯片选 `AnyD-5.2.0-mac-x64.dmg`），将 `AnyD.app` 拖入「应用程序（Applications）」。
+   - 打开对应的镜像文件（Apple Silicon M 芯片选 `AnyD-5.3.0-mac-arm64.dmg`，Intel 芯片选 `AnyD-5.3.0-mac-x64.dmg`），将 `AnyD.app` 拖入「应用程序（Applications）」。
    - 若因未配置 Apple Developer 公证证书首次打开弹出「无法验证开发者 / 已损坏」提示：可在访达右键点击 `AnyD.app` 选择 **打开**，或在终端执行 `xattr -cr /Applications/AnyD.app` 后正常双击启动。
    - 本地源码运行/自打包（需 Node.js 20+ 与 Python 3）：进入 `desktop/` 执行 `npm install && npm start` 即可直接以原生 Mac 应用启动测试，或运行 `bash desktop/scripts/build-mac.sh` 打出 `.dmg`。
 3. **自动恢复工作文件夹**
@@ -40,7 +41,7 @@
 
 ### 方式 2：浏览器离线单文件 HTML 版
 
-1. 使用新版 **Microsoft Edge** 或 **Google Chrome** 直接双击打开单文件产物 `AnyD工作台_v5.2.0.html`（或构建包内的 `scripts/anyd_app.html`）。
+1. 使用新版 **Microsoft Edge** 或 **Google Chrome** 直接双击打开单文件产物 `AnyD工作台_v5.3.0.html`（或构建包内的 `scripts/anyd_app.html`）。
 2. **工作文件夹模式 vs 示例模式**
    - 点击 **「选择工作文件夹…」**：绑定本地工作目录，所有数据、分类口径、看板、报告与产品图库均自动落盘保存；并开启 **智小能 AI 联动**。
    - 点击 **「先看示例数据」**：进入内置虚构数据集直接预览全部图表与功能（改动仅留存内存，关闭页面不保存）。
@@ -109,7 +110,7 @@
 
 ```text
 anyd-dev/
-├─ VERSION                     唯一版本源（当前 5.2.0），通过 bump 同步全仓
+├─ VERSION                     唯一版本源（当前 5.3.0），通过 bump 同步全仓
 ├─ README.md                   使用说明与开发手册（本文件）
 ├─ docs/ARCHITECTURE.md        核心引擎与数据流架构说明
 ├─ src/
@@ -138,7 +139,7 @@ python3 tools/build.py verify                    # 构建 + CSS 规范（禁 bod
 python3 tools/build.py desktop-sync              # 同步构建单文件 HTML 到 desktop/app/anyd_app.html
 python3 tools/build.py deploy                    # 备份并部署到 ../.agents/skills/anyd-gfk-html
 python3 tools/build.py pack                      # 生成发布压缩包 dist/anyd-gfk-skill_html_v<VERSION>.zip
-python3 tools/build.py bump 5.2.0                # 同步版本号到 VERSION / versioning.js / get_app.py / SKILL.md / desktop
+python3 tools/build.py bump 5.3.0                # 同步版本号到 VERSION / versioning.js / get_app.py / SKILL.md / desktop
 ```
 
 ### Windows & macOS 桌面端自动构建

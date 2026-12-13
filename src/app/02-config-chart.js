@@ -300,12 +300,36 @@ function pickMeasure(anchor){
     ok.forEach(([id,l])=>body.append(h('button',{class:'item'+(STATE.measure===id?' on':''),onclick:()=>{ closePop(); STATE.measure=id; schedule(); }},
       h('span',{class:'tx'},h('span',{class:'l'},l),measDesc(id)?h('span',{class:'ds'},measDesc(id)):null))));
   }
+  const savedC=ls.get('customMeasures',[]);
+  if(Array.isArray(savedC)&&savedC.length){
+    body.append(h('div',{class:'grp'},'已保存公式指标'));
+    savedC.forEach((cm,idx)=>{
+      const cid=`calc:${cm.label}:${cm.fmt||'num1'}:${cm.expr}`;
+      body.append(h('div',{class:'item'+(STATE.measure===cid?' on':''),style:'display:flex;align-items:center;gap:6px;cursor:pointer',onclick:()=>{ closePop(); STATE.measure=cid; schedule(); }},
+        h('span',{class:'tx',style:'flex:1'},h('span',{class:'l'},cm.label),h('span',{class:'ds'},cm.expr)),
+        h('button',{type:'button',class:'tok-x',title:'删除该公式指标',onclick:e=>{ e.stopPropagation(); savedC.splice(idx,1); ls.set('customMeasures',savedC); if(STATE.measure===cid){ STATE.measure='units'; schedule(); } closePop(); pickMeasure(anchor); }},'×')));
+    });
+  }
   body.append(h('div',{class:'grp'},'自定义：任意数值字段 × 聚合方式'));
   const cf=h('select'), ca=h('select');
   [...FIELDS.values()].filter(f=>f.kind==='num').forEach(f=>cf.append(h('option',{value:f.k},f.sl)));
   Object.entries(AGG_LABEL).forEach(([k,l])=>ca.append(h('option',{value:k},l)));
   const cur=String(STATE.measure).split(':'); if(cur.length>1&&AGG_LABEL[cur[0]]){ ca.value=cur[0]; cf.value=cur.slice(1).join(':'); } else ca.value='wavg';
   body.append(h('div',{class:'row'},cf,ca,h('button',{class:'btn sm primary',onclick:()=>{ closePop(); STATE.measure=`${ca.value}:${cf.value}`; schedule(); }},'应用')));
+  body.append(h('div',{class:'grp'},'自定义公式指标（变量：UNITS / EUR / ASP / MODELS / DWGT / VOL / KWH）'));
+  const fnInp=h('input',{class:'inp',placeholder:'指标名，如 铺货单产',style:'width:110px'});
+  const feInp=h('input',{class:'inp',placeholder:'公式，如 UNITS / DWGT',style:'flex:1;min-width:130px'});
+  const ffSel=h('select',{style:'width:76px'},...[['num1','小数'],['eur0','欧元 €'],['pct','百分比 %'],['int','整数']].map(([v,l])=>h('option',{value:v},l)));
+  body.append(h('div',{class:'row',style:'flex-wrap:wrap;gap:6px'},fnInp,feInp,ffSel,h('button',{class:'btn sm primary',onclick:()=>{
+    const lb=fnInp.value.trim().replace(/:/g,' '), ex=feInp.value.trim();
+    if(!lb||!ex){ toast('请填写指标名称和公式'); return; }
+    const testVal=evalSafeFormula(ex,{UNITS:100,EUR:50000,ASP:500,MODELS:10,BRANDS:5,UPM:10,EPM:5000,VOL:350,DWGT:50,DUNW:40,KWH:150,PI:100});
+    if(!Number.isFinite(testVal)){ toast('公式语法无效或含未知变量，请使用 UNITS/EUR/ASP/MODELS/DWGT 等'); return; }
+    const next=ls.get('customMeasures',[]).filter(x=>x.label!==lb);
+    next.unshift({label:lb,fmt:ffSel.value,expr:ex});
+    ls.set('customMeasures',next.slice(0,12));
+    closePop(); STATE.measure=`calc:${lb}:${ffSel.value}:${ex}`; schedule(); toast(`已创建公式指标「${lb}」`);
+  }},'保存并用')));
   p.append(body); placePop(p,anchor);
 }
 function pickShow(anchor){
@@ -317,6 +341,51 @@ function pickShow(anchor){
 }
 
 /* ---------- 口径条（含可一键清除的筛选胶囊） ---------- */
+function filterPresets(){ return ls.get('filterPresets',[]); }
+function saveFilterPresets(list){ ls.set('filterPresets',(list||[]).slice(0,16)); }
+function openFilterPresetMenu(anchor){
+  const list=filterPresets();
+  const hasCur=(CUR_MKT&&CUR_MKT!=='ALL')||(STATE.filters&&STATE.filters.some(filterActive));
+  const items=[];
+  if(hasCur){
+    items.push({label:'＋ 保存当前筛选为预设…',hint:`${(STATE.filters||[]).filter(filterActive).length+(CUR_MKT&&CUR_MKT!=='ALL'?1:0)} 项条件`,fn:()=>{
+      const defName=[CUR_MKT!=='ALL'?CUR_MKT:'',...activeOf('both').map(f=>filterText(f,2)),...activeOf('num').map(f=>filterText(f,2))].filter(Boolean).join(' · ')||'常用筛选';
+      const nm=prompt('给这组筛选预设起个名字：',defName);
+      if(!nm||!nm.trim()) return;
+      const next=filterPresets().filter(x=>x.name!==nm.trim());
+      next.unshift({id:uid(),name:nm.trim(),market:CUR_MKT,filters:clone((STATE.filters||[]).filter(filterActive))});
+      saveFilterPresets(next);
+      toast(`已保存筛选预设「${nm.trim()}」`);
+      render();
+    }});
+  }
+  if(list.length){
+    if(items.length) items.push('-');
+    list.forEach(pr=>{
+      items.push({label:pr.name,hint:(pr.market&&pr.market!=='ALL'?pr.market+' · ':'')+`${(pr.filters||[]).length} 条件`,fn:()=>{
+        if(pr.market) setMarket(pr.market);
+        STATE.filters=clone(pr.filters||[]);
+        dropStaleFilters();
+        schedule();
+        toast(`已套用筛选预设「${pr.name}」`);
+      }});
+    });
+    items.push('-');
+    items.push({label:'删除某个预设…',fn:()=>{
+      const names=list.map((x,i)=>`${i+1}. ${x.name}`).join('\n');
+      const pick=prompt('输入要删除的预设序号：\n'+names);
+      const idx=parseInt(pick,10)-1;
+      if(idx>=0&&idx<list.length){
+        const rm=list.splice(idx,1)[0];
+        saveFilterPresets(list);
+        toast(`已删除预设「${rm.name}」`);
+        render();
+      }
+    }});
+  }
+  if(!items.length) items.push({label:'暂无预设（添加筛选条件后即可保存）',disabled:true});
+  menu(anchor,{title:'常用筛选组合',sub:'跨图表一键复用筛选条件'},items);
+}
 function appendScopeChips(box){
   const chips=[];
   if(CUR_MKT&&CUR_MKT!=='ALL'){
@@ -324,10 +393,15 @@ function appendScopeChips(box){
   }
   activeOf('both').forEach(f=>chips.push({cls:'den',text:filterText(f,3),rm:()=>{ STATE.filters=STATE.filters.filter(x=>x.id!==f.id); schedule(); }}));
   activeOf('num').forEach(f=>chips.push({cls:'num',text:'关注：'+filterText(f,3),rm:()=>{ STATE.filters=STATE.filters.filter(x=>x.id!==f.id); schedule(); }}));
-  if(!chips.length) return;
+  const hasPresets=filterPresets().length>0;
+  const hasDrill=typeof DRILL_STACK!=='undefined'&&DRILL_STACK.length>0;
+  if(!chips.length&&!hasPresets&&!hasDrill) return;
+  const drillBtn=hasDrill?h('button',{type:'button',class:'schip num',title:'返回下钻前的上一层级',onclick:()=>{ if(typeof popDrillUp==='function') popDrillUp(); }},`← 返回上一层（${DRILL_STACK[DRILL_STACK.length-1].label}）`):null;
   const bar=h('div',{class:'scope-chips'},
+    drillBtn,
     ...chips.map(c=>h('span',{class:'schip '+c.cls},h('span',null,c.text),h('button',{type:'button',class:'schip-x',title:'移除该筛选',onclick:c.rm},'×'))),
-    chips.length>=2?h('button',{type:'button',class:'link muted',onclick:()=>{ if(CUR_MKT!=='ALL'){ CUR_MKT='ALL'; ls.set('market','ALL'); RANKS.clear(); } STATE.filters=[]; schedule(); }},'清空筛选'):null);
+    chips.length>=2?h('button',{type:'button',class:'link muted',onclick:()=>{ if(CUR_MKT!=='ALL'){ CUR_MKT='ALL'; ls.set('market','ALL'); RANKS.clear(); } STATE.filters=[]; if(typeof DRILL_STACK!=='undefined') DRILL_STACK.length=0; schedule(); }},'清空筛选'):null,
+    h('button',{type:'button',class:'link muted',title:'保存当前筛选条件或一键套用已存预设',onclick:e=>openFilterPresetMenu(e.currentTarget)},hasPresets?`筛选预设 (${filterPresets().length}) ▾`:'存为筛选预设'));
   box.append(bar);
 }
 function openExploreCaliberPop(anchor,res,den){
@@ -1391,8 +1465,10 @@ function renderChartTypes(){
   const paneOff=ls.get('explorePaneCollapsed',false)===true;
   box.append(h('span',{class:'sp'}),
     h('button',{class:'tb-btn'+(paneOff?' on':''),title:paneOff?'展开右侧筛选与常用分析栏':'收起右侧筛选栏，全宽看大图表',onclick:toggleExplorePane},uiIcEl(paneOff?'sidebar':'expand',14),paneOff?'展开筛选':'宽屏'),
+    h('button',{class:'tb-btn',title:'PVM 量·价·结构自动归因瀑布：拆解均价与销售额变化驱动因子',onclick:()=>{ if(typeof openPvmModal==='function') openPvmModal(); }},uiIcEl('spark',14),'归因分析'),
     h('button',{class:'tb-btn',title:'将当前分析图插入到「大盘」对应国家或区域页',onclick:e=>{ if(typeof pinCurrentToOverview==='function') pinCurrentToOverview(e.currentTarget); }},uiIcEl('pin',14),'插入大盘'),
-    h('button',{class:'tb-btn',title:'Top N、排序、高亮、分段、金额单位',onclick:e=>openChartOpts(e.currentTarget)},uiIcEl('sliders',14),'设置'),
+    h('button',{class:'tb-btn',title:'Top N、排序、高亮、预测、参考线、分段与金额单位',onclick:e=>openChartOpts(e.currentTarget)},uiIcEl('sliders',14),'设置'),
+    h('button',{class:'tb-btn',title:'复制高清图表到剪贴板，直接粘贴到企微 / PPT',onclick:()=>copyChartPng()},uiIcEl('copy',14),'复制图'),
     h('button',{class:'tb-btn',title:'按个人图片导出偏好导出；可在设置中修改',onclick:()=>exportChartPng()},uiIcEl('image',14),'导出图片'));
 }
 /* ===== END 02-config-chart.js ===== */

@@ -565,6 +565,61 @@ function globalRank(key,bins){
 
 /* ============================== 指标 ============================== */
 const AGG_LABEL={sum:'合计',wavg:'销量加权平均',avg:'简单平均',max:'最大值',min:'最小值'};
+/* 安全四则算术求值器（零 eval / new Function，供自定义派生指标复用） */
+function evalSafeFormula(expr,vars){
+  const src=String(expr||'').trim();
+  if(!src||src.length>200) return NaN;
+  const toks=[];
+  let p=0;
+  while(p<src.length){
+    const ch=src[p];
+    if(/\s/.test(ch)){ p++; continue; }
+    if('+-*/()'.includes(ch)){ toks.push({t:ch}); p++; continue; }
+    const numM=/^\d+(?:\.\d+)?/.exec(src.slice(p));
+    if(numM){ toks.push({t:'num',v:parseFloat(numM[0])}); p+=numM[0].length; continue; }
+    const idM=/^[A-Za-z_][A-Za-z0-9_]*/.exec(src.slice(p));
+    if(idM){ toks.push({t:'id',v:idM[0].toUpperCase()}); p+=idM[0].length; continue; }
+    return NaN;
+  }
+  let pos=0;
+  const peek=()=>toks[pos];
+  const parseExpr=()=>{
+    let v=parseTerm();
+    while(peek()&&(peek().t==='+'||peek().t==='-')){
+      const op=toks[pos++].t, r=parseTerm();
+      v=op==='+'?v+r:v-r;
+    }
+    return v;
+  };
+  const parseTerm=()=>{
+    let v=parseUnary();
+    while(peek()&&(peek().t==='*'||peek().t==='/')){
+      const op=toks[pos++].t, r=parseUnary();
+      v=op==='*'?v*r:(r===0?NaN:v/r);
+    }
+    return v;
+  };
+  const parseUnary=()=>{
+    if(peek()&&peek().t==='+'){ pos++; return parseUnary(); }
+    if(peek()&&peek().t==='-'){ pos++; return -parseUnary(); }
+    return parseAtom();
+  };
+  const parseAtom=()=>{
+    const tk=peek();
+    if(!tk) return NaN;
+    if(tk.t==='num'){ pos++; return tk.v; }
+    if(tk.t==='id'){ pos++; const val=vars&&Object.prototype.hasOwnProperty.call(vars,tk.v)?vars[tk.v]:NaN; return Number.isFinite(val)?val:NaN; }
+    if(tk.t==='('){ pos++; const v=parseExpr(); if(!peek()||peek().t!==')') return NaN; pos++; return v; }
+    return NaN;
+  };
+  const out=parseExpr();
+  return pos===toks.length&&Number.isFinite(out)?out:NaN;
+}
+function parseCustomMeasureId(id){
+  const m=/^calc:([^:]+):([^:]+):(.+)$/.exec(String(id||''));
+  if(!m) return null;
+  return {label:m[1],fmt:['pct','eur0','num1','int','x1'].includes(m[2])?m[2]:'num1',expr:m[3]};
+}
 function measure(id){
   const U=col('UNITS').vals, E=DS.cols.EUR?DS.cols.EUR.vals:null;
   const sumM=(V,label,fmtK)=>({id,label,fmt:fmtK,share:true,additive:true,
@@ -579,6 +634,43 @@ function measure(id){
   }
   if(id==='upm'&&DS.cols.MODEL){ const C=DS.cols.MODEL.codes, AGF=aggModels(); return {id,label:'单型号产出',fmt:'num1',share:false,additive:false,
     init:()=>({u:0,s:new Set()}),add:(a,i)=>{ const u=U[i]; if(u>0&&!(AGF&&AGF[C[i]])){a.u+=u;a.s.add(C[i]);} },merge:(a,b)=>{a.u+=b.u;b.s.forEach(v=>a.s.add(v));},val:a=>a&&a.s.size?a.u/a.s.size:NaN}; }
+  if(id==='epm'&&DS.cols.MODEL&&E){ const C=DS.cols.MODEL.codes, AGF=aggModels(); return {id,label:'单型号销额',fmt:'eur',share:false,additive:false,
+    init:()=>({e:0,s:new Set()}),add:(a,i)=>{ const u=U[i],e=E[i]; if(u>0&&e===e&&!(AGF&&AGF[C[i]])){a.e+=e;a.s.add(C[i]);} },merge:(a,b)=>{a.e+=b.e;b.s.forEach(v=>a.s.add(v));},val:a=>a&&a.s.size?a.e/a.s.size:NaN}; }
+  if(id==='high_eec_share'&&DS.cols.EEC){ const C=DS.cols.EEC, ok=Uint8Array.from(C.labels,l=>/^[AB](\+*)?$/i.test(String(l||'').trim())?1:0);
+    return {id,label:'高能效占比 (A/B级)',fmt:'pct',share:false,additive:false,
+      init:()=>({h:0,t:0}),add:(a,i)=>{ const u=U[i]; if(u>0){ a.t+=u; if(ok[C.codes[i]]) a.h+=u; } },merge:(a,b)=>{a.h+=b.h;a.t+=b.t;},val:a=>a&&a.t>0?a.h/a.t:NaN}; }
+  if(id==='large_vol_share'&&DS.cols.VOL){ const V=DS.cols.VOL.vals;
+    return {id,label:'大容积占比 (≥400L)',fmt:'pct',share:false,additive:false,
+      init:()=>({h:0,t:0}),add:(a,i)=>{ const u=U[i],v=V[i]; if(u>0&&v===v){ a.t+=u; if(v>=400) a.h+=u; } },merge:(a,b)=>{a.h+=b.h;a.t+=b.t;},val:a=>a&&a.t>0?a.h/a.t:NaN}; }
+  if(id==='new_model_share'&&col('AGE')){ const V=col('AGE').vals;
+    return {id,label:'新品销量占比 (≤12月)',fmt:'pct',share:false,additive:false,
+      init:()=>({h:0,t:0}),add:(a,i)=>{ const u=U[i],v=V[i]; if(u>0&&v===v){ a.t+=u; if(v>=0&&v<=12) a.h+=u; } },merge:(a,b)=>{a.h+=b.h;a.t+=b.t;},val:a=>a&&a.t>0?a.h/a.t:NaN}; }
+  if(id==='dist_yield'&&DS.cols.DWGT){ const D=DS.cols.DWGT.vals;
+    return {id,label:'铺货单点产出',fmt:'num1',share:false,additive:false,
+      init:()=>({u:0,ws:0,ww:0}),add:(a,i)=>{ const u=U[i],d=D[i]; if(u>0){ a.u+=u; if(d===d&&d>0){ a.ws+=d*u; a.ww+=u; } } },merge:(a,b)=>{a.u+=b.u;a.ws+=b.ws;a.ww+=b.ww;},val:a=>{ const dw=a&&a.ww>0?a.ws/a.ww:0; return dw>0?a.u/dw:NaN; }}; }
+  const cm=parseCustomMeasureId(id);
+  if(cm){
+    const MC=DS.cols.MODEL?DS.cols.MODEL.codes:null, AGF=MC?aggModels():null;
+    const BC=DS.cols.BRAND?DS.cols.BRAND.codes:null;
+    const VOL=DS.cols.VOL?DS.cols.VOL.vals:null, DWGT=DS.cols.DWGT?DS.cols.DWGT.vals:null, DUNW=DS.cols.DUNW?DS.cols.DUNW.vals:null, KWH=DS.cols.KWH?DS.cols.KWH.vals:null, PI=DS.cols.PI?DS.cols.PI.vals:null;
+    return {id,label:cm.label,fmt:cm.fmt,share:false,additive:false,
+      init:()=>({u:0,e:0,ms:new Set(),bs:new Set(),volS:0,volW:0,dwS:0,dwW:0,duS:0,duW:0,kwS:0,kwW:0,piS:0,piW:0}),
+      add:(a,i)=>{ const u=U[i]; if(!(u>0)) return; a.u+=u; if(E&&E[i]===E[i]) a.e+=E[i];
+        if(MC&&!(AGF&&AGF[MC[i]])) a.ms.add(MC[i]); if(BC) a.bs.add(BC[i]);
+        if(VOL&&VOL[i]===VOL[i]){ a.volS+=VOL[i]*u; a.volW+=u; }
+        if(DWGT&&DWGT[i]===DWGT[i]){ a.dwS+=DWGT[i]*u; a.dwW+=u; }
+        if(DUNW&&DUNW[i]===DUNW[i]){ a.duS+=DUNW[i]*u; a.duW+=u; }
+        if(KWH&&KWH[i]===KWH[i]){ a.kwS+=KWH[i]*u; a.kwW+=u; }
+        if(PI&&PI[i]===PI[i]){ a.piS+=PI[i]*u; a.piW+=u; }
+      },
+      merge:(a,b)=>{ a.u+=b.u; a.e+=b.e; b.ms.forEach(v=>a.ms.add(v)); b.bs.forEach(v=>a.bs.add(v));
+        a.volS+=b.volS; a.volW+=b.volW; a.dwS+=b.dwS; a.dwW+=b.dwW; a.duS+=b.duS; a.duW+=b.duW; a.kwS+=b.kwS; a.kwW+=b.kwW; a.piS+=b.piS; a.piW+=b.piW; },
+      val:a=>{ if(!a||!(a.u>0)) return NaN;
+        const vars={UNITS:a.u,EUR:a.e,ASP:a.u>0?a.e/a.u:NaN,MODELS:a.ms.size,BRANDS:a.bs.size,UPM:a.ms.size?a.u/a.ms.size:NaN,EPM:a.ms.size?a.e/a.ms.size:NaN,
+          VOL:a.volW?a.volS/a.volW:NaN,DWGT:a.dwW?a.dwS/a.dwW:NaN,DUNW:a.duW?a.duS/a.duW:NaN,KWH:a.kwW?a.kwS/a.kwW:NaN,PI:a.piW?a.piS/a.piW:NaN};
+        return evalSafeFormula(cm.expr,vars);
+      }};
+  }
   const p=String(id).split(':'); const agg=p[0], key=p.slice(1).join(':');
   const c=col(key);
   if(c&&c.kind==='num'&&AGG_LABEL[agg]){
@@ -597,7 +689,8 @@ function measure(id){
 const MEAS_UI=[
   ['规模',[['units','销量'],['eur','销售额']]],
   ['价格',[['asp','均价'],['wavg:PI','价格指数（销量加权）'],['wavg:PL','每升价格（销量加权）']]],
-  ['产品线',[['models','在售型号数'],['brands','在售品牌数'],['upm','单型号产出']]],
+  ['产品线',[['models','在售型号数'],['brands','在售品牌数'],['upm','单型号产出'],['epm','单型号销额']]],
+  ['派生效率与结构',[['high_eec_share','高能效占比 (A/B级)'],['large_vol_share','大容积占比 (≥400L)'],['new_model_share','新品销量占比 (≤12月)'],['dist_yield','铺货单点产出']]],
   ['规格（销量加权平均）',[['wavg:VOL','平均总容积'],['wavg:VOLFRIG','平均冷藏容积'],['wavg:VOLFRZ','平均冷冻容积'],['wavg:HEIGHT','平均高度'],['wavg:WIDTH','平均宽度'],['wavg:DEPTH','平均深度'],['wavg:KWH','平均年耗电'],['wavg:NOISEDB','平均噪音'],['wavg:AGE','平均上市月龄']]],
   ['分销与其他',[['wavg:DUNW','D.UNW. SALES（销量加权）'],['wavg:DWGT','D.WGT. SALES（销量加权）']]],
   ['自定义',[['custom','自定义…']]],
@@ -607,7 +700,13 @@ function measureAvailable(id){
   if(id==='units') return true;
   if(id==='eur'||id==='asp') return !!DS.cols.EUR;
   if(id==='models'||id==='upm') return !!DS.cols.MODEL;
+  if(id==='epm') return !!(DS.cols.MODEL&&DS.cols.EUR);
   if(id==='brands') return !!DS.cols.BRAND;
+  if(id==='high_eec_share') return !!DS.cols.EEC;
+  if(id==='large_vol_share') return !!DS.cols.VOL;
+  if(id==='new_model_share') return !!col('AGE');
+  if(id==='dist_yield') return !!DS.cols.DWGT;
+  if(parseCustomMeasureId(id)) return true;
   const k=id.split(':').slice(1).join(':'); return !!(col(k));
 }
 
@@ -972,6 +1071,155 @@ function modelInfo(label){
   for(const k of CARD_KEYS){ const c=col(k); if(!c||best<0) continue; const v=c.kind==='cat'?c.labels[c.codes[best]]:c.vals[best]; if(v!==EMPTY&&v!==''&&!(typeof v==='number'&&!Number.isFinite(v))) attr[k]=v; }
   let act=0; for(let m=0;m<DS.span;m++) if(mu[m]>0) act++;
   return {mu,me,attr,markets:[...mkts].sort(natCmp),activeMonths:act};
+}
+
+/* ============================== 5.3.0 专业 BI 分析算法：PVM 量价结构归因 & 时间序列预测/异动 ============================== */
+/* 数学恒等闭合：
+   - 均价变化 ΔASP = P1 - P0 = aspPrice + aspMix + aspInter
+   - 销额变化 ΔEUR = E1 - E0 = revVol + revPrice + revMix
+   过滤 u>0 且 e>=0 的有效记录，并显式报告被隔离的负销量/缺销额行数。 */
+function computePvmAttribution(cfg,dimKey){
+  if(!DS||!DS.cols.EUR) return {ok:false,error:'当前数据缺少销售额（EUR）列，无法进行量·价·结构归因'};
+  const [lo,hi]=resolvePeriod(cfg.period), len=hi-lo+1;
+  const wantMom=cfg.compare==='mom';
+  let off=wantMom?len:12, cmpLabel=wantMom?'环比':'同比';
+  if(lo-off<0){
+    if(!wantMom&&lo-len>=0){ off=len; cmpLabel='环比'; }
+    else return {ok:false,error:`当前期间（${periodText(lo,hi)}）之前没有足够历史期用于对比归因`};
+  }
+  const key=dimKey&&F(dimKey)?dimKey:(F('SEG')?'SEG':F('PB')?'PB':F('GROUPF')?'GROUPF':F('BRAND')?'BRAND':null);
+  if(!key) return {ok:false,error:'缺少可用于结构拆解的分组维度'};
+  const D=dim(key,0,cfg.bins), Dp=dim(key,off,cfg.bins);
+  const {fb,fn}=filterSpecs(cfg,0), {fb:fbp,fn:fnp}=filterSpecs(cfg,off);
+  const U=col('UNITS').vals, E=DS.cols.EUR.vals, mi=DS.mIdx, MKC=mktCol()?mktCol().codes:null, MK=mktCode();
+  const scan=(loA,hiA,dimObj,fB,fN)=>{
+    const map=new Map(); let totU=0, totE=0, skippedNeg=0, skippedNoPrice=0;
+    outer: for(let i=0;i<DS.n;i++){
+      const m=mi[i]; if(m<loA||m>hiA) continue;
+      if(MK>=0&&MKC[i]!==MK) continue;
+      for(let j=0;j<fB.length;j++) if(!pass(fB[j],i)) continue outer;
+      for(let j=0;j<fN.length;j++) if(!pass(fN[j],i)) continue outer;
+      const u=U[i], e=E[i];
+      if(!(u>0)){ if(u<0) skippedNeg++; continue; }
+      if(!(e===e)||e<0){ skippedNoPrice++; continue; }
+      const lb=String(dimObj.labels[dimObj.codes[i]]);
+      let b=map.get(lb); if(!b){ b={u:0,e:0}; map.set(lb,b); }
+      b.u+=u; b.e+=e; totU+=u; totE+=e;
+    }
+    return {map,totU,totE,asp:totU>0?totE/totU:NaN,skippedNeg,skippedNoPrice};
+  };
+  const cur=scan(lo,hi,D,fb,fn), prev=scan(lo-off,hi-off,Dp,fbp,fnp);
+  if(!(cur.totU>0)||!(prev.totU>0)) return {ok:false,error:'本期或基期有效正销量为 0，无法归因'};
+  const P0=prev.asp, P1=cur.asp, dAsp=P1-P0, dRev=cur.totE-prev.totE;
+  const labels=[...new Set([...cur.map.keys(),...prev.map.keys()])];
+  let aspPrice=0, aspMix=0, aspInter=0;
+  const rows=[];
+  labels.forEach(lb=>{
+    const c0=prev.map.get(lb)||{u:0,e:0}, c1=cur.map.get(lb)||{u:0,e:0};
+    const w0=c0.u/prev.totU, w1=c1.u/cur.totU;
+    const p0=c0.u>0?c0.e/c0.u:P0, p1=c1.u>0?c1.e/c1.u:P0;
+    const pr=c0.u>0&&c1.u>0?w0*(p1-p0):0;
+    const mx=(w1-w0)*(p0-P0);
+    const it=c0.u>0&&c1.u>0?(w1-w0)*(p1-p0):(c1.u>0?w1*(p1-P0):0);
+    aspPrice+=pr; aspMix+=mx; aspInter+=it;
+    rows.push({
+      label:lb, u0:c0.u, u1:c1.u, e0:c0.e, e1:c1.e,
+      p0:c0.u>0?c0.e/c0.u:NaN, p1:c1.u>0?c1.e/c1.u:NaN,
+      w0, w1, dw:w1-w0, revDelta:c1.e-c0.e,
+      aspPrice:pr, aspMix:mx+it,
+    });
+  });
+  // 浮点精度校正至完全恒等闭合
+  aspInter=dAsp-aspPrice-aspMix;
+  const revVol=(cur.totU-prev.totU)*P0;
+  const revPrice=cur.totU*aspPrice;
+  const revMix=dRev-revVol-revPrice; // === cur.totU*(aspMix+aspInter)
+  rows.sort((a,b)=>Math.abs(b.revDelta)-Math.abs(a.revDelta));
+  const topPos=rows.filter(r=>r.revDelta>0).sort((a,b)=>b.revDelta-a.revDelta).slice(0,5);
+  const topNeg=rows.filter(r=>r.revDelta<0).sort((a,b)=>a.revDelta-b.revDelta).slice(0,5);
+  const mainAspDriver=Math.abs(aspMix+aspInter)>=Math.abs(aspPrice)?'结构迁移':'同档调价';
+  const mainRevDriver=Math.abs(revVol)>=Math.max(Math.abs(revPrice),Math.abs(revMix))?'销量规模':(Math.abs(revMix)>=Math.abs(revPrice)?'结构升级':'同档调价');
+  const summary=`${cmpLabel}视角（${periodText(lo,hi)} vs ${periodText(lo-off,hi-off)}）：均价由 €${Math.round(P0)} → €${Math.round(P1)}（${dAsp>=0?'+':''}€${dAsp.toFixed(1)}），主要由「${mainAspDriver}」驱动（纯价格 ${aspPrice>=0?'+':''}€${aspPrice.toFixed(1)}，结构+交互 ${(aspMix+aspInter)>=0?'+':''}€${(aspMix+aspInter).toFixed(1)}）；销售额变化 ${dRev>=0?'+':''}${fmt(dRev,'eur',true)}，主导因子为「${mainRevDriver}」。`;
+  return {
+    ok:true, dimKey:key, dimLabel:(F(key)||{}).sl||key, cmpLabel,
+    periodCur:periodText(lo,hi), periodPrev:periodText(lo-off,hi-off),
+    cur, prev, P0, P1, dAsp, dRev,
+    asp:{price:aspPrice,mix:aspMix,inter:aspInter,mixTotal:aspMix+aspInter},
+    rev:{vol:revVol,price:revPrice,mix:revMix},
+    rows, topPos, topNeg, summary,
+    skippedNeg:cur.skippedNeg+prev.skippedNeg,
+    skippedNoPrice:cur.skippedNoPrice+prev.skippedNoPrice,
+  };
+}
+
+function nextMonthLabel(lastLabel,step){
+  const m=/^(\d{4})[-/年](\d{1,2})/.exec(String(lastLabel||''));
+  if(!m) return `+${step}期 (预测)`;
+  const a=(+m[1])*12+(+m[2]-1)+step;
+  const y=Math.floor(a/12), mo=a%12+1;
+  return `${y}-${String(mo).padStart(2,'0')}*`;
+}
+function computeTimeSeriesInsights(labels,vals,opt){
+  opt=opt||{};
+  const horizon=Math.max(0,Math.min(12,parseInt(opt.horizon,10)||0));
+  const pts=[];
+  (vals||[]).forEach((v,i)=>{ if(Number.isFinite(v)) pts.push({i,v}); });
+  const anomalies=[];
+  if(pts.length>=6){
+    const diffs=[];
+    for(let k=1;k<pts.length;k++){
+      const prev=pts[k-1].v, cur=pts[k].v;
+      diffs.push({idx:pts[k].i,v:cur,d:cur-prev,pct:Math.abs(prev)>1e-9?(cur-prev)/Math.abs(prev):0});
+    }
+    const sorted=diffs.map(x=>x.d).slice().sort((a,b)=>a-b);
+    const med=sorted[sorted.length>>1];
+    const absDev=sorted.map(x=>Math.abs(x-med)).sort((a,b)=>a-b);
+    const mad=absDev[absDev.length>>1]||0;
+    const scale=mad>1e-9?1.4826*mad:Math.sqrt(diffs.reduce((s,x)=>s+(x.d-med)*(x.d-med),0)/diffs.length);
+    if(scale>1e-9){
+      diffs.forEach(x=>{
+        const z=(x.d-med)/scale;
+        if(Math.abs(z)>=2.2&&Math.abs(x.pct)>=0.10){
+          anomalies.push({index:x.idx,label:labels[x.idx],value:x.v,z:+z.toFixed(2),dir:z>0?'spike':'drop'});
+        }
+      });
+    }
+  }
+  const forecast=[];
+  let mode='none';
+  if(horizon>0&&pts.length>=6){
+    const lastLbl=labels[labels.length-1];
+    const nonNeg=pts.every(p=>p.v>=0);
+    const isPct=opt.isPct===true;
+    const clampVal=v=>{ if(isPct) return Math.max(0,Math.min(1,v)); return nonNeg?Math.max(0,v):v; };
+    if(pts.length>=24){
+      mode='seasonal';
+      const n=pts.length;
+      const last12=pts.slice(n-12).reduce((s,p)=>s+p.v,0);
+      const prev12=pts.slice(n-24,n-12).reduce((s,p)=>s+p.v,0);
+      const rawGr=prev12>1e-9?(last12/prev12-1):0;
+      const dampedGr=Math.max(-0.35,Math.min(0.35,rawGr*0.75));
+      for(let h=1;h<=horizon;h++){
+        const base=pts[n-12+((h-1)%12)].v;
+        const pred=clampVal(base*(1+dampedGr));
+        forecast.push({label:nextMonthLabel(lastLbl,h),value:pred,lo:clampVal(pred*0.88),hi:clampVal(pred*1.12)});
+      }
+    }else{
+      mode='linear';
+      const win=pts.slice(-Math.min(12,pts.length));
+      const m=win.length;
+      let sx=0, sy=0, sxx=0, sxy=0;
+      win.forEach((p,idx)=>{ sx+=idx; sy+=p.v; sxx+=idx*idx; sxy+=idx*p.v; });
+      const denom=m*sxx-sx*sx;
+      const slope=denom?((m*sxy-sx*sy)/denom):0;
+      const intercept=(sy-slope*sx)/m;
+      for(let h=1;h<=horizon;h++){
+        const pred=clampVal(intercept+slope*(m-1+h));
+        forecast.push({label:nextMonthLabel(lastLbl,h),value:pred,lo:clampVal(pred*0.85),hi:clampVal(pred*1.15)});
+      }
+    }
+  }
+  return {mode,forecast,anomalies};
 }
 
 /* 4.2：原始类型字典，-1 复用数值列，-2 表示旧项目原始类型不可知。 */

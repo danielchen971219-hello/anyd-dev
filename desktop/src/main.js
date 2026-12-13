@@ -300,6 +300,8 @@ function registerIpc() {
   ipcMain.handle('fs:isSameEntry', (_e, a, b) => fsBridge.isSameEntry(a, b));
   ipcMain.handle('fs:checkAccess', (_e, target) => fsBridge.checkAccess(target));
   ipcMain.handle('fs:revealDir', (_e, rootId, rel) => fsBridge.revealDir(rootId, rel));
+  ipcMain.handle('fs:revealFile', (_e, rootId, rel) => fsBridge.revealFile(rootId, rel));
+  ipcMain.handle('fs:openFile', (_e, rootId, rel) => fsBridge.openFile(rootId, rel));
   ipcMain.handle('desktop:setActiveWorkspace', async (_e, info) => {
     activeWorkspace = info || null;
     if (localBridge) {

@@ -99,7 +99,14 @@ function showImportCheck(ck){
     grp.forEach((fs,why)=>parts.push(li('warn',`没有${fs.map(f=>`「${esc(f)}」`).join('')}列：${esc(why)}`)));
     parts.push(li(ck.classification.startsWith('「分类」按')?'ok':'warn',esc(ck.classification)));
     const rc=ck.ruleCoverage; if(rc) parts.push(li(rc.uncoveredModels?'warn':'ok',`分类覆盖：${fmt(rc.units,'pct')} 销量 · ${fmt(rc.models,'pct')} ${rc.byModel?'型号':'记录'}${rc.uncoveredModels?`，${nf0.format(rc.uncoveredModels)} 个${rc.byModel?'型号':'记录'}没被规则覆盖，归入「${esc(rc.fallback)}」${RULE_POLICY?'（可点「调整口径」修改为新版本）':''}`:'，全部覆盖'} <button class="btn sm" id="ckRules">查看分类检查</button>${WEB&&RULE_POLICY&&rc.uncoveredModels?' <button class="btn sm" id="ckAdjust">调整口径</button>':''}`));
-    ck.quality.forEach(s=>parts.push(li('warn',esc(s))));
+    ck.quality.forEach((s,idx)=>{
+      let act='';
+      if(s.includes('集团对照里没有的品牌')) act=` <button class="btn sm ck-q-act" data-qact="rules-group" data-idx="${idx}">去口径补齐集团</button>`;
+      else if(s.includes('价位段')&&s.includes('不一致')) act=` <button class="btn sm ck-q-act" data-qact="rules-pband" data-idx="${idx}">去口径核对价位段</button>`;
+      else if(s.includes('高度为 0 或空')||s.includes('宽度为 0 或空')) act=` <button class="btn sm ck-q-act" data-qact="explore-dim" data-idx="${idx}">去分析页查看</button>`;
+      else if(s.includes('销量为负')) act=` <button class="btn sm ck-q-act" data-qact="explore-neg" data-idx="${idx}">去分析页排查</button>`;
+      parts.push(li('warn',esc(s)+act));
+    });
     if(ck.unknown.length) parts.push(li('ok',`这些列工作台不认识，已原样保留在字段列表「其他字段」里：${esc(ck.unknown.slice(0,12).join('、'))}${ck.unknown.length>12?` 等 ${ck.unknown.length} 列`:''}`));
   }
   ck.notes.forEach(s=>parts.push(li('ok',esc(s))));
@@ -110,6 +117,19 @@ function showImportCheck(ck){
     <p class="u-flex u-mt"><button class="btn primary" id="ckOk">知道了</button><button class="btn" id="ckTpl">下载标准模板</button></p>`;
   $('#modal').hidden=false;
   $('#ckOk').onclick=closeModal; $('#ckTpl').onclick=downloadTemplate; if($('#ckRules')) $('#ckRules').onclick=openRuleCheck; if($('#ckAdjust')) $('#ckAdjust').onclick=()=>ruleDraft(RULE_POLICY.ruleset);
+  $$('.ck-q-act',$('#modalBody')).forEach(btn=>btn.onclick=()=>{
+    const act=btn.dataset.qact;
+    closeModal();
+    if(act==='rules-group'||act==='rules-pband'){
+      if(typeof ruleDraft==='function'&&RULESET) ruleDraft(RULE_POLICY?RULE_POLICY.ruleset:RULESET);
+      else if(typeof openRulesMenu==='function') openRulesMenu($('#btnRules'));
+    }else if(act==='explore-dim'){
+      navigateWithContext('explore',{x:F('HEIGHT')?'HEIGHT':F('WIDTH')?'WIDTH':'BRAND'});
+    }else if(act==='explore-neg'){
+      navigateWithContext('explore',{x:'BRAND'});
+      if(typeof setBT==='function') setBT('models');
+    }
+  });
 }
 /* 标准模板：GfK 明细的 47 个标准列 + 3 行示例 + 字段说明 */
 async function templateWorkbook(){
@@ -401,9 +421,33 @@ async function chooseFolder(mode,copy=false){const dir=await pickProjectFolder()
 
 const WEB_STATUS={queued:'等待执行',running:'执行中',interrupted:'待恢复',succeeded:'已完成',failed:'失败',cancelled:'已取消',expired:'已过期'};
 function webTasks(){if(!WEB)return toast('请先连接项目文件夹');const body=$('#modalBody');$('#modal .modal-box').classList.add('xl');body.dataset.web='tasks';body.innerHTML='<h2>任务进度</h2><p class="note">执行时工作台页面不能关闭；切到后台也会继续，可能稍慢。已完成的步骤会核对执行回执，不会重复创建。停止只取消后续步骤；刷新后点「继续」恢复。如果智小能对话中断，在对话框输入「继续」；只查询状态输入「查看进度」。工作台不会自动检测对话是否中断。</p>';for(const t of WEB.queue.list()){const box=h('div',{class:'desktop-task'},h('b',null,t.label||t.id),h('p',{class:'note'},`${WEB_STATUS[t.status]||t.status} · ${t.completed}/${t.steps.length}${t.status==='running'&&t.stepMs?.length?` · 预计还要 ${Math.max(1,Math.round((t.stepMs.reduce((a,b)=>a+b,0)/t.stepMs.length)*(t.steps.length-t.completed)/1000))} 秒`:''} · ${t.progress||t.message||''}`),t.note?h('p',{class:'note'},t.note):null),acts=h('div',{class:'card-actions'});if(['interrupted','failed','cancelled','expired'].includes(t.status))acts.append(h('button',{class:'btn sm',onclick:()=>WEB.queue.resume(t.id).catch(e=>toast(e.message))},'继续未完成步骤'));if(['running','queued','interrupted'].includes(t.status))acts.append(h('button',{class:'btn sm',onclick:()=>WEB.queue.cancel(t.id).catch(e=>toast(e.message))},'停止后续步骤'));const d=h('details',null,h('summary',null,'查看步骤'));t.steps.forEach(s=>d.append(h('p',{class:'note'},`${s.label||s.id} · ${WEB_STATUS[s.status]||s.status}${s.message?' · '+s.message:''}`)));box.append(acts,d,h('small',{class:'note'},t.id));body.append(box);}if(!WEB.queue.tasks.size)body.append(h('p',{class:'note'},'还没有任务，在智小能中提出分析需求后这里会显示进度。'));const rj=WEB.queue.rejected;if(rj.length){const d=h('details',null,h('summary',null,`最近拒收的指令（${rj.length}）`));rj.forEach(r=>d.append(h('p',{class:'note'},`${r.file}${r.id?' · '+r.id:''} · ${r.error} · ${String(r.pageTime||'').slice(0,19).replace('T',' ')}`)));body.append(d);}$('#modal').hidden=false;}
+async function openBackupFile(file){
+ if(!file) return;
+ if(!WEB){ toast('请先连接工作文件夹，再恢复 .anydhtml 完整备份'); return; }
+ const w=WEB;
+ try{
+  webRequireIdle();
+  await withOperation('读取完整备份',['读取文件','校验备份内容'],async()=>{
+   const bytes=new Uint8Array(await file.arrayBuffer()),R=AnyDBrowserRuntime;
+   operationStage(1,'校验数据、分类口径与备份格式…');await tick();
+   const b=JSON.parse(new TextDecoder().decode(await R.gunzip(bytes)));
+   if(b.format!=='anyd-html-backup'||b.schema!==1)throw new Error('请选择 AnyD 完整备份文件（.anydhtml）。');
+   R.validate(b.project);
+   const policy=b.project.payload.settings.rulePolicy;
+   if(RULE_POLICY&&(!policy||policy.hash!==RULE_POLICY.hash))throw new Error('备份的分类口径与当前文件夹不同。请先新建工作文件夹，再恢复这份备份。');
+   if(b.data)decodePackedDataset(b.data.meta,R.fromBase64(b.data.base64));
+   if(WEB!==w)throw new Error('工作文件夹已改变，请重新选择备份。');
+   webBackupPreview(w,bytes,b,file.name);
+  });
+ }catch(e){
+  toast(e.message);
+  const body=$('#modalBody');
+  if(body&&body.dataset.web==='backups'){ let err=$('.workspace-error',body); if(!err){ err=h('p',{class:'notice workspace-error',role:'alert'}); body.append(err); } err.textContent=e.message; }
+ }
+}
 function webBackups(){
  if(!WEB)return openFolderSwitch();const w=WEB,body=webPanel('backups','备份与恢复','为「'+w.dir.name+'」留存一份完整副本，或恢复之前保存的内容。');
- const input=h('input',{id:'backupFile',type:'file',accept:'.anydhtml',hidden:true});input.onchange=async()=>{try{if(!input.files[0])return;webRequireIdle();await withOperation('读取完整备份',['读取文件','校验备份内容'],async()=>{const bytes=new Uint8Array(await input.files[0].arrayBuffer()),R=AnyDBrowserRuntime;operationStage(1,'校验数据、分类口径与备份格式…');await tick();const b=JSON.parse(new TextDecoder().decode(await R.gunzip(bytes)));if(b.format!=='anyd-html-backup'||b.schema!==1)throw new Error('请选择 AnyD 完整备份文件（.anydhtml）。');R.validate(b.project);const policy=b.project.payload.settings.rulePolicy;if(RULE_POLICY&&(!policy||policy.hash!==RULE_POLICY.hash))throw new Error('备份的分类口径与当前文件夹不同。请先新建工作文件夹，再恢复这份备份。');if(b.data)decodePackedDataset(b.data.meta,R.fromBase64(b.data.base64));if(WEB!==w)throw new Error('工作文件夹已改变，请重新选择备份。');webBackupPreview(w,bytes,b,input.files[0].name);});}catch(e){toast(e.message);let err=$('.workspace-error',body);if(!err){err=h('p',{class:'notice workspace-error',role:'alert'});body.append(err);}err.textContent=e.message;}finally{input.value='';}};
+ const input=h('input',{id:'backupFile',type:'file',accept:'.anydhtml',hidden:true});input.onchange=async()=>{try{if(!input.files[0])return;await openBackupFile(input.files[0]);}finally{input.value='';}};
  body.append(input,h('div',{class:'workspace-choices'},webAction('下载完整备份','包含原始数据、分类口径、常用分析、看板和报告。可用于留存，或换电脑后恢复。',async()=>{webRequireIdle();const bname=`AnyD_工作文件夹备份_v${AnyDVersion.app}.anydhtml`;let preHandle=null;if(!isAutoExport()&&exportAskSaveOn()&&typeof window.showSaveFilePicker==='function'){const fh=await pickSaveHandle(bname);if(fh&&fh.cancelled){toast('已取消备份导出');return;}if(fh&&typeof fh.createWritable==='function')preHandle=fh;}return withOperation('下载完整备份',['保存当前项目','打包项目与数据','保存备份文件'],async()=>{await webFlush();if(WEB!==w)throw new Error('工作文件夹已改变，请重新打开备份页面。');operationStage(1,'打包数据、分析与报告…');await tick();const blob=new Blob([await w.project.bundle()],{type:'application/gzip'});operationStage(2,'保存备份文件…');await tick();await exportOut('other',bname,blob,'',{handle:preHandle});toast('完整备份已保存。');});},{primary:true}),webAction('从备份恢复…','选择之前下载的 .anydhtml 文件，先核对备份内容，再确认恢复。',()=>input.click())),h('p',{class:'note'},'给同事直接打开查看，请使用「数据 → 导出带数据的工作台」。备份用于恢复完整工作内容。'));
 }
 function webBackupPreview(w,bytes,b,name){

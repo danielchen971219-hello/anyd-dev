@@ -409,6 +409,37 @@ class FsBridge {
     });
   }
 
+  async revealFile(rootId, rel = []) {
+    return this.wrap(async () => {
+      const filePath = await this.resolveInRoot(rootId, rel);
+      await fsp.access(filePath, fs.constants.F_OK);
+      if (this.shell && typeof this.shell.showItemInFolder === 'function') {
+        this.shell.showItemInFolder(filePath);
+      } else if (this.shell && typeof this.shell.openPath === 'function') {
+        const errMsg = await this.shell.openPath(path.dirname(filePath));
+        if (errMsg) throw fsError('NotAllowedError', errMsg);
+      }
+      return { revealed: true, path: filePath };
+    });
+  }
+
+  async openFile(rootId, rel = []) {
+    return this.wrap(async () => {
+      const filePath = await this.resolveInRoot(rootId, rel);
+      const ext = path.extname(filePath).toLowerCase();
+      const SAFE_EXTS = new Set(['.pdf', '.pptx', '.xlsx', '.csv', '.png', '.jpg', '.jpeg', '.webp', '.html', '.doc', '.zip']);
+      if (!SAFE_EXTS.has(ext)) {
+        throw fsError('NotAllowedError', `不支持直接打开该文件类型：${ext || '(无扩展名)'}`);
+      }
+      await fsp.access(filePath, fs.constants.F_OK);
+      if (this.shell && typeof this.shell.openPath === 'function') {
+        const errMsg = await this.shell.openPath(filePath);
+        if (errMsg) throw fsError('NotAllowedError', errMsg);
+      }
+      return { opened: true, path: filePath };
+    });
+  }
+
   async getRootPath(rootId, rel = []) {
     return this.resolveInRoot(rootId, rel);
   }

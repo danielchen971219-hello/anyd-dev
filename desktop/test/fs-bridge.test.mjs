@@ -227,3 +227,38 @@ test('integration: desktop-bridge + AnyDBrowserRuntime FolderFS & Project commit
     await fsp.rm(dir, { recursive: true, force: true });
   }
 });
+
+test('FsBridge revealFile & openFile enforce root containment and safe extension allowlist', async () => {
+  const dir = await makeTempDir();
+  const revealed = [];
+  const opened = [];
+  const bridge = new FsBridge({
+    stateFile: path.join(dir, '.state.json'),
+    shell: {
+      showItemInFolder: (p) => revealed.push(p),
+      openPath: async (p) => { opened.push(p); return ''; },
+    },
+  });
+  try {
+    const reg = await bridge.registerRoot(dir);
+    await fsp.writeFile(path.join(dir, 'report.pdf'), '%PDF-1.4\n', 'utf-8');
+    await fsp.writeFile(path.join(dir, 'evil.sh'), 'echo hi\n', 'utf-8');
+
+    const r1 = await bridge.revealFile(reg.rootId, ['report.pdf']);
+    assert.equal(r1.ok, true);
+    assert.equal(revealed.length, 1);
+
+    const r2 = await bridge.openFile(reg.rootId, ['report.pdf']);
+    assert.equal(r2.ok, true);
+    assert.equal(opened.length, 1);
+
+    const rBadExt = await bridge.openFile(reg.rootId, ['evil.sh']);
+    assert.equal(rBadExt.ok, false);
+    assert.equal(rBadExt.error.name, 'NotAllowedError');
+
+    const rEscape = await bridge.revealFile(reg.rootId, ['..', 'etc', 'passwd']);
+    assert.equal(rEscape.ok, false);
+  } finally {
+    await fsp.rm(dir, { recursive: true, force: true });
+  }
+});

@@ -289,8 +289,142 @@ function navigateWithContext(tab,ctx){
     render();
     return true;
   }
+  if(tab==='npd'){
+    if(typeof NPD_UI!=='undefined'){
+      if(ctx.subtab) NPD_UI.subtab=ctx.subtab;
+      if(ctx.market) NPD_UI.defMarket=ctx.market;
+      if(ctx.seg) NPD_UI.defSeg=ctx.seg;
+      if(ctx.priceBand) NPD_UI.defBand=ctx.priceBand;
+      if(ctx.group) NPD_UI.filterGroup=ctx.group;
+    }
+    setTab('npd');
+    if(typeof renderNpdTab==='function') renderNpdTab();
+    return true;
+  }
+  if(tab==='board'){
+    if(ctx.folderId!==undefined) BOARD_FOLDER=ctx.folderId;
+    setTab('board');
+    if(typeof renderBoard==='function') renderBoard();
+    return true;
+  }
   setTab(tab);
   return true;
+}
+/* 看板撤销 / 重做栈 + 临时聚焦过滤 + 一键导出 16:9 PPTX */
+const BOARD_UNDO=[], BOARD_REDO=[];
+let BOARD_TEMP_FOCUS='';
+let BOARD_CROSS_FILTERS=[]; // [{ key, label, sourceCardId }]
+function toggleBoardCrossFilter(key,label,sourceCardId){
+  if(!key||!label||label===OTHER||!F(key)) return;
+  const idx=BOARD_CROSS_FILTERS.findIndex(x=>x.key===key&&x.label===label);
+  if(idx>=0){
+    BOARD_CROSS_FILTERS.splice(idx,1);
+    toast(`已取消看板联动：${fieldName(key)} = ${label}`);
+  }else{
+    BOARD_CROSS_FILTERS=BOARD_CROSS_FILTERS.filter(x=>x.key!==key);
+    BOARD_CROSS_FILTERS.push({key,label,sourceCardId:sourceCardId||null});
+    toast(`看板已跨图联动：${fieldName(key)} = ${label}（再次点击取消）`);
+  }
+  renderBoard();
+}
+function clearBoardCrossFilters(){
+  if(!BOARD_CROSS_FILTERS.length) return;
+  BOARD_CROSS_FILTERS=[];
+  renderBoard();
+  toast('已清除看板跨图联动');
+}
+function applyBoardCrossFilters(cfg,cardId){
+  if(!BOARD_CROSS_FILTERS.length||!DS) return cfg;
+  const out=clone(cfg);
+  for(const cf of BOARD_CROSS_FILTERS){
+    if(cf.sourceCardId&&cf.sourceCardId===cardId){
+      if(out.x===cf.key) out.hl=cf.label;
+      continue;
+    }
+    if(!F(cf.key)) continue;
+    out.filters=(out.filters||[]).filter(f=>!(f.scope==='both'&&f.type==='values'&&f.key===cf.key));
+    out.filters.push({id:'bcf_'+cf.key,key:cf.key,type:'values',values:[cf.label],exclude:false,scope:'both'});
+  }
+  return out;
+}
+function boardPushUndo(label){
+  BOARD_UNDO.push({label:label||'看板修改',lib:clone(LIB),folder:BOARD_FOLDER});
+  if(BOARD_UNDO.length>30) BOARD_UNDO.shift();
+  BOARD_REDO.length=0;
+  if(typeof syncGlobalUndoBar==='function') syncGlobalUndoBar();
+}
+function boardUndo(){
+  if(!BOARD_UNDO.length) return;
+  const prev=BOARD_UNDO.pop();
+  BOARD_REDO.push({label:prev.label,lib:clone(LIB),folder:BOARD_FOLDER});
+  LIB=prev.lib; BOARD_FOLDER=prev.folder;
+  saveLib(); renderPane(); renderBoard();
+  if(typeof syncGlobalUndoBar==='function') syncGlobalUndoBar();
+  toast('已撤销：'+prev.label);
+}
+function boardRedo(){
+  if(!BOARD_REDO.length) return;
+  const next=BOARD_REDO.pop();
+  BOARD_UNDO.push({label:next.label,lib:clone(LIB),folder:BOARD_FOLDER});
+  LIB=next.lib; BOARD_FOLDER=next.folder;
+  saveLib(); renderPane(); renderBoard();
+  if(typeof syncGlobalUndoBar==='function') syncGlobalUndoBar();
+  toast('已重做：'+next.label);
+}
+function applyBoardTempFocus(cfg){
+  if(!BOARD_TEMP_FOCUS||!DS) return cfg;
+  const out=clone(cfg);
+  const fkey=F('GROUPF')?'GROUPF':(F('BRAND')?'BRAND':null);
+  if(!fkey) return out;
+  out.filters=(out.filters||[]).filter(f=>!(f.scope==='num'&&f.key===fkey));
+  out.filters.push({id:'bfocus',key:fkey,type:'values',values:[BOARD_TEMP_FOCUS],exclude:false,scope:'num'});
+  return out;
+}
+async function buildBoardPptxArtifact(fid){
+  if(!window.AnyDPPT||!AnyDPPT.buildBoardPptxBlob) return null;
+  const realFid=fid===undefined?(BOARD_FOLDER===undefined?null:BOARD_FOLDER):fid;
+  const fname=folderName(realFid), bp=periodOf(realFid), tm=topicMkt(realFid);
+  const items=itemsIn(realFid).filter(x=>x.onBoard);
+  if(!items.length) return null;
+  const cards=[];
+  await withViews(async()=>{
+    for(const [i,it] of items.entries()){
+      showLoading(`看板出图 ${i+1}/${items.length}：${it.name}`,{completed:i,total:items.length,unit:'张卡片'}); await tick();
+      if(tm){ CUR_MKT=tm; RANKS.clear(); }
+      const baseCfg=applyBoardTempFocus(it.cfg);
+      useCfg(baseCfg,bp.on&&bp.from&&bp.to?{k:'custom',from:bp.from,to:bp.to}:null); ACTIVE_ITEM=it.id;
+      const vw=it.view||'chart';
+      const s=await snapView(920,vw==='table'||vw==='models');
+      const r=s.r;
+      let rows=null;
+      if(vw==='table') rows=r.table;
+      else if(vw==='models') rows=[['型号','品牌','销量','份额','均价'],...(r.models||[]).slice(0,10).map(m=>[m.型号,m.品牌,m.销量,m.份额,m.均价])];
+      cards.push({
+        title:it.name,
+        subtitle:`${r.period||''} · ${marketText()}${BOARD_TEMP_FOCUS?' · 聚焦 '+BOARD_TEMP_FOCUS:''}`,
+        dataUrl:vw==='chart'?s.img:null,
+        rows,
+        facts:r.facts||[],
+        wide:cardWide(it,null),
+      });
+    }
+  });
+  const res=AnyDPPT.buildBoardPptxBlob({
+    title:`${fname} · 主题看板`,
+    subtitle:`${topicLine(realFid)||marketText()}${BOARD_TEMP_FOCUS?' · 临时聚焦：'+BOARD_TEMP_FOCUS:''}`,
+    cards,
+    appVer:AnyDVersion.app,
+  });
+  return {name:`${dirSafe(fname)}_主题看板.pptx`,blob:res.blob,slides:res.slides};
+}
+async function exportBoardPptx(fid){
+  if(!window.AnyDPPT||!AnyDPPT.buildBoardPptxBlob){ toast('PPT 导出模块未加载'); return null; }
+  return withOperation('导出看板 PPT',['采集看板卡片图表','组装 16:9 PPTX'],async()=>{
+    const art=await buildBoardPptxArtifact(fid);
+    if(!art){ toast('当前主题看板暂无卡片'); return null; }
+    operationStage(1,'保存看板 PPT 文件…'); await tick();
+    return exportOut('report',art.name,art.blob,folderName(fid===undefined?BOARD_FOLDER:fid));
+  });
 }
 /* ============================== 看板页：一个文件夹一页 ============================== */
 const TAB_DIRTY={explore:false,board:true,report:true,lineup:true,overview:true,npd:true};
@@ -485,7 +619,20 @@ function boardQuickBar(fid){
     else{ const [lo,hi]=resolvePeriod({k:v}); Object.assign(bp,{on:true,from:ymOfA(DS.baseA+lo),to:ymOfA(DS.baseA+hi)}); }
     saveLib(); renderPane(); renderBoard();
   };
-  bar.append(psel, h('button',{class:'btn sm ghost',title:'主题详细设置（自定义起止月份、说明、复制、删除）',onclick:()=>openTopicSettings(fid,true)},uiIcEl('sliders',13),'设置'));
+  bar.append(psel);
+  const fkey=F('GROUPF')?'GROUPF':(F('BRAND')?'BRAND':null);
+  if(fkey){
+    const vals=dim(fkey,0,{}).labels.filter(x=>x!==EMPTY).slice(0,40);
+    if(vals.length){
+      const fsel=h('select',{'aria-label':'看板临时聚焦对象',title:'临时将本页所有卡片的关注对象覆盖为指定集团/品牌（不改动已保存配置）'});
+      fsel.append(h('option',{value:''},'聚焦：各卡片自带'));
+      vals.forEach(v=>fsel.append(h('option',{value:v},'聚焦：'+v)));
+      fsel.value=BOARD_TEMP_FOCUS||'';
+      fsel.onchange=()=>{ BOARD_TEMP_FOCUS=fsel.value; renderBoard(); };
+      bar.append(fsel);
+    }
+  }
+  bar.append(h('button',{class:'btn sm ghost',title:'主题详细设置（自定义起止月份、说明、复制、删除）',onclick:()=>openTopicSettings(fid,true)},uiIcEl('sliders',13),'设置'));
   return bar;
 }
 function renderBoard(){
@@ -506,49 +653,69 @@ function renderBoard(){
     tabsBox.append(h('div',{class:'board-topic-row'},tab,h('button',{class:'board-topic-more',title:'主题设置（统一市场 / 期间 / 说明）、改名、复制、删除','aria-label':`主题「${folderName(t)}」更多操作`,onclick:e=>topicMenu(e.currentTarget,t,true)},'⋯'))); });
   { const ds=fid?(folderOf(fid)||{}).desc:LIB.looseDesc, tl=topicLine(fid), info=$('#boardInfo');
     if(ds||tl) info.append(h('span',{class:'board-info-txt'},[ds,tl].filter(Boolean).join(' · ')));
-    const qb=boardQuickBar(fid); if(qb) info.append(qb); }
+    const qb=boardQuickBar(fid); if(qb) info.append(qb);
+    if(BOARD_CROSS_FILTERS.length){
+      info.append(h('div',{class:'board-cf-bar',style:'display:flex;align-items:center;gap:6px;flex-wrap:wrap;width:100%;padding:6px 10px;margin-top:4px;border-radius:8px;background:var(--accent-bg,rgba(1,90,170,.08));border:1px solid var(--bd);font-size:12px'},
+        h('b',null,'🔗 跨图联动筛选：'),
+        ...BOARD_CROSS_FILTERS.map(cf=>h('span',{class:'schip num'},h('span',null,`${fieldName(cf.key)} = ${cf.label}`),h('button',{type:'button',class:'schip-x',title:'移除该联动筛选',onclick:()=>toggleBoardCrossFilter(cf.key,cf.label,cf.sourceCardId)},'×'))),
+        h('button',{type:'button',class:'link muted',style:'margin-left:auto',onclick:clearBoardCrossFilters},'清除全部联动')));
+    } }
   const bp=periodOf(fid), T=tokens(), cards=itemsIn(fid).filter(x=>x.onBoard), tm=topicMkt(fid), pending=[];
   if(!cards.length) grid.append(h('div',{class:'empty'},`这一页还没有卡片：在右侧「常用分析」的「${folderName(fid)}」里打开某条的「▦ 看板」开关，或在分析页点图右上角「☆ 保存」，选这个主题并勾选「同时放到看板」。`));
   cards.forEach((it,i)=>{
-    const cfg=normCfg(clone(it.cfg)); if(bp.on&&bp.from&&bp.to) cfg.period={k:'custom',from:bp.from,to:bp.to};
+    const cfg=normCfg(applyBoardCrossFilters(applyBoardTempFocus(it.cfg),it.id)); if(bp.on&&bp.from&&bp.to) cfg.period={k:'custom',from:bp.from,to:bp.to};
     const nt=h('p',{class:'note'}), ch=h('div',{class:'chart'});
     const b=(t,fn,title)=>h('button',{class:'btn sm',title:title||null,onclick:fn},t);
-    const swap=j=>{ const a=LIB.items.indexOf(it), c=LIB.items.indexOf(cards[j]); [LIB.items[a],LIB.items[c]]=[LIB.items[c],LIB.items[a]]; saveLib(); renderBoard(); };
+    const swap=j=>{ boardPushUndo(`调整「${it.name}」顺序`); const a=LIB.items.indexOf(it), c=LIB.items.indexOf(cards[j]); [LIB.items[a],LIB.items[c]]=[LIB.items[c],LIB.items[a]]; saveLib(); renderBoard(); };
     let res=null, spec=null, err=null;
     try{ res=withMkt(tm,()=>enrich(compute(cfg))); if(!it.view) spec=chartSpec(res,T,true); }catch(e){ err=e; }
     const box=h('div',{class:'card bcard'+(cardWide(it,spec)?' wide':'')},h('div',{class:'card-h'},h('div',null,h('h2',null,it.name,staleMark(cfgProblems(it.cfg))),nt),h('div',{class:'card-actions'},
       b('查看 / 修改',()=>startEdit({from:'board',item:it}),'在分析页查看这张图的完整设置和数据表，也可以修改（维度、指标、条件），保存后回到看板'),   // 3.7.1：原「修改」
       h('button',{class:'btn sm icon-sm',title:'更多：显示方式、宽度、位置、改名、移出','aria-label':'更多',onclick:e=>{ const a=e.currentTarget; menu(a,{title:it.name,sub:'主题：'+folderName(it.folder)},[
         cards.length>1&&{row:true,label:'位置',buttons:[['← 往前',()=>swap(i-1),i===0],['往后 →',()=>swap(i+1),i===cards.length-1]]},
-        {seg:true,label:'显示为',options:Object.entries(CARD_VIEW).map(([k,l])=>[k,l.replace(/（.*$/,'')]),value:it.view||'chart',pick:k=>{ if(k==='chart') delete it.view; else it.view=k; saveLib(); renderBoard(); }},
-        {seg:true,label:'宽度',options:Object.entries(CARD_SIZE),value:it.size||'auto',pick:k=>{ if(k==='auto') delete it.size; else it.size=k; saveLib(); renderBoard(); }},
+        {seg:true,label:'显示为',options:Object.entries(CARD_VIEW).map(([k,l])=>[k,l.replace(/（.*$/,'')]),value:it.view||'chart',pick:k=>{ boardPushUndo(`切换「${it.name}」显示方式`); if(k==='chart') delete it.view; else it.view=k; saveLib(); renderBoard(); }},
+        {seg:true,label:'宽度',options:Object.entries(CARD_SIZE),value:it.size||'auto',pick:k=>{ boardPushUndo(`调整「${it.name}」宽度`); if(k==='auto') delete it.size; else it.size=k; saveLib(); renderBoard(); }},
         '-',
         ['改名…',()=>renameItem(it,renderBoard)],
         ['移到其他主题…',()=>moveMenu(a,it,renderBoard)],
-        it.prevCfg&&{label:'恢复上一版',hint:'回到上次修改前的设置',fn:()=>{ restorePrevCfg(it); renderBoard(); }},
-        {label:'移出看板',hint:'常用分析里保留',fn:()=>{ it.onBoard=false; saveLib(); renderPane(); renderBoard(); }},
+        it.prevCfg&&{label:'恢复上一版',hint:'回到上次修改前的设置',fn:()=>{ boardPushUndo(`恢复「${it.name}」上一版`); restorePrevCfg(it); renderBoard(); }},
+        {label:'移出看板',hint:'常用分析里保留',fn:()=>{ boardPushUndo(`移出「${it.name}」`); it.onBoard=false; saveLib(); renderPane(); renderBoard(); }},
         '-',
-        {label:'删除',hint:'进回收站',danger:true,fn:()=>{ trashItem(it); saveLib(); renderPane(); renderBoard(); toast(`已删除「${it.name}」，可在回收站恢复`); }}]); }},'⋯'))),ch);
+        {label:'删除',hint:'进回收站',danger:true,fn:()=>{ boardPushUndo(`删除「${it.name}」`); trashItem(it); saveLib(); renderPane(); renderBoard(); toast(`已删除「${it.name}」，可按 ⌘/Ctrl+Z 撤销`); }}]); }},'⋯'))),ch);
     grid.append(box);
     if(err){ ch.textContent='无法计算：'+err.message; return; }
     try{
       const probs=cfgProblems(it.cfg); if(probs.length) box.insertBefore(h('div',{class:'notice'},'和当前数据对不上：'+probs.join('；')+'。点「修改」后会跳过不存在的条件，调整后保存即可。'),ch);
       const nf=cfg.filters.filter(f=>f.scope==='num'&&filterActive(f));
-      nt.textContent=periodText(res.lo,res.hi)+(tm?' · '+tm:'')+(nf.length?' · 关注：'+nf.map(f=>filterText(f)).join('，'):'')+(it.view?' · '+CARD_VIEW[it.view]:'');
+      nt.textContent=periodText(res.lo,res.hi)+(tm?' · '+tm:'')+(nf.length?' · 关注：'+nf.map(f=>filterText(f)).join('，'):'')+(it.view?' · '+CARD_VIEW[it.view]:'')+(!it.view&&cfg.x?' · 点图可跨卡联动':'');
       if(it.view==='table'){ ch.className='btable'; ch.innerHTML=cardTableHtml(tableOf(res)); return; }
       if(it.view==='models'){ ch.className='btable'; ch.innerHTML=cardModelsHtml(withMkt(tm,()=>modelRank(cfg,[]))); return; }
       if(spec.type==='hero'||spec.type==='table'){ ch.className='hero'; ch.innerHTML=`<div class="v">${esc(fmt(res.cur.vt,res.show==='value'?res.M.fmt:'pct'))}</div><div class="k">${esc(res.M.label)}</div>`; return; }
-      pending.push({ch,spec});
+      pending.push({ch,spec,res,it});
     }catch(e){ ch.textContent='无法计算：'+e.message; }
   });
   // 3.4.1：全部卡片放进网格后再画图，这时的列宽才是最终宽度（auto-fit 网格只有一张卡时会占满整行）；之后宽度再变由 watchChart 重画
   if(!window.echarts) return;
-  const jobs=pending.map(({ch,spec})=>{
+  const jobs=pending.map(({ch,spec,res,it})=>{
     if(spec.tall) ch.style.height=tallHeight(spec,ch.clientWidth||($('#boardGrid').clientWidth/2-40),300,900)+'px';
     else if(spec.horiz) ch.style.height=Math.max(260,Math.min(520,spec.NX*20+60))+'px';
     return {
       el:ch,
-      mount:()=>{ const ec=echarts.init(ch,null,{renderer:'canvas'}); spec.option.animation=false; ec.setOption(spec.option,true); return ec; },
+      mount:()=>{
+        const ec=echarts.init(ch,null,{renderer:'canvas'});
+        spec.option.animation=false;
+        ec.setOption(spec.option,true);
+        if(res&&res.cfg&&res.cfg.x&&typeof chartIdx==='function'){
+          ec.off('click');
+          ec.on('click',p=>{
+            const ix=chartIdx(p,spec,res);
+            if(!ix||!(ix[0]>=0)) return;
+            const lb=res.sel&&res.sel.x&&res.sel.x.labels[ix[0]];
+            if(lb&&lb!==OTHER) toggleBoardCrossFilter(res.cfg.x,lb,it.id);
+          });
+        }
+        return ec;
+      },
       onError:e=>{ ch.textContent='无法计算：'+e.message; },
     };
   });

@@ -48,6 +48,111 @@ function ensureXLSX(){
   return xlsxPromise;
 }
 let LAST_CHECK=null;
+const IMPORT_FINGERPRINTS=new Set();
+const fileFingerprint=f=>f?`${f.name||''}|${f.size||0}|${f.lastModified||0}`:'';
+function detectEprelHeaderText(headText){
+  const s=String(headText||'').toLowerCase();
+  return /\b(eprelregistrationnumber|modelidentifier|energyclass|energyefficiencyclass|annualenergyconsumption|supplierortrademark)\b/.test(s)
+    ||(s.includes('eprel')&&(s.includes('kwh')||s.includes('energy')||s.includes('model')));
+}
+/* shortcut: 单文件离线版依赖内联 XLSX 脚本，超 2MB 时优先 Blob Worker，失败平滑降级为主线程让帧解析 */
+async function readXlsxWorkbookAsync(buf,fileName){
+  await ensureXLSX();
+  if(buf&&buf.byteLength>2*1024*1024&&typeof Worker==='function'&&typeof Blob==='function'){
+    try{
+      const xlsxScript=[...document.scripts].find(s=>!s.src&&s.textContent&&s.textContent.includes('XLSX')&&s.textContent.length>200000);
+      if(xlsxScript){
+        const workerCode=xlsxScript.textContent+'\n;self.onmessage=function(e){try{var wb=self.XLSX.read(e.data,{type:"array"});self.postMessage({ok:true,wb:wb});}catch(err){self.postMessage({ok:false,msg:err&&err.message||String(err)});}};';
+        const url=URL.createObjectURL(new Blob([workerCode],{type:'application/javascript'}));
+        try{
+          const wb=await new Promise((resolve,reject)=>{
+            const w=new Worker(url);
+            const timer=setTimeout(()=>{ try{ w.terminate(); }catch{} reject(new Error('worker-timeout')); },45000);
+            w.onmessage=ev=>{ clearTimeout(timer); try{ w.terminate(); }catch{} if(ev.data&&ev.data.ok) resolve(ev.data.wb); else reject(new Error(ev.data&&ev.data.msg||'worker-fail')); };
+            w.onerror=err=>{ clearTimeout(timer); try{ w.terminate(); }catch{} reject(err); };
+            w.postMessage(new Uint8Array(buf.slice(0)));
+          });
+          if(wb&&wb.SheetNames) return wb;
+        }finally{ URL.revokeObjectURL(url); }
+      }
+    }catch(e){ console.warn('Worker 解析降级为主线程:',fileName,e); }
+  }
+  await new Promise(r=>setTimeout(r,16));
+  return XLSX.read(buf,{type:'array'});
+}
+function classifyDroppedFiles(fileList,activeTab){
+  const list=[...(fileList||[])];
+  const groups={backup:[],json:[],images:[],eprel:[],gfk:[],unknown:[]};
+  list.forEach(f=>{
+    const nm=String(f&&f.name||'').toLowerCase();
+    if(nm.endsWith('.anydhtml')) groups.backup.push(f);
+    else if(nm.endsWith('.json')) groups.json.push(f);
+    else if(/\.(png|jpe?g|webp|gif)$/i.test(nm)) groups.images.push(f);
+    else if(/\.(csv|txt|xlsx|xls)$/i.test(nm)){
+      if(activeTab==='npd'||/eprel|energylabel|eu_label/i.test(nm)) groups.eprel.push(f);
+      else groups.gfk.push(f);
+    }else groups.unknown.push(f);
+  });
+  return groups;
+}
+async function smartHandleDrop(fileList){
+  const activeTab=typeof curActiveTab==='function'?curActiveTab():'explore';
+  const g=classifyDroppedFiles(fileList,activeTab);
+  // 对 CSV/TXT 额外做前 2KB 表头嗅探，避免在非新品页拖入 EPREL 导出表时错走 GfK
+  if(g.gfk.length){
+    const remain=[];
+    for(const f of g.gfk){
+      if(/\.(csv|txt)$/i.test(f.name)){
+        try{
+          const head=await f.slice(0,2048).text();
+          if(detectEprelHeaderText(head)){ g.eprel.push(f); continue; }
+        }catch{}
+      }
+      remain.push(f);
+    }
+    g.gfk=remain;
+  }
+  if(g.backup.length){
+    if(typeof openBackupFile==='function') await openBackupFile(g.backup[0]);
+    else toast('请先连接工作文件夹后在「备份与恢复」中恢复 .anydhtml 文件');
+  }
+  for(const jf of g.json){
+    try{
+      const txt=await jf.text(), obj=JSON.parse(txt);
+      if(obj&&(obj.format==='anyd-classification-rules'||(Array.isArray(obj.rules)&&obj.name))){
+        const rs=readRuleFile(txt);
+        if(WEB&&RULE_POLICY) ruleDraft(rs,{keepName:true,note:'拖入导入口径文件'});
+        else{ rs.id='rs'+Date.now(); delete rs.builtin; RULESETS.push(rs); ls.set('rulesets',RULESETS); setRuleset(rs); toast(`已导入口径「${rs.name}」`); }
+      }else if(obj&&obj.type==='gfk-dashboard-lib'&&Array.isArray(obj.items)){
+        checkImportedLibrary(obj);
+        const map={}; (obj.folders||[]).forEach(f=>{ const ex=LIB.folders.find(x=>x.name===f.name); if(ex){ map[f.id]=ex.id; return; } const nf=newFolder(f.name); nf.desc=f.desc||''; nf.market=f.market||''; if(f.period) nf.period=f.period; map[f.id]=nf.id; });
+        obj.items.forEach(x=>x&&x.cfg&&LIB.items.push(Object.assign({id:uid(),name:x.name||'未命名',folder:x.folder?map[x.folder]||null:null,cfg:x.cfg,onBoard:!!x.onBoard},CARD_VIEW[x.view]&&x.view!=='chart'?{view:x.view}:{})));
+        saveLib(); renderPane(); if(!$('#board').hidden) renderBoard();
+        toast(`已导入 ${obj.items.length} 条常用分析（同名主题自动合并）`);
+      }else if(typeof importEprelFiles==='function'){
+        setTab('npd');
+        await importEprelFiles([jf]);
+      }else toast(`无法识别 JSON 文件：${jf.name}`);
+    }catch(e){ toast(`导入 ${jf.name} 失败：`+(e?.message||e)); }
+  }
+  if(g.images.length){
+    if(typeof batchImportModelPhotosByFilename==='function'){
+      await batchImportModelPhotosByFilename(g.images);
+    }else toast('请在「产品对阵」页的图库中批量配图');
+  }
+  if(g.eprel.length){
+    if(typeof importEprelFiles==='function'){
+      setTab('npd');
+      await importEprelFiles(g.eprel);
+    }else toast('当前版本未启用新品 EPREL 导入');
+  }
+  if(g.gfk.length){
+    await handleFiles(g.gfk,{mode:'accumulate'});
+  }
+  if(!g.backup.length&&!g.json.length&&!g.images.length&&!g.eprel.length&&!g.gfk.length){
+    toast('未识别到可导入的文件（支持 GfK/EPREL 表格、口径/分析 JSON、.anydhtml 备份及产品实拍图）');
+  }
+}
 /* 4.0.0：累积导入前确认：新增哪些「国家 × 月份」、哪些已有会被新文件替换 */
 function confirmImportPreview(pv){
   return new Promise(resolve=>{
@@ -66,6 +171,17 @@ async function handleFilesInner(fileList,opt){
   const auto=!!window.ANYD_NONINTERACTIVE, interactive=opt.interactive!==false&&!auto, silent=!!opt.silent||auto;   // 脚本 / 智小能导入：不弹窗
   const files=[...fileList].filter(f=>/\.(csv|txt|xlsx|xls)$/i.test(f.name));
   if(!files.length){ toast('请选择 CSV 或 XLSX 文件'); return null; }
+  if(interactive&&files.length){
+    const dupFiles=files.filter(f=>IMPORT_FINGERPRINTS.has(fileFingerprint(f)));
+    if(dupFiles.length&&dupFiles.length<files.length){
+      if(confirm(`检测到 ${dupFiles.length} 个文件本次会话已导入过（${dupFiles.slice(0,3).map(f=>f.name).join('、')}${dupFiles.length>3?' 等':''}）。\n\n确定：跳过重复文件，仅导入其余 ${files.length-dupFiles.length} 个新文件\n取消：全部重新解析导入`)){
+        const skipSet=new Set(dupFiles);
+        for(let i=files.length-1;i>=0;i--) if(skipSet.has(files[i])) files.splice(i,1);
+      }
+    }else if(dupFiles.length===files.length&&DS&&DS.source&&DS.source.type==='file'){
+      if(!confirm(`这 ${dupFiles.length} 个文件在本次会话中已导入过且未修改，仍要重新导入吗？`)) return null;
+    }
+  }
   /* 4.0.0：不再弹「追加还是替换」。mode：accumulate（默认，累积导入：同一国家同一月份由新文件替换）/ replace（替换全部数据） */
   const hasFile=!!(DS&&DS.source&&DS.source.type==='file');
   const mode=opt.mode||('append' in opt?(opt.append?'accumulate':'replace'):'accumulate'), append=mode==='accumulate'&&hasFile;
@@ -76,7 +192,7 @@ async function handleFilesInner(fileList,opt){
       const buf=await f.arrayBuffer();
       if(/\.xlsx?$/i.test(f.name)){
         await ensureXLSX(); showLoading(`解析 ${f.name}…`); await tick();
-        const wb=XLSX.read(buf,{type:'array'}), s0=wb.SheetNames[0], r0=readTypedSheet(wb.Sheets[s0]), g=gfkRawTable(r0,f.name);
+        const wb=await readXlsxWorkbookAsync(buf,f.name), s0=wb.SheetNames[0], r0=readTypedSheet(wb.Sheets[s0]), g=gfkRawTable(r0,f.name);
         if(g){ if(g.error) rawErr.push(`${f.name}：${g.error}`); else { tables.push({name:`${f.name}（GfK 原表 · ${g.label} ${ymText(g.ym)}）`,rows:g.rows}); if(wb.SheetNames.length>1) rawNotes.push(`「${f.name}」是 GfK 原表，只读第一个工作表「${s0}」，其余工作表（${wb.SheetNames.slice(1).join('、')}）没有导入`); } }   // 4.0.0：GfK 原表只读第一个 sheet
         else for(const sn of wb.SheetNames) if(sn!=='字段说明') tables.push({name:`${f.name} › ${sn}`,rows:sn===s0?r0:readTypedSheet(wb.Sheets[sn])});
       }else{ const rows=parseCSV(decodeBuf(buf)), g=gfkRawTable(rows,f.name); if(g&&g.error) rawErr.push(`${f.name}：${g.error}`); else tables.push({name:g?`${f.name}（GfK 原表 · ${g.label} ${ymText(g.ym)}）`:f.name,rows:g?g.rows:rows}); }
@@ -94,6 +210,7 @@ async function handleFilesInner(fileList,opt){
   catch(e){ hideLoading(); const ck={ok:false,rows:DS?DS.n:0,added:0,markets:[],months:{},files:[],skipped:String(e.message).split('\n').filter(Boolean),badMonths:[],missing:[],unknown:[],quality:[],classification:'',notes}; LAST_CHECK=ck; if(!silent) showImportCheck(ck); return ck; }
   operationStage(3,WEB?'保存数据到工作文件夹…':'更新分析视图…');await tick();
   await useDataset(ds,true);if(WEB&&!WEB.busy)await webFlush(true); hideLoading();
+  files.forEach(f=>{ const fp=fileFingerprint(f); if(fp) IMPORT_FINGERPRINTS.add(fp); });
   const ck=buildImportCheck(ds,{prevFiles,skippedBefore:prevSkipped,notes}); ck.ruleCoverage=ruleCoverage(); LAST_CHECK=ck;
   if(!silent) showImportCheck(ck); else toast(`已载入 ${nf0.format(ck.added)} 行`);
   return ck;
@@ -643,12 +760,73 @@ registerHistAdapter('report',()=>{
     redo:typeof reportRedo==='function'?reportRedo:null,
   };
 });
-registerHistAdapter('board',()=>({
-  canUndo:false, canRedo:false,
-  undoTip:'看板页删除可在「回收站」恢复',
-  redoTip:'看板页暂无可重做操作',
-  undo:null, redo:null,
-}));
+registerHistAdapter('board',()=>{
+  const uArr=typeof BOARD_UNDO!=='undefined'?BOARD_UNDO:[], rArr=typeof BOARD_REDO!=='undefined'?BOARD_REDO:[];
+  const u=uArr.length>0, r=rArr.length>0;
+  return {
+    canUndo:u, canRedo:r,
+    undoTip:u?`撤销：${uArr[uArr.length-1].label} (⌘/Ctrl+Z)`:'看板页暂无可撤销操作 (⌘/Ctrl+Z)',
+    redoTip:r?`重做：${rArr[rArr.length-1].label} (⌘/Ctrl+Shift+Z)`:'看板页暂无可重做操作 (⌘/Ctrl+Shift+Z)',
+    undo:typeof boardUndo==='function'?boardUndo:null,
+    redo:typeof boardRedo==='function'?boardRedo:null,
+  };
+});
+/* 跨板块市场 / 期间联动（可选开关 + 一次性广播） */
+const isCtxSyncOn=()=>ls.get('ctxSyncOn',false)===true;
+function setCtxSyncOn(on){ ls.set('ctxSyncOn',!!on); toast(on?'已开启跨板块市场/期间联动':'已关闭跨板块市场/期间联动（各板块保持独立视角）'); }
+function broadcastContextToAll(patch){
+  patch=patch||{};
+  const mkt=patch.market||(curActiveTab()==='overview'&&typeof OV!=='undefined'?OV.market:CUR_MKT)||'ALL';
+  const per=patch.period||(curActiveTab()==='overview'&&typeof OV!=='undefined'?OV.period:STATE&&STATE.period)||null;
+  if(mkt){ CUR_MKT=mkt; ls.set('market',CUR_MKT); RANKS.clear(); }
+  if(per&&STATE) STATE=normCfg(Object.assign(clone(STATE),{period:clone(per)}));
+  if(typeof OV!=='undefined'){
+    if(mkt) OV.market=mkt;
+    if(per) OV.period=clone(per);
+  }
+  if(typeof activeLineup==='function'){
+    const lu=activeLineup();
+    if(lu){ if(mkt) lu.market=mkt; if(per) lu.period=clone(per); if(typeof saveLineups==='function') saveLineups(); }
+  }
+  if(typeof NPD_UI!=='undefined'&&mkt) NPD_UI.defMarket=mkt;
+  if(typeof markTabsDirty==='function') markTabsDirty();
+  rerenderAll();
+  toast(`已将当前口径（${mkt==='ALL'?'全部市场':mkt}）同步到全部 6 个板块`);
+}
+function triggerCurrentTabQuickExport(kind){
+  const t=curActiveTab();
+  if(kind==='bundle'&&typeof openExecutiveBundleModal==='function') return openExecutiveBundleModal();
+  if(t==='overview'){
+    if(kind==='copy') return exportOverviewPng(true);
+    if(kind==='png') return exportOverviewPng(false);
+    return exportOverviewPptx();
+  }
+  if(t==='board'){
+    if(kind==='ppt') return exportBoardPptx();
+    return exportBoardPage();
+  }
+  if(t==='report'){
+    const cur=REPORTS.find(x=>x.id===REPORT_SEL)||REPORTS[0];
+    if(!cur){ toast('暂无已保存报告'); return; }
+    if(kind==='pdf') return exportReport(cur,'pdf');
+    return exportReport(cur,'pptx');
+  }
+  if(t==='lineup'){
+    const lu=typeof activeLineup==='function'?activeLineup():null;
+    if(!lu||!lu.items||!lu.items.length){ toast('请先在对阵页添加型号'); return; }
+    const matrix=AnyDLineup.buildMatrix(DS,RULESET,lu,luBandInfo(lu));
+    if(kind==='copy') return exportLineupPng(lu,matrix,true);
+    if(kind==='xlsx') return exportLineupExcel(lu,matrix);
+    return exportLineupPptx(lu,matrix,false);
+  }
+  if(t==='npd'){
+    if(kind==='ppt'&&typeof exportNpdPortfolioPptx==='function') return exportNpdPortfolioPptx();
+    if(typeof refreshAllNpdSources==='function') return refreshAllNpdSources();
+  }
+  if(kind==='copy'&&typeof copyChartPng==='function') return copyChartPng();
+  if(kind==='xlsx'&&$('#btnXlsx')) return $('#btnXlsx').click();
+  return exportChartPng();
+}
 function getGlobalHistState(){
   const fn=HIST_ADAPTERS[curActiveTab()]||HIST_ADAPTERS.board;
   return fn();
@@ -687,6 +865,9 @@ function openWorkspaceMenu(anchor,toggleFsFn,isFsFn){
   const rebuild=()=>openWorkspaceMenu(anchor,toggleFsFn,isFsFn);
   menu(anchor,{title:'工作区菜单',sub:DS?`${ymText(ymOfA(DS.baseA))} – ${ymText(ymOfA(DS.baseA+DS.span-1))}`:'系统与外观设置'},[
     {label:'快速命令面板…',hint:'⌘K',fn:openCommandPalette},
+    {label:'一键导出汇报大礼包…',hint:'PPT+PDF',fn:()=>{ if(typeof openExecutiveBundleModal==='function') openExecutiveBundleModal(); }},
+    {label:'同步当前市场·期间到全站',hint:'6 板块',fn:()=>broadcastContextToAll()},
+    {label:(isCtxSyncOn()?'✓ ':'')+'跨板块自动联动市场/期间',hint:isCtxSyncOn()?'已开启':'独立视角',fn:()=>setCtxSyncOn(!isCtxSyncOn())},
     {label:'数据概况、模板与转发…',hint:dsHint,fn:openInfo},
     '-',
     {label:(typeof isFsFn==='function'&&isFsFn())?'退出全屏工作台':'全屏工作台',hint:'F',fn:()=>{ if(typeof toggleFsFn==='function') toggleFsFn(); }},
@@ -708,8 +889,17 @@ function openCommandPalette(){
   shell.classList.remove('xl','card-sheet','lu-cal-sheet','lu-photo-sheet');
   shell.classList.add('cmdk-box');
   const items=[];
-  [['overview','大盘 · 国家与区域故事板'],['explore','分析 · 多维图表与型号榜'],['board','看板 · 主题卡片墙'],['report','报告 · 三层自动总结'],['lineup','对阵 · 价格矩阵与参数 PK'],['npd','新品 · EU EPREL 雷达与新品定义']].forEach(([t,l])=>{
-    items.push({grp:'切换板块',label:l,sub:t,keys:l+' '+t,run:()=>setTab(t)});
+  [['overview','大盘 · 国家与区域故事板','Alt+1'],['explore','分析 · 多维图表与型号榜','Alt+2'],['board','看板 · 主题卡片墙','Alt+3'],['report','报告 · 策略与自动总结','Alt+4'],['lineup','对阵 · 价格矩阵与参数 PK','Alt+5'],['npd','新品 · EU EPREL 雷达与立项','Alt+6']].forEach(([t,l,kb])=>{
+    items.push({grp:'切换板块',label:l,sub:kb,keys:l+' '+t+' '+kb,run:()=>setTab(t)});
+  });
+  (typeof REPORTS!=='undefined'?REPORTS:[]).slice(0,15).forEach(r=>{
+    items.push({grp:'已保存报告',label:r.name,sub:r.type==='strategy'?'策略报告':'分析报告',keys:`报告 report ${r.name} ${r.folder||''}`,run:()=>{ setTab('report'); if(typeof openReportById==='function') openReportById(r.id); }});
+  });
+  (typeof EXPORT_HISTORY!=='undefined'?EXPORT_HISTORY:[]).slice(0,8).forEach(eh=>{
+    items.push({grp:'最近导出',label:`定位：${eh.name}`,sub:eh.inWorkspace?'工作文件夹':'已导出',keys:`导出 最近 文件 ${eh.name} ${eh.path||''}`,run:()=>{
+      if(eh.inWorkspace&&BRIDGE.dir&&window.__ANYD_DESKTOP__?.revealFile) window.__ANYD_DESKTOP__.revealFile(BRIDGE.dir,eh.path).catch(e=>toast('无法定位：'+(e?.message||e)));
+      else toast(`最近导出文件：${eh.path||eh.name}`);
+    }});
   });
   if(DS&&mktCol()){
     mktCol().labels.filter(x=>x!==EMPTY).forEach(m=>{
@@ -732,6 +922,13 @@ function openCommandPalette(){
     items.push({grp:'产品对阵阵容',label:lu.name,sub:`${(lu.items||[]).length} 系列`,keys:`对阵 阵容 ${lu.name}`,run:()=>navigateWithContext('lineup',{lineupId:lu.id})});
   });
   items.push(
+    {grp:'快捷导出',label:'一键导出汇报大礼包（大盘 + 报告 + 看板 + 对阵）',sub:'大礼包',keys:'导出 汇报 大礼包 bundle ppt pdf zip',run:()=>triggerCurrentTabQuickExport('bundle')},
+    {grp:'快捷导出',label:'导出当前页 PPT (.pptx)',sub:'PPT',keys:'导出 ppt pptx 幻灯片',run:()=>triggerCurrentTabQuickExport('ppt')},
+    {grp:'快捷导出',label:'导出当前页 PDF / 高清图',sub:'PDF/PNG',keys:'导出 pdf png 图片 打印',run:()=>triggerCurrentTabQuickExport('pdf')},
+    {grp:'快捷导出',label:'复制当前页高清图到剪贴板',sub:'剪贴板',keys:'复制 剪贴板 企微 贴图 copy png',run:()=>triggerCurrentTabQuickExport('copy')},
+    {grp:'快捷导出',label:'导出当前数据表为 Excel (.xlsx)',sub:'Excel',keys:'导出 excel xlsx 表格 数据',run:()=>triggerCurrentTabQuickExport('xlsx')},
+    {grp:'快捷操作',label:'⚡ 量·价·结构（PVM）自动归因分析',sub:'归因瀑布',keys:'pvm 归因 瀑布 均价 结构 销量 驱动',run:()=>{ setTab('explore'); if(typeof openPvmModal==='function') openPvmModal(); }},
+    {grp:'快捷操作',label:'将当前市场与期间同步到全部 6 个板块',sub:'同步口径',keys:'同步 联动 市场 期间 全站 口径',run:()=>broadcastContextToAll()},
     {grp:'快捷操作',label:'导入新数据（Excel / CSV）',sub:'导入',keys:'导入 excel csv 数据',run:()=>$('#btnImport')?.click()},
     {grp:'快捷操作',label:'新品布局 · 导入 EPREL 或配置盯盘规则',sub:'EPREL',keys:'新品 eprel 欧盟 能源 备案 盯盘 预警',run:()=>{ setTab('npd'); if(typeof openNpdConfigModal==='function') openNpdConfigModal(); }},
     {grp:'快捷操作',label:'新品布局 · 刷新关注竞品网站与新品雷达',sub:'刷新',keys:'刷新 竞品 网站 官网 电商 摘取 新品',run:()=>{ setTab('npd'); if(typeof refreshAllNpdSources==='function') refreshAllNpdSources(); }},
@@ -748,7 +945,32 @@ function openCommandPalette(){
   const runAt=idx=>{ const it=filtered[idx]; if(!it) return; closeModal(); it.run(); };
   const draw=()=>{
     const q=inp.value.trim().toLowerCase();
-    filtered=(q?items.filter(it=>it.keys.toLowerCase().includes(q)):items).slice(0,18);
+    let pool=q?items.filter(it=>it.keys.toLowerCase().includes(q)):items;
+    // 动态型号检索：输入 >=2 字符时实时检索在库型号，直达型号详情卡
+    if(q.length>=2&&DS&&DS.cols&&DS.cols.MODEL){
+      const mHits=[];
+      const labels=DS.cols.MODEL.labels||[];
+      for(let i=0;i<labels.length&&mHits.length<6;i++){
+        const lb=labels[i];
+        if(lb&&lb!==EMPTY&&lb.toLowerCase().includes(q)){
+          mHits.push({
+            grp:'在库型号直达',
+            label:`查看型号：${lb}`,
+            sub:'型号榜',
+            keys:lb,
+            run:()=>{
+              setTab('explore');
+              if(typeof setBT==='function') setBT('models');
+              if(typeof MB!=='undefined'){ MB.q=lb; MB.sel=lb; }
+              if(typeof renderModels==='function') renderModels();
+              setTimeout(()=>{ const el=$('#modelPane'); if(el) el.scrollIntoView({block:'nearest'}); },60);
+            },
+          });
+        }
+      }
+      if(mHits.length) pool=[...mHits,...pool];
+    }
+    filtered=pool.slice(0,20);
     if(activeIdx>=filtered.length) activeIdx=Math.max(0,filtered.length-1);
     listEl.innerHTML='';
     if(!filtered.length){ listEl.append(h('div',{class:'cmdk-empty'},'没有匹配的命令或对象')); return; }
@@ -786,7 +1008,27 @@ function wire(){
   $$('.btabs [data-bt]').forEach(b=>b.onclick=()=>setBT(b.dataset.bt));
   $('#btnRules').onclick=e=>openRulesMenu(e.currentTarget);
   const matrix=()=>BT==='models'?modelMatrix():tableMatrix();
-  $('#btnCsv').onclick=()=>{ const csv=matrix().map(r=>r.map(v=>{ const s=String(v); return /[",\n]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s; }).join(',')).join('\r\n'); exportOut('csv',(BT==='models'?'型号榜_':'')+dimName()+'.csv',new Blob(['﻿'+csv],{type:'text/csv;charset=utf-8'})); };
+  $('#btnCsv').onclick=()=>{ const csv=matrix().map(r=>r.map(v=>{ const s=String(v); return /[",\n]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s; }).join(',')).join('\r\n'); exportOut('csv',(BT==='models'?'型号榜_':'')+dimName()+'.csv',new Blob(['\uFEFF'+csv],{type:'text/csv;charset=utf-8'})); };
+  if($('#btnXlsx')) $('#btnXlsx').onclick=async()=>{
+    try{
+      await ensureXLSX();
+      if(BT==='models'){
+        const wb=XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(modelMatrix()),'型号榜');
+        const buf=XLSX.write(wb,{type:'array',bookType:'xlsx'});
+        await exportOut('xlsx','型号榜_'+dimName()+'.xlsx',new Blob([buf],{type:XLSX_TYPE}));
+      }else{
+        const b64=window.AnyD&&window.AnyD.xlsx?window.AnyD.xlsx():null;
+        if(b64) await exportOut('xlsx',dimName()+'.xlsx',b64Blob(b64,XLSX_TYPE));
+        else{
+          const wb=XLSX.utils.book_new();
+          XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(tableMatrix()),'分析表');
+          const buf=XLSX.write(wb,{type:'array',bookType:'xlsx'});
+          await exportOut('xlsx',dimName()+'.xlsx',new Blob([buf],{type:XLSX_TYPE}));
+        }
+      }
+    }catch(e){ toast('导出 Excel 失败：'+(e?.message||e)); }
+  };
   $('#btnCopy').onclick=async()=>{ const tsv=matrix().map(r=>r.join('\t')).join('\n'); try{ await navigator.clipboard.writeText(tsv); }catch(e){ const ta=document.createElement('textarea'); ta.value=tsv; document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove(); } toast('已复制，可直接粘贴到 Excel'); };
   $('#btnImport').onclick=async()=>{ if(!EMB&&!WEB&&window.showDirectoryPicker&&confirm('示例模式不保存导入的数据。先选择工作文件夹，导入的数据就会保存在里面。\n\n确定：先选文件夹　取消：只看看，不保存')){ try{ await enterFolder(await pickProjectFolder()); }catch(e){ if(e.name!=='AbortError') toast(e.message); return; } } pickImport('accumulate'); };
   $('#fileInput').onchange=async e=>{const fl=[...e.target.files],mode=e.target.dataset.mode||'accumulate';e.target.value='';delete e.target.dataset.mode;if(fl.length)try{await handleFiles(fl,{mode});}catch(error){toast('导入未完成：'+error.message);}};
@@ -794,7 +1036,11 @@ function wire(){
   syncWorkspaceNav('board');
   $('#btnBoardReport').onclick=()=>openReport({type:'folder',folder:BOARD_FOLDER||''});
   $('#btnNewReport').onclick=()=>openReport();
-  $('#btnBoardExport').onclick=()=>exportBoardPage();
+  $('#btnBoardExport').onclick=e=>menu(e.currentTarget,'导出当前看板',[
+    {label:'导出本页为 16:9 PPT',hint:'.pptx（2×2 排版）',fn:()=>exportBoardPptx()},
+    {label:'导出全部图表与 Excel',hint:'PNG + XLSX / ZIP',fn:()=>exportBoardPage()},
+    {sep:true},
+    exportModeMenuItem()]);
   if($('#btnHelp')) $('#btnHelp').onclick=openHelp;
   if($('#btnLink')) $('#btnLink').onclick=openLinkHelp;
   if($('#btnFolder')) $('#btnFolder').onclick=e=>folderMenu(e.currentTarget);
@@ -871,6 +1117,11 @@ function wire(){
       if(k==='z'&&!e.shiftKey){ const s=getGlobalHistState(); if(s.canUndo&&s.undo){ e.preventDefault(); s.undo(); return; } }
       if((k==='z'&&e.shiftKey)||k==='y'){ const s=getGlobalHistState(); if(s.canRedo&&s.redo){ e.preventDefault(); s.redo(); return; } }
     }
+    if(e.altKey&&!e.ctrlKey&&!e.metaKey&&!editing&&$('#modal').hidden&&$('#loading').hidden){
+      const tabHot=['overview','explore','board','report','lineup','npd'];
+      const d=e.code&&/^Digit([1-6])$/.exec(e.code);
+      if(d){ e.preventDefault(); setTab(tabHot[+d[1]-1]); return; }
+    }
     if(e.key==='['&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&!editing&&$('#modal').hidden&&$('#loading').hidden){
       if(typeof toggleActiveWorkspaceNav==='function'&&toggleActiveWorkspaceNav()){ e.preventDefault(); return; }
     }
@@ -921,7 +1172,7 @@ function wire(){
   window.addEventListener('dragenter',e=>{ if(e.dataTransfer&&[...e.dataTransfer.types].includes('Files')){ dragN++; $('#drop').hidden=false; } });
   window.addEventListener('dragleave',e=>{ if(e.dataTransfer&&[...e.dataTransfer.types].includes('Files')){ dragN=Math.max(0,dragN-1); if(!dragN) $('#drop').hidden=true; } });
   window.addEventListener('dragover',e=>e.preventDefault());
-  window.addEventListener('drop',e=>{ e.preventDefault(); dragN=0; $('#drop').hidden=true; if(e.dataTransfer.files&&e.dataTransfer.files.length) handleFiles(e.dataTransfer.files,{mode:'accumulate'}); });
+  window.addEventListener('drop',e=>{ e.preventDefault(); dragN=0; $('#drop').hidden=true; if(e.dataTransfer.files&&e.dataTransfer.files.length) smartHandleDrop(e.dataTransfer.files); });
 }
 
 /* ============================== 导出「带数据的工作台」 ==============================
@@ -958,36 +1209,90 @@ async function decodeEmbedded(){
   }
   decodeRaw(ds,EMB,view);return ds;
 }
-async function buildDataHtml(){
+function sliceDatasetByMarkets(ds,allowedMarkets){
+  if(!ds||!ds.cols||!ds.cols.COUNTRY||!Array.isArray(allowedMarkets)||!allowedMarkets.length) return ds;
+  const MC=ds.cols.COUNTRY, allValid=MC.labels.filter(l=>l&&l!==EMPTY);
+  if(allowedMarkets.length>=allValid.length&&allValid.every(m=>allowedMarkets.includes(m))) return ds;
+  const allowCodes=new Set(allowedMarkets.map(m=>MC.labels.indexOf(m)).filter(i=>i>=0));
+  const keep=[];
+  for(let i=0;i<ds.n;i++) if(allowCodes.has(MC.codes[i])) keep.push(i);
+  const m=keep.length;
+  const out={n:m,ym:new Int32Array(m),cols:{},source:Object.assign({},ds.source,{slicedMarkets:allowedMarkets.slice()}),report:clone(ds.report)};
+  for(let k=0;k<m;k++) out.ym[k]=ds.ym[keep[k]];
+  for(const [ck,c] of Object.entries(ds.cols)){
+    if(c.kind==='cat'){
+      const codes=new Int32Array(m);
+      for(let k=0;k<m;k++) codes[k]=c.codes[keep[k]];
+      out.cols[ck]={kind:'cat',header:c.header,labels:c.labels.slice(),codes};
+    }else{
+      const vals=new Float64Array(m);
+      for(let k=0;k<m;k++) vals[k]=c.vals[keep[k]];
+      out.cols[ck]={kind:'num',header:c.header,vals};
+    }
+    if(c.raw){
+      const rcodes=new Int32Array(m);
+      for(let k=0;k<m;k++) rcodes[k]=c.raw.codes[keep[k]];
+      out.cols[ck].raw={labels:c.raw.labels.slice(),codes:rcodes};
+    }
+  }
+  return out;
+}
+async function buildDataHtml(targetDs,forcedMkt){
   if(!window.__GFK_SHELL||[...document.scripts].some(s=>s.src)) throw new Error('请在「_单文件」版本里导出（当前打开的是开发版，代码分散在多个文件里）');
   if(!('CompressionStream' in window)) throw new Error('浏览器版本太旧，不支持导出，请用新版 Edge / Chrome');
-  const {meta,bytes}=encodeDataset(DS);
+  const dsToPack=targetDs||DS;
+  const {meta,bytes}=encodeDataset(dsToPack);
   const gz=new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer());
   let b64=''; for(let i=0;i<gz.length;i+=0x8000) b64+=String.fromCharCode.apply(null,gz.subarray(i,i+0x8000)); b64=btoa(b64);
-  Object.assign(meta,{v:1,id:Date.now().toString(36),exportedAt:new Date().toISOString(),lib:LIB,reports:REPORTS,rulesets:RULESETS,rulePolicy:RULE_POLICY,hideBuiltin:builtinHidden(),ruleset:RULESET&&RULESET.id,market:CUR_MKT,state:STATE});
+  Object.assign(meta,{v:1,id:Date.now().toString(36),exportedAt:new Date().toISOString(),lib:LIB,reports:REPORTS,rulesets:RULESETS,rulePolicy:RULE_POLICY,hideBuiltin:builtinHidden(),ruleset:RULESET&&RULESET.id,market:forcedMkt||CUR_MKT,state:STATE});
   const safe=t=>String(t).replace(/<\/script/gi,'<\\/script');
   const scripts=[...document.scripts].filter(x=>!['gfk-shell','gfk-embedded-meta','gfk-embedded-data'].includes(x.id))
     .map(x=>`<script${x.type?` type="${x.type}"`:''}>${safe(x.textContent)}<\/script>`).join('\n');
   const shell=window.__GFK_SHELL.replace(/<\/body>\s*<\/html>\s*$/i,'');
   return '<!doctype html>\n'+shell+`\n<script type="application/json" id="gfk-embedded-meta">${safe(JSON.stringify(meta))}<\/script>\n<script type="application/octet-stream" id="gfk-embedded-data">${b64}<\/script>\n${scripts}\n</body></html>`;
 }
-async function exportWithData(){
+async function exportWithData(allowedMarkets){
+  const mc=mktCol(), mkts=mc?mc.labels.filter(l=>l&&l!==EMPTY):[];
+  if(!allowedMarkets&&mkts.length>1&&!isAutoExport()){
+    const box=$('#modalBody'), shell=$('#modal .modal-box');
+    if(box&&shell){
+      shell.classList.remove('xl','cmdk-box','card-sheet','lu-cal-sheet','lu-photo-sheet');
+      const cbs=mkts.map(m=>({m,el:h('input',{type:'checkbox',checked:true})}));
+      box.replaceChildren(
+        h('h2',null,'导出带数据的工作台（可按国家裁剪）'),
+        h('p',{class:'note'},'勾选要打包进单文件 HTML 的国家数据：发给单国团队时只勾选对应国家，文件更小且不外泄他国明细。'),
+        h('div',{style:'display:flex;gap:12px;flex-wrap:wrap;margin:10px 0 14px'},...cbs.map(x=>h('label',{style:'display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid var(--bd);border-radius:8px;cursor:pointer'},x.el,x.m))),
+        h('div',{class:'row-end'},
+          h('button',{type:'button',class:'btn',onclick:closeModal},'取消'),
+          h('button',{type:'button',class:'btn primary',onclick:()=>{
+            const picked=cbs.filter(x=>x.el.checked).map(x=>x.m);
+            if(!picked.length){ toast('请至少勾选一个国家'); return; }
+            closeModal();
+            exportWithData(picked);
+          }},'开始打包导出')));
+      showModalBox();
+      return null;
+    }
+  }
+  const targetDs=allowedMarkets?sliceDatasetByMarkets(DS,allowedMarkets):DS;
+  const tag=allowedMarkets&&mkts.length>1&&allowedMarkets.length<mkts.length?'_'+allowedMarkets.slice(0,3).join('-'):'';
   const d=new Date(), ymd=`${d.getFullYear()}${String(d.getMonth()+1).padStart(2,'0')}${String(d.getDate()).padStart(2,'0')}`;
-  const fname=`AnyD_含数据_${ymd}.html`;
+  const fname=`AnyD_含数据${tag}_${ymd}.html`;
   let preHandle=null;
   if(!isAutoExport()&&exportAskSaveOn()&&typeof window.showSaveFilePicker==='function'){
     const fh=await pickSaveHandle(fname);
     if(fh&&fh.cancelled){ toast('已取消导出'); return null; }
     if(fh&&typeof fh.createWritable==='function') preHandle=fh;
   }
-  return withOperation('导出带数据的工作台',['打包数据','生成文件'],()=>exportWithDataInner(fname,preHandle));
+  return withOperation('导出带数据的工作台',['打包数据','生成文件'],()=>exportWithDataInner(fname,preHandle,targetDs,allowedMarkets&&allowedMarkets.length===1?allowedMarkets[0]:null));
 }
-async function exportWithDataInner(fname,preHandle){
+async function exportWithDataInner(fname,preHandle,targetDs,forcedMkt){
   showLoading('打包数据…'); await tick();
   try{
-    const html=await buildDataHtml();operationStage(1,'保存带数据工作台…');await tick();
+    const dsUsed=targetDs||DS;
+    const html=await buildDataHtml(dsUsed,forcedMkt);operationStage(1,'保存带数据工作台…');await tick();
     await exportOut('other',fname,new Blob([html],{type:'text/html'}),'',{handle:preHandle});
-    toast(`已导出带数据的工作台，约 ${(html.length/1e6).toFixed(1)} MB（${nf0.format(DS.n)} 行）`);
+    toast(`已导出带数据的工作台，约 ${(html.length/1e6).toFixed(1)} MB（${nf0.format(dsUsed.n)} 行）`);
   }catch(e){ console.error(e); alert('导出失败：'+e.message); }
   finally{ hideLoading(); }
 }

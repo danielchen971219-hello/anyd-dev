@@ -922,9 +922,9 @@ function ovWrapText(ctx, text, maxW){
   return lines;
 }
 
-async function exportOverviewPng(){
+async function buildOverviewPngArtifact(){
   const data = OV_LAST_DATA || computeOverviewData();
-  if(!data){ toast('暂无可导出的大盘数据'); return null; }
+  if(!data) return null;
   const targetTitle = data.targetMkt === 'ALL' ? '区域大盘总览' : `${data.targetMkt} 国家大盘`;
   const fullTitle = `${targetTitle}（${data.periodLabel}）`;
   const LT = ovLightTokens();
@@ -1035,57 +1035,77 @@ async function exportOverviewPng(){
   ctx.fillText(`AnyD for GfK v${AnyDVersion.app} · 离线大盘分析故事板`, 44, 874);
 
   const blob = await new Promise(r => canvas.toBlob(r, 'image/png'));
-  if(!blob){ toast('生成图片失败'); return null; }
-  return exportOut('chart', `${safeName(fullTitle)}.png`, blob, '大盘分析');
+  return blob ? { name: `${safeName(fullTitle)}.png`, blob } : null;
+}
+
+async function exportOverviewPng(copyOnly){
+  const art = await buildOverviewPngArtifact();
+  if(!art){ toast('暂无可导出的大盘数据'); return null; }
+  if(copyOnly){
+    try{
+      if(navigator.clipboard && typeof ClipboardItem !== 'undefined'){
+        await navigator.clipboard.write([new ClipboardItem({'image/png': art.blob})]);
+        toast('已复制大盘高清图到剪贴板，可直接粘贴到企微 / PPT');
+        return true;
+      }
+    }catch(e){}
+    toast('当前浏览器不支持写剪贴板，已自动保存为高清 PNG');
+  }
+  return exportOut('chart', art.name, art.blob, '大盘分析');
 }
 
 /* ---------- 导出 16:9 原生 PPTX（第 1 页地图+结论+KPI，后续页 2×2 诊断图与已插入分析图） ---------- */
-async function exportOverviewPptx(){
-  if(!window.AnyDPPT || !AnyDPPT.buildOverviewPptxBlob){ toast('PPT 导出模块未加载'); return null; }
+async function buildOverviewPptxArtifact(onStage){
+  if(!window.AnyDPPT || !AnyDPPT.buildOverviewPptxBlob) return null;
   const data = OV_LAST_DATA || computeOverviewData();
-  if(!data){ toast('暂无可导出的大盘数据'); return null; }
+  if(!data) return null;
   const targetTitle = data.targetMkt === 'ALL' ? '区域大盘总览' : `${data.targetMkt} 国家大盘`;
   const fullTitle = `${targetTitle}（${data.periodLabel}）`;
   const LT = ovLightTokens();
-
+  const mapOpt = buildOverviewMapOption(data, LT, true);
+  const mapPng = mapOpt ? ovCaptureLightChartPng(mapOpt, 900, 660) : null;
+  if(onStage) onStage(1, '正在采集诊断图表与已插入分析图…');
+  const chartImgs = [];
+  const allCards = [
+    ...data.stdCharts.map(sc => ({title: sc.title, subtitle: `${targetTitle} · ${data.periodLabel}`, cfg: sc.cfg, mkt: data.targetMkt})),
+    ...data.pins.map(p => ({title: p.name, subtitle: '已插入自定义分析', cfg: p.cfg, mkt: p.market || data.targetMkt})),
+  ];
+  for(const item of allCards){
+    try{
+      const res = withOvMarket(item.mkt, () => enrich(compute(normCfg(item.cfg))));
+      const sp = chartSpec(res, LT, true);
+      if(sp && sp.option){
+        const url = ovCaptureLightChartPng(sp.option, 820, 440);
+        if(url) chartImgs.push({title: item.title, subtitle: item.subtitle, dataUrl: url});
+      }
+    }catch(e){ console.warn('PPT 采集图失败', item.title, e); }
+  }
+  if(onStage) onStage(2, '正在组装 16:9 原生 PPTX…');
+  const mMeta = ovMetricMeta(OV.metric, data.shareMode);
+  const smLabel = data.shareMode === 'eur' ? '销售额份额' : '销售量份额';
+  const payload = {
+    title: fullTitle,
+    subtitle: `${data.periodLabel}  ·  份额口径：${smLabel}  ·  地图指标：${mMeta[1]}  ·  关注对象：${data.focusVal || '全部'}`,
+    market: targetTitle,
+    period: data.periodLabel,
+    mapPng,
+    bullets: data.bullets,
+    note: data.note,
+    kpis: ovKpiTilesData(data),
+    chips: (data.struct && data.struct.chips) || [],
+    charts: chartImgs,
+    appVer: AnyDVersion.app,
+  };
+  const res = AnyDPPT.buildOverviewPptxBlob(payload);
+  return { name: `${safeName(fullTitle)}.pptx`, blob: res.blob };
+}
+async function exportOverviewPptx(){
+  if(!window.AnyDPPT || !AnyDPPT.buildOverviewPptxBlob){ toast('PPT 导出模块未加载'); return null; }
   return withOperation('导出大盘 PPT', ['渲染高清地图', '采集诊断与插入图表', '生成 16:9 PPTX', '保存文件'], async () => {
-    const mapOpt = buildOverviewMapOption(data, LT, true);
-    const mapPng = mapOpt ? ovCaptureLightChartPng(mapOpt, 900, 660) : null;
-    operationStage(1, '正在采集诊断图表与已插入分析图…');
-    const chartImgs = [];
-    const allCards = [
-      ...data.stdCharts.map(sc => ({title: sc.title, subtitle: `${targetTitle} · ${data.periodLabel}`, cfg: sc.cfg, mkt: data.targetMkt})),
-      ...data.pins.map(p => ({title: p.name, subtitle: '已插入自定义分析', cfg: p.cfg, mkt: p.market || data.targetMkt})),
-    ];
-    for(const item of allCards){
-      try{
-        const res = withOvMarket(item.mkt, () => enrich(compute(normCfg(item.cfg))));
-        const sp = chartSpec(res, LT, true);
-        if(sp && sp.option){
-          const url = ovCaptureLightChartPng(sp.option, 820, 440);
-          if(url) chartImgs.push({title: item.title, subtitle: item.subtitle, dataUrl: url});
-        }
-      }catch(e){ console.warn('PPT 采集图失败', item.title, e); }
-    }
-    operationStage(2, '正在组装 16:9 原生 PPTX…');
-    const mMeta = ovMetricMeta(OV.metric, data.shareMode);
-    const smLabel = data.shareMode === 'eur' ? '销售额份额' : '销售量份额';
-    const payload = {
-      title: fullTitle,
-      subtitle: `${data.periodLabel}  ·  份额口径：${smLabel}  ·  地图指标：${mMeta[1]}  ·  关注对象：${data.focusVal || '全部'}`,
-      market: targetTitle,
-      period: data.periodLabel,
-      mapPng,
-      bullets: data.bullets,
-      note: data.note,
-      kpis: ovKpiTilesData(data),
-      chips: (data.struct && data.struct.chips) || [],
-      charts: chartImgs,
-      appVer: AnyDVersion.app,
-    };
-    const res = AnyDPPT.buildOverviewPptxBlob(payload);
+    const art = await buildOverviewPptxArtifact((i, m) => operationStage(i, m));
+    if(!art){ toast('暂无可导出的大盘数据'); return null; }
     operationStage(3, '正在保存 PPTX 文件…');
-    return exportOut('report', `${safeName(fullTitle)}.pptx`, res.blob, '大盘分析');
+    return exportOut('report', art.name, art.blob, '大盘分析');
   });
 }
 
@@ -1147,6 +1167,30 @@ function ovKpiTilesData(data){
 
 /* ---------- 区域总览：各国核心指标一览对比表（可排序、点行直达单国大盘） ---------- */
 let OV_TBL_SORT = {k: 'u', dir: -1};
+async function exportOverviewCountriesExcel(data){
+  if(!data || !data.countries || !data.countries.length){ toast('暂无可导出的国别数据'); return null; }
+  if(typeof ensureXLSX === 'function') await ensureXLSX();
+  const byE = data.shareMode === 'eur' && !!DS.cols.EUR, mLbl = byE ? '额' : '量';
+  const headers = ['国家/市场', '销量(台)', `销量${data.cmpLabel}`, '销售额(€)', `销额${data.cmpLabel}`, '均价(€)', `${data.focusVal || '关注对象'}${mLbl}份额`, `${data.focusVal || '关注对象'}排名`, `市场第1(${mLbl})`, `第1份额`, `首位度(${mLbl})`];
+  const rows = [headers, ...data.countries.map(c => [
+    c.market,
+    Math.round(c.u || 0),
+    Number.isFinite(c.yoy) ? +(c.yoy * 100).toFixed(2) + '%' : '',
+    Number.isFinite(c.e) ? Math.round(c.e) : '',
+    Number.isFinite(c.eYoy) ? +(c.eYoy * 100).toFixed(2) + '%' : '',
+    Number.isFinite(c.asp) ? Math.round(c.asp) : '',
+    Number.isFinite(c.focusShare) ? +(c.focusShare * 100).toFixed(2) + '%' : '',
+    c.focusRank || '',
+    c.topGroup || '',
+    Number.isFinite(c.topGroupShare) ? +(c.topGroupShare * 100).toFixed(2) + '%' : '',
+    c.prim && Number.isFinite(c.prim.ratio) ? +c.prim.ratio.toFixed(2) : '',
+  ])];
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(rows), '各国核心指标对比');
+  const buf = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+  return exportOut('xlsx', `区域各国核心指标对比_${safeName(data.periodLabel)}.xlsx`, new Blob([buf], { type: XLSX_TYPE }), '大盘分析');
+}
+
 function ovRenderCountryTable(data){
   if(!data || data.targetMkt !== 'ALL' || !data.countries || data.countries.length < 2) return null;
   const byE = data.shareMode === 'eur' && !!DS.cols.EUR, mLbl = byE ? '额' : '量';
@@ -1174,7 +1218,8 @@ function ovRenderCountryTable(data){
   const card = h('section', {class:'card ov-ctbl-card'});
   const head = h('div', {class:'ov-ctbl-h'},
     h('h3', null, DS.cols.EUR ? `各国核心指标一览对比（${data.countries.length} 国 · ${mLbl}份额口径）` : `各国核心指标一览对比（${data.countries.length} 国）`),
-    h('span', {class:'note'}, '点击表头可升降序排列 · 点击任意国家行切入单国红旗大盘'));
+    h('span', {class:'note'}, '点击表头可升降序排列 · 点击任意国家行切入单国红旗大盘'),
+    h('button', {type:'button', class:'btn sm', style:'margin-left:auto', title:'导出各国核心指标对比明细 (.xlsx)', onclick: () => exportOverviewCountriesExcel(data)}, '导出 Excel'));
   const wrap = h('div', {class:'ov-ctbl-wrap'});
   const draw = () => {
     wrap.innerHTML = '';
@@ -1250,7 +1295,7 @@ function renderOverviewTab(){
     mktPills.append(h('button', {
       type:'button',
       class:'ov-pill' + (data.targetMkt === val ? ' on' : ''),
-      onclick: () => { if(OV.market !== val){ ovPushUndo(`切换到 ${val === 'ALL' ? '全部区域' : val}`); OV.market = val; renderOverviewTab(); } },
+      onclick: () => { if(OV.market !== val){ ovPushUndo(`切换到 ${val === 'ALL' ? '全部区域' : val}`); OV.market = val; if(typeof isCtxSyncOn === 'function' && isCtxSyncOn() && typeof broadcastContextToAll === 'function'){ broadcastContextToAll({market: val, period: OV.period}); return; } renderOverviewTab(); } },
     }, label, cnt ? h('em', {class:'ov-pill-cnt'}, String(cnt)) : null));
   };
   addPill('ALL', '全部区域');
@@ -1263,7 +1308,7 @@ function renderOverviewTab(){
       onclick: () => { if(data.shareMode !== k){ ovPushUndo(`切换为${k === 'eur' ? '额份额' : '量份额'}`); ovSetShareMode(k); renderOverviewTab(); } },
     }, lb))) : null;
 
-  const perSel = h('select', {class:'inp sm', title:'大盘统计期间', onchange: e => { ovPushUndo('切换统计期间'); OV.period = {k: e.target.value}; renderOverviewTab(); }});
+  const perSel = h('select', {class:'inp sm', title:'大盘统计期间', onchange: e => { ovPushUndo('切换统计期间'); OV.period = {k: e.target.value}; if(typeof isCtxSyncOn === 'function' && isCtxSyncOn() && typeof broadcastContextToAll === 'function'){ broadcastContextToAll({market: OV.market, period: OV.period}); return; } renderOverviewTab(); }});
   const curPerK = data.per.k;
   OV_PERIODS.forEach(([v, l]) => perSel.append(h('option', {value: v, selected: curPerK === v}, l)));
   if(!OV_PERIODS.some(([v]) => v === curPerK)){
@@ -1292,7 +1337,8 @@ function renderOverviewTab(){
       focusSel,
       h('button', {class:'btn sm', title:'从当前分析页或常用分析库挑选图表插入本国大盘', onclick: () => openOverviewPinModal(data.targetMkt)}, uiIcEl('pin',13), '插入分析图'),
       h('button', {class:'btn sm', title:'进入全屏汇报模式 (Esc 退出)', onclick: () => setOverviewPresent(true)}, uiIcEl('present',14), '演示'),
-      h('button', {class:'btn sm', title:'导出高清 2x 概览图 (.png)', onclick: () => exportOverviewPng()}, uiIcEl('image',14), 'PNG'),
+      h('button', {class:'btn sm', title:'复制高清 2x 概览图到剪贴板，直接粘贴企微 / PPT', onclick: () => exportOverviewPng(true)}, uiIcEl('copy',14), '复制图'),
+      h('button', {class:'btn sm', title:'导出高清 2x 概览图 (.png)', onclick: () => exportOverviewPng(false)}, uiIcEl('image',14), 'PNG'),
       h('button', {class:'btn sm primary', title:'导出 16:9 原生 PPTX（地图页 + 诊断与已插入图表页）', onclick: () => exportOverviewPptx()}, uiIcEl('slides',14), 'PPT')));
 
   // Hero 双栏：左 交互国家地图 + 右 国家故事卡
@@ -1332,7 +1378,9 @@ function renderOverviewTab(){
       h('div', {class:'ov-story-sub'}, `${data.periodLabel} · ${data.cmpLabel}视角${DS.cols.EUR ? ' · ' + smLabel : ''}`)),
     h('div', {class:'ov-story-links'},
       h('button', {class:'btn sm ghost', title:'带当前国家和份额口径跳转到分析页', onclick: () => ovJumpToExplore(data.targetMkt, STATE ? Object.assign(clone(STATE), {measure: data.shareMode}) : {measure: data.shareMode})}, '去分析页 ↗'),
-      DS.cols.MODEL ? h('button', {class:'btn sm ghost', title:'带当前国家跳转到产品对阵页', onclick: () => ovJumpToLineup(data.targetMkt, data.per)}, '去对阵页 ↗') : null));
+      DS.cols.MODEL ? h('button', {class:'btn sm ghost', title:'带当前国家跳转到产品对阵页', onclick: () => ovJumpToLineup(data.targetMkt, data.per)}, '去对阵页 ↗') : null,
+      h('button', {class:'btn sm ghost', title:'带当前国家一键新建引领策略报告', onclick: () => { if(data.targetMkt !== 'ALL') setMarket(data.targetMkt); else setMarket('ALL'); setTab('report'); if(typeof openReport === 'function') openReport({type:'strategy', market: data.targetMkt}); }}, '策略报告 ↗'),
+      h('button', {class:'btn sm ghost', title:'带当前国家查看新品布局机会矩阵', onclick: () => { if(typeof navigateWithContext === 'function') navigateWithContext('npd', {market: data.targetMkt, subtab: 'radar'}); }}, '新品机会 ↗')));
 
   const bulletList = h('ul', {class:'ov-bullets'}, ...data.bullets.map(t => h('li', null, t)));
 

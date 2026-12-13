@@ -443,18 +443,18 @@ function computeStrategyMetrics(rawParams){
         const nShare = totalN > 0 ? me.n / totalN : 0;
         const pr = b.priceRatio;
         let type = null, typeId = null, why = '';
-        if (b.ia > 0 && b.ishA >= 0.08 && (me.n === 0 || (topCf.n > 0 && me.n < topCf.n / 3))) {
+        if (b.ia > 0 && b.ishA >= 0.10 && (me.n === 0 || (topCf.n > 0 && me.n < topCf.n / 3))) {
           type = '① 覆盖型'; typeId = 'coverage';
-          why = `占行业销额 ${stFormatPct(b.ishA)}，我方 ${me.n} 款` + (topCf.n ? `（${topCf.name} ${topCf.n} 款）` : '');
+          why = `占行业销额 ${stFormatPct(b.ishA)}（≥10% 价值池），我方 ${me.n} 款` + (topCf.n ? `（${topCf.name} ${topCf.n} 款）` : '');
         } else if (me.n > 0 && pr && me.shA > ovShA && pr < 0.85) {
           type = '④ 价值捕获失败'; typeId = 'value_capture';
           why = `段内份额 ${stFormatPct(me.shA)} 高于整体 ${stFormatPct(ovShA)}，均价仅为段均 ${stFormatPct(pr)}`;
         } else if (me.n > 0 && pr && me.shA < ovShA * 0.8 && pr >= 0.9 && pr <= 1.1) {
           type = '③ 位置型'; typeId = 'position';
           why = `段内份额 ${stFormatPct(me.shA)} < 整体×0.8，均价/段均 ${stFormatPct(pr)} 落在 0.9–1.1（有货但站位错）`;
-        } else if (me.n >= 3 && ((topCf.shA > 0 && me.shA < topCf.shA / 3) || nShare > me.tsA + 0.03)) {
+        } else if (me.n >= 3 && ((topCf.shA > 0 && me.shA < topCf.shA / 3) || nShare > me.tsA)) {
           type = '② 效率型'; typeId = 'efficiency';
-          why = `款数占 ${stFormatPct(nShare)} 而销额占 ${stFormatPct(me.tsA)}，段内份额 ${stFormatPct(me.shA)}`;
+          why = `款数占 ${stFormatPct(nShare)} > 销额占 ${stFormatPct(me.tsA)}，段内份额 ${stFormatPct(me.shA)}`;
         }
         if (type) {
           lesions.push({ dim: dimLabel, label: b.label, ishA: b.ishA, n: me.n, shA: me.shA, priceRatio: pr, type, typeId, why });
@@ -955,6 +955,80 @@ function auditStrategyReport(metrics, narrative, params){
     status: sch.valid ? 'ok' : 'bad',
     label: sch.valid ? '通过' : '不通过',
     detail: `立项 ${sch.kickoffDate} / 上架 ${sch.launchDate}（今日 ${sch.todayYM}）`,
+  });
+
+  // ⑤ 20 块（或 diag6 11 块）最小条目门槛校验（对齐 fridge-market-report v2 verify.py）
+  const blkSpecs = [
+    ['01 市场数据', metrics.market.q > 0 ? 1 : 0, 1],
+    ['02 格局实体', (metrics.entity.competitors || []).length + 1, 2],
+    ['03 价位段', (metrics.bands || []).length, 2],
+    ['04 门型结构', (metrics.doors || []).length, 2],
+    ['05 宽度/容积', (metrics.widths || []).length, 2],
+    ['06 目标台阶', (metrics.avail.steps || []).length, 1],
+    ...(params.mode === 'full12' ? [
+      ['08 技术资产', (narrative.techAssets || []).length, 2],
+      ['09 增长主线', (narrative.mainlines || []).length, 3],
+      ['10 经营护栏', (narrative.controls || []).length, 3],
+      ['10 四端动作', (narrative.fourEnds || []).length, 3],
+      ['11 倒排阶段', (metrics.schedule.stages || []).length, 3],
+      ['12 风险预案', (narrative.risks || []).length, 3],
+      ['12 证伪信号', (narrative.falsify || []).length, 2],
+    ] : []),
+  ];
+  const shortBlks = blkSpecs.filter(([, cnt, min]) => cnt < min).map(([nm, cnt, min]) => `${nm}(${cnt}/${min})`);
+  checks.push({
+    id: 'blocks',
+    name: '⑤ 结构块完备度',
+    status: shortBlks.length ? 'warn' : 'ok',
+    label: shortBlks.length ? `缺 ${shortBlks.length} 项` : '通过',
+    detail: shortBlks.length ? `条目不足门槛：${shortBlks.join('、')}` : `全部 ${blkSpecs.length} 项定量与策略块均达到最低条目门槛`,
+  });
+
+  // ⑥ 叙事数字溯源扫描（检查 >=100 与 % 数值是否可溯源至 metrics / externalFacts / specNumbers）
+  const knownNums = new Set();
+  const harvestNums = (obj) => {
+    if (obj == null) return;
+    if (typeof obj === 'number' && Number.isFinite(obj)) {
+      knownNums.add(Math.round(obj));
+      knownNums.add(Math.round(obj * 10) / 10);
+      if (Math.abs(obj) <= 1.5) {
+        knownNums.add(Math.round(obj * 1000) / 10);
+        knownNums.add(Math.round(obj * 100));
+      }
+      return;
+    }
+    if (typeof obj === 'string') {
+      (obj.match(/\d+(?:\.\d+)?/g) || []).forEach(tok => { const v = parseFloat(tok); if (Number.isFinite(v)) { knownNums.add(v); knownNums.add(Math.round(v)); } });
+      return;
+    }
+    if (Array.isArray(obj)) obj.forEach(harvestNums);
+    else if (typeof obj === 'object') Object.values(obj).forEach(harvestNums);
+  };
+  harvestNums(metrics);
+  harvestNums(params);
+  harvestNums(narrative.externalFacts || []);
+  harvestNums(narrative.specNumbers || []);
+  [100, 200, 300, 2024, 2025, 2026, 2027, 2028, 2029, 2030, 80, 85, 90, 110].forEach(n => knownNums.add(n));
+  const narTexts = [
+    narrative.cover?.verdict, narrative.oneLiner,
+    ...Object.values(narrative.sleads || {}),
+    ...Object.values(narrative.notes || {}),
+    ...(narrative.risks || []).map(x => `${x.risk || ''} ${x.plan || ''}`),
+  ].filter(Boolean).join(' ');
+  const unverified = [];
+  for (const m of narTexts.matchAll(/(\d+(?:\.\d+)?)\s*(%|pp|元|欧|€|万|台|kWh|dB|mm|L)?/g)) {
+    const raw = parseFloat(m[1]), unit = m[2] || '';
+    if (!Number.isFinite(raw)) continue;
+    if (raw < 100 && unit !== '%' && unit !== 'pp') continue;
+    const hit = knownNums.has(raw) || knownNums.has(Math.round(raw)) || knownNums.has(Math.round(raw * 10) / 10);
+    if (!hit && !unverified.includes(m[0])) unverified.push(m[0]);
+  }
+  checks.push({
+    id: 'provenance',
+    name: '⑥ 叙事数字溯源',
+    status: unverified.length ? 'warn' : 'ok',
+    label: unverified.length ? `${unverified.length} 处待核` : '通过',
+    detail: unverified.length ? `正文中以下数值未在定量指标或外部白名单中找到：${unverified.slice(0, 6).join('、')}` : '核心结论与章节导语中的关键数字均已溯源至 GfK 计算口径或白名单',
   });
 
   const targetTotalBlocks = params.mode === 'diag6' ? 11 : 20;
@@ -1566,6 +1640,12 @@ function renderStrategyReportTab(r, lv, body, nav){
       ${audit.checks.map(c => `<div class="st-audit-row"><b>${esc(c.name)}：</b>${esc(c.detail)}</div>`).join('')}
     </div>
   </div>
+  <div class="st-caliber-strip" style="display:flex;flex-wrap:wrap;gap:8px 16px;padding:7px 12px;margin:0 0 12px;border-radius:8px;background:var(--bg2,rgba(148,163,184,.08));border:1px solid var(--bd);font-size:12px;color:var(--muted)">
+    <span><b>三口径声明：</b></span>
+    <span>① 零售监测（主口径）：GfK 零售面板 · ${esc(m.marketName)} · ${esc(m.periodText)}</span>
+    <span>② 历史基准：${r.prevKpiSnap ? `相对上版（${esc(r.prevKpiSnap.date || '')}）份额 ${stFormatPP((m.entity.self.shA || 0) - (r.prevKpiSnap.shA || 0))} / 均价 ${r.prevKpiSnap.asp ? stFormatPct((m.market.asp || 0) / r.prevKpiSnap.asp - 1) : '—'}` : '首版建档（后续刷新自动对比变化）'}</span>
+    <span>③ 外部出货/白名单：${(nar.externalFacts || []).length ? `已登记 ${nar.externalFacts.length} 条外部事实` : '纯零售口径（未混入外部出货数）'}</span>
+  </div>
 
   <div class="st-param-panel" id="stParamPanel" ${ST_PARAM_OPEN ? '' : 'hidden'}>
     <div class="st-param-grid">
@@ -1799,15 +1879,20 @@ function renderStrategyReportTab(r, lv, body, nav){
     menu(e.currentTarget, { title: '插入对阵到第 09 章', sub: '导出策略 HTML / PPTX 时同步输出' }, items);
   };
   $('#rvRefresh', body).onclick = () => run(() => refreshReport(r));
-  $('#rvExport', body).onclick = e => menu(e.currentTarget, '导出策略报告', [
-    { label: '导出策略版 PPT', hint: '.pptx（16:9 含对阵与一页纸）', fn: () => run(() => exportReport(r, 'pptx')) },
-    { label: '导出咨询风 HTML', hint: '深海蓝高管版式', fn: () => run(() => exportReport(r, 'html')) },
-    { label: '导出 一页纸总结 HTML', hint: 'One-Pager 同源汇报页', fn: () => run(() => exportReport(r, 'onepager')) },
-    { label: '导出 Word', hint: '.doc', fn: () => run(() => exportReport(r, 'doc')) },
-    { label: '存为 PDF', hint: '浏览器打印', fn: () => run(() => exportReport(r, 'pdf')) },
-    { sep: true },
-    exportModeMenuItem(),
-  ]);
+  $('#rvExport', body).onclick = e => {
+    const canPdf = !!(window.__ANYD_DESKTOP__ && typeof window.__ANYD_DESKTOP__.renderHtmlToPdf === 'function');
+    menu(e.currentTarget, '导出策略报告', [
+      { label: '导出策略版 PPT', hint: '.pptx（16:9 含对阵与一页纸）', fn: () => run(() => exportReport(r, 'pptx')) },
+      { label: canPdf ? '导出高清 PDF' : '存为 PDF', hint: canPdf ? '桌面无头直出 A4' : '浏览器打印', fn: () => run(() => exportReport(r, 'pdf')) },
+      canPdf ? { label: '导出 一页纸总结 PDF', hint: '横向 A4 汇报页', fn: () => run(() => exportReport(r, 'onepager-pdf')) } : null,
+      { label: '导出咨询风 HTML', hint: '深海蓝高管版式', fn: () => run(() => exportReport(r, 'html')) },
+      { label: '导出 一页纸总结 HTML', hint: 'One-Pager 同源汇报页', fn: () => run(() => exportReport(r, 'onepager')) },
+      { label: '导出 Word', hint: '.doc', fn: () => run(() => exportReport(r, 'doc')) },
+      { sep: true },
+      { label: '一键汇报大礼包…', hint: '大盘+报告+看板+对阵', fn: openExecutiveBundleModal },
+      exportModeMenuItem(),
+    ].filter(Boolean));
+  };
   $('#rvMore', body).onclick = e => menu(e.currentTarget, r.name, [
     ['改名', () => { const nm = prompt('报告名称', r.name); if (nm && nm.trim()) { r.name = nm.trim(); saveReports(); renderReportTab(); } }],
     ['复制一份', () => { const c = clone(r); c.id = 'r' + uid(); c.name = r.name + '（副本）'; REPORTS.unshift(c); saveReports(); openReportById(c.id); }],

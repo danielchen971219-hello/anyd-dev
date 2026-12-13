@@ -20,6 +20,8 @@ contextBridge.exposeInMainWorld('__ANYD_DESKTOP_IPC__', {
   isSameEntry: (a, b) => ipcRenderer.invoke('fs:isSameEntry', a, b),
   checkAccess: (target) => ipcRenderer.invoke('fs:checkAccess', target),
   revealDir: (rootId, rel) => ipcRenderer.invoke('fs:revealDir', rootId, rel),
+  revealFile: (rootId, rel) => ipcRenderer.invoke('fs:revealFile', rootId, rel),
+  openFile: (rootId, rel) => ipcRenderer.invoke('fs:openFile', rootId, rel),
   setActiveWorkspace: (info) => ipcRenderer.invoke('desktop:setActiveWorkspace', info),
   getPendingWorkspace: () => ipcRenderer.invoke('desktop:getPendingWorkspace'),
   setTheme: (theme) => ipcRenderer.invoke('desktop:setTheme', theme),

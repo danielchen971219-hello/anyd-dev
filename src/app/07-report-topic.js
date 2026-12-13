@@ -90,7 +90,13 @@ async function chartCardCanvas(preferences){
    已连接智小能时，导出的文件按「主题 → 类型」存进共享文件夹：AnyD导出/<文件夹>/图片|表格|报告/…；
    不在任何文件夹里的视图放「未归类」。没连接时照常由浏览器下载。文件名 = 所选维度（同一视图再导出会覆盖同名文件）。 */
 const EXP_ROOT='AnyD导出', LINK_DIR='AnyD联动', LOOSE='未归类';
-const EXP_DIR={png:'图片',xlsx:'表格',csv:'表格',models:'表格',report:'报告',library:'常用分析',withData:'带数据工作台',template:'模板',hitlist:'hitlist'};
+const EXP_DIR={png:'图片',chart:'图片',xlsx:'表格',csv:'表格',table:'表格',models:'表格',report:'报告',pptx:'报告',pdf:'报告',bundle:'汇报包',library:'常用分析',withData:'带数据工作台',template:'模板',hitlist:'hitlist'};
+const EXPORT_HISTORY=[];
+function recordExportHistory(entry){
+  if(!entry||!entry.name) return;
+  EXPORT_HISTORY.unshift(Object.assign({time:new Date().toISOString()},entry));
+  if(EXPORT_HISTORY.length>20) EXPORT_HISTORY.length=20;
+}
 const dirSafe=s=>String(s==null?'':s).replace(/[\\/:*?"<>|]/g,'-').replace(/\s+/g,' ').trim().slice(0,80);
 function periodShort(lo,hi){
   const a=ymOfA(DS.baseA+lo), b=ymOfA(DS.baseA+hi), ya=Math.floor(a/100), yb=Math.floor(b/100), ma=a%100, mb=b%100;
@@ -127,7 +133,11 @@ const EXPORT_PICKER_TYPES={
   '.zip':{description:'ZIP 压缩包',accept:{'application/zip':['.zip']}},
   '.anydhtml':{description:'AnyD 完整备份',accept:{'application/gzip':['.anydhtml']}},
 };
-const exportAskSaveOn=()=>ls.get('exportAskSave',true)!==false;
+const exportAskSaveOn=()=>{
+  const v=ls.get('exportAskSave',null);
+  if(v!==null) return v!==false;
+  return !BRIDGE.dir; // 已连接工作文件夹时默认静默防覆盖直存，免重复弹另存为
+};
 function setExportAskSave(on){ ls.set('exportAskSave',!!on); }
 const isAutoExport=()=>!!(WEB?.busy||WEB?.queue?.running);
 function splitFileExt(name){
@@ -233,6 +243,7 @@ async function exportOutInner(kind,name,blob,folder,opt){
   if(opt.handle&&typeof opt.handle.createWritable==='function'){
     await writeBlobToHandle(opt.handle,blob);
     const saved=opt.handle.name||dirSafe(name);
+    recordExportHistory({kind,name:saved,path:saved,inWorkspace:false});
     toast('已保存到 '+saved);
     return saved;
   }
@@ -244,14 +255,27 @@ async function exportOutInner(kind,name,blob,folder,opt){
       try{
         await writeBlobToHandle(fh,blob);
         const saved=fh.name||dirSafe(name);
+        recordExportHistory({kind,name:saved,path:saved,inWorkspace:false});
         toast('已保存到 '+saved);
         return saved;
       }catch(e){ console.warn(e); toast('保存失败，转为自动防覆盖保存：'+e.message); }
     }
   }
   // 3. 静默直存 / 智小能后台联动 / 不支持原生另存为弹窗时 → 写入工作文件夹（自动加时间戳防覆盖）或浏览器下载
-  if(BRIDGE.dir){ try{ const p=await saveExport(kind,folder==null?ctxFolder():folder,name,blob); toast('已保存到 '+p); return p; }catch(e){ console.warn(e); toast('写入共享文件夹失败，改为下载：'+e.message); } }
-  const u=URL.createObjectURL(blob); download(u,stampExportName(name)); setTimeout(()=>URL.revokeObjectURL(u),8000); return null;
+  if(BRIDGE.dir){
+    try{
+      const p=await saveExport(kind,folder==null?ctxFolder():folder,name,blob);
+      recordExportHistory({kind,name:p.split('/').pop()||dirSafe(name),path:p,inWorkspace:true});
+      if(!opt.quietToast){
+        const canReveal=!!(window.__ANYD_DESKTOP__&&typeof window.__ANYD_DESKTOP__.revealFile==='function');
+        toast('已保存到 '+p,canReveal?{ms:6500,action:{label:'定位文件',fn:()=>{ window.__ANYD_DESKTOP__.revealFile(BRIDGE.dir,p).catch(e=>toast('无法定位：'+(e?.message||e))); }}}:undefined);
+      }
+      return p;
+    }catch(e){ console.warn(e); toast('写入共享文件夹失败，改为下载：'+e.message); }
+  }
+  const dlName=stampExportName(name);
+  recordExportHistory({kind,name:dlName,path:dlName,inWorkspace:false});
+  const u=URL.createObjectURL(blob); download(u,dlName); setTimeout(()=>URL.revokeObjectURL(u),8000); return null;
 }
 const XLSX_TYPE='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
@@ -894,10 +918,13 @@ function frozenReport(r){
 function liveTopicOf(r){ const fid=r.type==='folder'&&r.opts&&r.opts.folderId; return fid&&folderOf(fid)&&itemsIn(fid).length?fid:null; }
 async function refreshReport(r){
   if(r.type==='strategy'){
+    const oldM=r.frozen&&r.frozen.strategy&&r.frozen.strategy.metrics;
+    const prevKpiSnap=oldM?{shA:oldM.entity&&oldM.entity.self?oldM.entity.self.shA:0,asp:oldM.market?oldM.market.asp:0,date:String(r.updatedAt||'').slice(0,10)}:null;
     const title=r.name+'（更新 '+new Date().toLocaleString('zh-CN',{hour12:false})+'）';
     const rp=await makeStrategyReport({params:r.frozen&&r.frozen.strategy?r.frozen.strategy.params:(r.opts&&r.opts.params),edits:r.strategyEdits,title,live:true});
     const nr=upsertReport({type:'strategy',params:rp.strategy.params},rp);
     nr.strategyEdits=r.strategyEdits?clone(r.strategyEdits):undefined;
+    if(prevKpiSnap) nr.prevKpiSnap=prevKpiSnap;
     REPORT_SEL=nr.id; REPORT_LIVE=rp; rp.id=nr.id; rp.sig=liveSig();
     saveReports(); renderReportTab();
     return {reportId:nr.id,title:nr.name};
@@ -1059,16 +1086,176 @@ function deleteReportChapter(r, chName, startIdx){
   }
   return removeReportIndices(r, rm, `删除章节「${chName}」`, `已删除章节「${chName}」（共 ${rm.size} 节）`);
 }
-async function exportReport(r,kind){const popup=kind==='pdf'?window.open('','_blank'):null;if(popup)popup.document.write('<p style="font:14px sans-serif;padding:24px">正在生成报告…</p>');try{return await withOperation('导出报告',['整理报告','保存文件'],()=>exportReportInner(r,kind,popup));}catch(e){if(popup)popup.close();throw e;}}
-async function exportReportInner(r,kind,popup){   // kind：html / doc / pptx / pdf
-  if(kind==='pdf'){ const w=popup;operationStage(1,'准备浏览器打印窗口…');
-    const rp=await staticReport(r); if(!w){ toast('浏览器拦截了新窗口：请先导出 HTML，打开后点「存为 PDF」'); return; }
-    w.document.open(); w.document.write(rp.html); w.document.close(); setTimeout(()=>{ try{ w.focus(); w.print(); }catch(e){} },800); return; }
-  const rp=await staticReport(r), base=dirSafe(rp.title);operationStage(1,'保存 '+base+'…');await tick();
+async function exportReport(r,kind){
+  const canHeadlessPdf=!!(window.__ANYD_DESKTOP__&&typeof window.__ANYD_DESKTOP__.renderHtmlToPdf==='function');
+  const popup=(kind==='pdf'&&!canHeadlessPdf)?window.open('','_blank'):null;
+  if(popup) popup.document.write('<p style="font:14px sans-serif;padding:24px">正在生成报告…</p>');
+  try{return await withOperation('导出报告',['整理报告','保存文件'],()=>exportReportInner(r,kind,popup));}catch(e){if(popup)popup.close();throw e;}
+}
+async function exportReportInner(r,kind,popup){   // kind：html / doc / pptx / pdf / onepager / onepager-pdf
+  const rp=await staticReport(r), base=dirSafe(rp.title);
+  if(kind==='pdf'){
+    if(window.__ANYD_DESKTOP__&&typeof window.__ANYD_DESKTOP__.renderHtmlToPdf==='function'){
+      operationStage(1,'桌面无头引擎渲染高清 PDF…'); await tick();
+      const pdfBytes=await window.__ANYD_DESKTOP__.renderHtmlToPdf(rp.html,{pageSize:'A4',landscape:false});
+      return exportOut('pdf',base+'.pdf',new Blob([pdfBytes],{type:'application/pdf'}),rp.folder);
+    }
+    const w=popup; operationStage(1,'准备浏览器打印窗口…');
+    if(!w){ toast('浏览器拦截了新窗口：请先导出 HTML，打开后点「存为 PDF」'); return; }
+    w.document.open(); w.document.write(rp.html); w.document.close(); setTimeout(()=>{ try{ w.focus(); w.print(); }catch(e){} },800); return;
+  }
+  if(kind==='onepager-pdf'&&rp.type==='strategy'){
+    const opHtml=strategyOnePagerHtml(rp);
+    if(window.__ANYD_DESKTOP__&&typeof window.__ANYD_DESKTOP__.renderHtmlToPdf==='function'){
+      operationStage(1,'渲染横向一页纸 PDF…'); await tick();
+      const opBytes=await window.__ANYD_DESKTOP__.renderHtmlToPdf(opHtml,{pageSize:'A4',landscape:true});
+      return exportOut('pdf',base+'-一页总结.pdf',new Blob([opBytes],{type:'application/pdf'}),rp.folder);
+    }
+    return exportOut('report',base+'-一页总结.html',new Blob([opHtml],{type:'text/html'}),rp.folder);
+  }
+  operationStage(1,'保存 '+base+'…');await tick();
   if(kind==='html') return exportOut('report',base+'.html',new Blob([rp.html],{type:'text/html'}),rp.folder);
   if(kind==='onepager'&&rp.type==='strategy') return exportOut('report',base+'-一页总结.html',new Blob([strategyOnePagerHtml(rp)],{type:'text/html'}),rp.folder);
   if(kind==='pptx'){ const ppt=rp.type==='strategy'&&window.AnyDPPT.buildStrategyPptxBlob?window.AnyDPPT.buildStrategyPptxBlob(rp):window.AnyDPPT.buildReportPptxBlob(rp); return exportOut('report',base+'.pptx',ppt.blob,rp.folder); }
   return exportOut('report',base+'.doc',new Blob([anydWordDoc(rp.html)],{type:'application/msword'}),rp.folder);
+}
+/* ============================== 5.3.0：一键导出汇报大礼包（Executive Bundle） ============================== */
+function openExecutiveBundleModal(){
+  const box=$('#modalBody'), shell=$('#modal .modal-box');
+  if(!box||!shell) return;
+  closePop();
+  shell.classList.remove('cmdk-box','card-sheet','lu-cal-sheet','lu-photo-sheet','xl');
+  const hasRep=Array.isArray(REPORTS)&&REPORTS.length>0;
+  const curRep=hasRep?(REPORTS.find(x=>x.id===REPORT_SEL)||REPORTS[0]):null;
+  const hasBoard=LIB.items.some(x=>x.onBoard);
+  const hasLu=Array.isArray(LINEUPS)&&LINEUPS.some(x=>x.items&&x.items.length);
+  const canPdf=!!(window.__ANYD_DESKTOP__&&typeof window.__ANYD_DESKTOP__.renderHtmlToPdf==='function');
+  const opts=[
+    {id:'ovPpt',checked:true,disabled:false,label:'大盘概览 16:9 PPT',sub:'区域/国家地图 + 6 KPI + 诊断图'},
+    {id:'ovPng',checked:false,disabled:false,label:'大盘概览高清图 (.png)',sub:'2x 汇报截图，可直接贴企微'},
+    {id:'repPpt',checked:hasRep,disabled:!hasRep,label:`报告 PPT${curRep?'（'+curRep.name+'）':''}`,sub:hasRep?'当前选中报告的可编辑 PPTX':'暂无已保存报告'},
+    {id:'repPdf',checked:hasRep&&canPdf,disabled:!hasRep||!canPdf,label:'报告高清 PDF（桌面无头直出）',sub:canPdf?'A4 排版，策略报告附横向一页总结':'需 AnyD 桌面版'},
+    {id:'boardPpt',checked:hasBoard,disabled:!hasBoard,label:'当前主题看板 16:9 PPT',sub:hasBoard?`主题「${folderName(BOARD_FOLDER===undefined?null:BOARD_FOLDER)}」卡片墙`:'看板暂无卡片'},
+    {id:'luPpt',checked:hasLu,disabled:!hasLu,label:'当前产品阵容对阵 PPT + PNG',sub:hasLu?'16:9 对阵矩阵 + 2x 高清图':'暂无已选型号的对阵阵容'},
+  ];
+  box.innerHTML='';
+  const list=h('div',{class:'bundle-list',style:'display:flex;flex-direction:column;gap:8px;margin:12px 0'});
+  const checks={};
+  opts.forEach(o=>{
+    const cb=h('input',{type:'checkbox',checked:o.checked,disabled:o.disabled});
+    checks[o.id]=cb;
+    list.append(h('label',{style:`display:flex;align-items:flex-start;gap:10px;padding:9px 12px;border:1px solid var(--bd);border-radius:10px;cursor:${o.disabled?'not-allowed':'pointer'};opacity:${o.disabled?'0.52':'1'}`},
+      cb,
+      h('span',{style:'display:flex;flex-direction:column;gap:2px'},h('b',null,o.label),h('span',{class:'note',style:'margin:0'},o.sub))));
+  });
+  box.append(
+    h('h2',null,'一键导出汇报大礼包'),
+    h('p',{class:'note'},BRIDGE.dir?'已勾选产物将统一写入工作文件夹「AnyD导出/汇报包_时间戳/」，一次完成不反复弹窗。':'未连接工作文件夹时将自动打包为单个 .zip 下载。'),
+    list,
+    h('div',{class:'row-end'},
+      h('button',{type:'button',class:'btn',onclick:closeModal},'取消'),
+      h('button',{type:'button',class:'btn primary',onclick:()=>{
+        const sel={}; Object.keys(checks).forEach(k=>{ sel[k]=!!checks[k].checked; });
+        if(!Object.values(sel).some(Boolean)){ toast('请至少勾选一项要导出的内容'); return; }
+        closeModal();
+        exportExecutiveBundle(sel).catch(e=>toast('汇报大礼包导出失败：'+(e?.message||e)));
+      }},'开始一键打包导出')));
+  showModalBox();
+}
+async function exportExecutiveBundle(sel){
+  sel=sel||{ovPpt:true};
+  const bundleFolder='汇报包_'+exportTimestamp();
+  const files=[], zipItems=[];
+  const put=async(name,blob)=>{
+    if(!blob) return;
+    if(BRIDGE.dir){
+      const p=await saveExport('bundle',bundleFolder,name,blob);
+      files.push(p);
+    }else{
+      zipItems.push({name:dirSafe(name),data:new Uint8Array(await blob.arrayBuffer())});
+      files.push(name);
+    }
+  };
+  return withOperation('导出汇报大礼包',['采集并生成各项产物','整理输出'],async()=>{
+    const tasks=[];
+    if(sel.ovPpt) tasks.push('ovPpt');
+    if(sel.ovPng) tasks.push('ovPng');
+    if(sel.repPpt) tasks.push('repPpt');
+    if(sel.repPdf) tasks.push('repPdf');
+    if(sel.boardPpt) tasks.push('boardPpt');
+    if(sel.luPpt) tasks.push('luPpt');
+    let done=0;
+    const step=async msg=>{ operationStage(0,msg,{completed:done,total:tasks.length,unit:'项'}); await tick(); };
+    if(sel.ovPpt&&typeof buildOverviewPptxArtifact==='function'){
+      await step('生成大盘概览 PPT…');
+      const r=await buildOverviewPptxArtifact();
+      if(r&&r.blob) await put(r.name,r.blob);
+      done++;
+    }
+    if(sel.ovPng&&typeof buildOverviewPngArtifact==='function'){
+      await step('生成大盘概览 PNG…');
+      const r=await buildOverviewPngArtifact();
+      if(r&&r.blob) await put(r.name,r.blob);
+      done++;
+    }
+    const curRep=(sel.repPpt||sel.repPdf)&&REPORTS.length?(REPORTS.find(x=>x.id===REPORT_SEL)||REPORTS[0]):null;
+    if(curRep){
+      const rp=await staticReport(curRep), base=dirSafe(rp.title);
+      if(sel.repPpt){
+        await step('生成报告 PPT…');
+        const ppt=rp.type==='strategy'&&window.AnyDPPT?.buildStrategyPptxBlob?window.AnyDPPT.buildStrategyPptxBlob(rp):window.AnyDPPT.buildReportPptxBlob(rp);
+        if(ppt&&ppt.blob) await put(base+'.pptx',ppt.blob);
+        done++;
+      }
+      if(sel.repPdf&&window.__ANYD_DESKTOP__?.renderHtmlToPdf){
+        await step('桌面引擎渲染报告 PDF…');
+        const pdfBytes=await window.__ANYD_DESKTOP__.renderHtmlToPdf(rp.html,{pageSize:'A4',landscape:false});
+        await put(base+'.pdf',new Blob([pdfBytes],{type:'application/pdf'}));
+        if(rp.type==='strategy'){
+          const opBytes=await window.__ANYD_DESKTOP__.renderHtmlToPdf(strategyOnePagerHtml(rp),{pageSize:'A4',landscape:true});
+          await put(base+'-一页总结.pdf',new Blob([opBytes],{type:'application/pdf'}));
+        }
+        done++;
+      }
+    }
+    if(sel.boardPpt&&typeof buildBoardPptxArtifact==='function'){
+      await step('生成当前主题看板 PPT…');
+      const r=await buildBoardPptxArtifact(BOARD_FOLDER);
+      if(r&&r.blob) await put(r.name,r.blob);
+      done++;
+    }
+    if(sel.luPpt&&typeof activeLineup==='function'){
+      const lu=activeLineup();
+      if(lu&&lu.items&&lu.items.length){
+        await step('生成产品阵容对阵 PPT + PNG…');
+        const matrix=AnyDLineup.buildMatrix(DS,RULESET,lu,luBandInfo(lu));
+        const title=lu.title.trim()||luDefaultTitle(lu);
+        if(window.AnyDPPT?.buildLineupPptxBlob){
+          const res=window.AnyDPPT.buildLineupPptxBlob(matrix,{title,subtitle:luSubtitle(lu),cardPrefs:luCardPrefs(),emptyRowsMode:luEmptyRowsMode(lu),bandInfo:luBandInfo(lu),pkRows:AnyDLineup.buildPkTable(DS,RULESET,lu)});
+          if(res&&res.blob) await put(title+'.pptx',res.blob);
+        }
+        if(typeof renderLineupPngBlob==='function'){
+          const pb=await renderLineupPngBlob(lu,matrix);
+          if(pb) await put(title+'.png',pb);
+        }
+        done++;
+      }
+    }
+    operationStage(1,'完成打包并保存…'); await tick();
+    if(!BRIDGE.dir&&zipItems.length){
+      const zb=zipBlob(zipItems);
+      await exportOut('bundle',`AnyD_${bundleFolder}.zip`,zb,'');
+      toast(`已打包导出 ${files.length} 个汇报文件 (.zip)`);
+    }else if(files.length){
+      const first=files[0];
+      recordExportHistory({kind:'bundle',name:`${bundleFolder}（${files.length} 文件）`,path:first,inWorkspace:true});
+      const canReveal=!!(window.__ANYD_DESKTOP__&&typeof window.__ANYD_DESKTOP__.revealFile==='function');
+      toast(`汇报大礼包完成：共 ${files.length} 个文件写入 ${EXP_ROOT}/${bundleFolder}`,canReveal?{ms:7000,action:{label:'定位文件夹',fn:()=>{ window.__ANYD_DESKTOP__.revealFile(BRIDGE.dir,first).catch(()=>{}); }}}:undefined);
+    }else{
+      toast('没有可导出的内容');
+    }
+    return {folder:bundleFolder,files};
+  });
 }
 function renderReportTab(){
   if(typeof TAB_DIRTY!=='undefined'){ TAB_DIRTY.report=false; TAB_RENDERED.report=true; }
@@ -1157,13 +1344,17 @@ function renderReportTab(){
   };
   $('#rvRefresh').onclick=()=>run(()=>refreshReport(r));
   if($('#rvFix')) $('#rvFix').onclick=()=>{ const o=snapOpts(r); r.type='custom'; r.opts={type:'custom',folder:r.folder,sections:o.sections}; saveReports(); openReportById(r.id); toast('已改为专题报告'); };
-  $('#rvExport').onclick=e=>menu(e.currentTarget,'导出报告',[
-    {label:'导出 PPT',hint:'.pptx（可编辑汇报版）',fn:()=>run(()=>exportReport(r,'pptx'))},
-    {label:'导出 HTML',hint:'图表可悬停',fn:()=>run(()=>exportReport(r,'html'))},
-    {label:'导出 Word',hint:'.doc',fn:()=>run(()=>exportReport(r,'doc'))},
-    {label:'存为 PDF',hint:'浏览器打印',fn:()=>run(()=>exportReport(r,'pdf'))},
-    {sep:true},
-    exportModeMenuItem()]);
+  $('#rvExport').onclick=e=>{
+    const canPdf=!!(window.__ANYD_DESKTOP__&&typeof window.__ANYD_DESKTOP__.renderHtmlToPdf==='function');
+    menu(e.currentTarget,'导出报告',[
+      {label:'导出 PPT',hint:'.pptx（可编辑汇报版）',fn:()=>run(()=>exportReport(r,'pptx'))},
+      {label:canPdf?'导出 PDF':'存为 PDF',hint:canPdf?'桌面高清直出 A4':'浏览器打印',fn:()=>run(()=>exportReport(r,'pdf'))},
+      {label:'导出 HTML',hint:'图表可悬停',fn:()=>run(()=>exportReport(r,'html'))},
+      {label:'导出 Word',hint:'.doc',fn:()=>run(()=>exportReport(r,'doc'))},
+      {sep:true},
+      {label:'一键汇报大礼包…',hint:'大盘+报告+看板+对阵',fn:openExecutiveBundleModal},
+      exportModeMenuItem()]);
+  };
   $('#rvMore').onclick=e=>menu(e.currentTarget,r.name,[
     ['改名',()=>{ const nm=prompt('报告名称',r.name); if(nm&&nm.trim()){ r.name=nm.trim(); saveReports(); renderReportTab(); } }],
     ['复制一份',()=>{ const c=clone(r); c.id='r'+uid(); c.name=r.name+'（副本）'; REPORTS.unshift(c); saveReports(); openReportById(c.id); }],

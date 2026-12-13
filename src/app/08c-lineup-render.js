@@ -1127,6 +1127,25 @@ function luAfterDimensionChange(lu,reason,opt){
   luToastUndo(`${reason}（检测到手工合并/改名，已保留原卡片）`);
 }
 
+function parseBulkModelPaste(text, rows){
+  const rawTokens=String(text||'').split(/[\r\n,;\t，；]+/).map(s=>s.trim()).filter(Boolean);
+  const uniq=[...new Set(rawTokens)];
+  const byNorm=new Map();
+  (rows||[]).forEach(r=>{
+    const m=String(r.model||'');
+    byNorm.set(m.toLowerCase(),m);
+    const compact=m.toLowerCase().replace(/[\s\-_/]+/g,'');
+    if(!byNorm.has(compact)) byNorm.set(compact,m);
+  });
+  const matched=[], missed=[];
+  uniq.forEach(tok=>{
+    const low=tok.toLowerCase(), compact=low.replace(/[\s\-_/]+/g,'');
+    const hit=byNorm.get(low)||byNorm.get(compact)||((rows||[]).find(r=>String(r.model||'').toLowerCase().includes(low))||{}).model;
+    if(hit){ if(!matched.includes(hit)) matched.push(hit); }
+    else missed.push(tok);
+  });
+  return {total:uniq.length, matched, missed};
+}
 function openLineupPicker(){
   const lu=activeLineup();
   const mr=withLineupScope(lu,cfg=>modelRank(cfg,[]));
@@ -1134,7 +1153,29 @@ function openLineupPicker(){
   const box=$('#modalBody'); disposeCharts(box); $('#modal .modal-box').classList.add('xl'); box.innerHTML='';
   const q=h('input',{class:'inp',placeholder:'搜索型号 / 品牌 / 集团 / 分类（空格分隔多个词）',style:'flex:1;min-width:220px'});
   const cnt=h('span',{class:'cnt'});
-  const list=h('div',{class:'table-wrap',style:'max-height:58vh;margin-top:8px'});
+  const list=h('div',{class:'table-wrap',style:'max-height:52vh;margin-top:8px'});
+  const pasteWrap=h('div',{style:'display:none;margin-top:8px;padding:10px;border:1px solid var(--bd);border-radius:10px;background:var(--bg2,rgba(148,163,184,.06))'});
+  const pasteTa=h('textarea',{rows:4,placeholder:'从 Excel 复制一列型号粘贴到这里（支持换行、逗号、制表符分隔）…',style:'width:100%;padding:8px;border:1px solid var(--bd);border-radius:8px;background:var(--bg);color:var(--ink);font-family:var(--font-mono,monospace);font-size:12px'});
+  const pasteMsg=h('div',{class:'note',style:'margin:6px 0 0'},'支持精确匹配与去空格模糊匹配');
+  pasteWrap.append(
+    pasteTa,
+    h('div',{style:'display:flex;align-items:center;gap:8px;margin-top:6px'},
+      h('button',{type:'button',class:'btn sm primary',onclick:()=>{
+        const r=parseBulkModelPaste(pasteTa.value,mr.rows);
+        if(!r.total){ pasteMsg.textContent='请先粘贴至少一个型号'; return; }
+        const {added}=r.matched.length?addModelsToLineup(r.matched,lu.id):{added:0};
+        pasteMsg.textContent=`识别 ${r.total} 项：命中 ${r.matched.length} 款（新入阵 ${added} 款）`+(r.missed.length?`；未命中 ${r.missed.length} 项：${r.missed.slice(0,8).join('、')}${r.missed.length>8?' 等':''}`:'');
+        if(added) toast(`已批量入阵 ${added} 款型号`);
+        draw();
+      }},'识别并批量加入对阵'),
+      h('button',{type:'button',class:'btn sm ghost',onclick:()=>{ pasteTa.value=''; pasteMsg.textContent='已清空'; }},'清空'),
+      pasteMsg));
+  const pasteToggle=h('button',{type:'button',class:'btn sm',onclick:()=>{
+    const open=pasteWrap.style.display==='none';
+    pasteWrap.style.display=open?'block':'none';
+    pasteToggle.classList.toggle('on',open);
+    if(open) setTimeout(()=>pasteTa.focus(),20);
+  }},'📋 批量粘贴型号');
   let curRows=[];
   const draw=()=>{
     const inSet=new Set(lu.items.flatMap(it=>it.members));
@@ -1168,9 +1209,10 @@ function openLineupPicker(){
   };
   q.oninput=debounce(draw,90);
   const bar=h('div',{class:'mtool'},q,
+    pasteToggle,
     h('button',{class:'btn sm',onclick:()=>{ const {added}=addModelsToLineup(curRows.slice(0,12).map(r=>r.model),lu.id); toast(added?`已批量加入前 ${added} 款型号`:'前 12 款均已在阵容中'); draw(); }},'＋ 加入当前前 12'),
     cnt);
-  box.append(h('h2',null,'挑选型号加入对阵'),h('p',{class:'note'},`当前范围：${luScopeText(lu)}`),bar,list,
+  box.append(h('h2',null,'挑选型号加入对阵'),h('p',{class:'note'},`当前范围：${luScopeText(lu)}`),bar,pasteWrap,list,
     h('div',{style:'display:flex;justify-content:flex-end;margin-top:10px'},h('button',{class:'btn primary',onclick:()=>closeModal()},'完成')));
   MODAL_ON_CLOSE=()=>{ if(!$('#lineupView')?.hidden) renderLineupTab(); };
   draw();

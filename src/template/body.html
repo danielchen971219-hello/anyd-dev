@@ -104,7 +104,7 @@
         <button data-bt="table" class="on">数据表</button>
         <button data-bt="models">型号榜 <span id="modelCount" class="note" style="display:inline"></span></button>
         <span class="sp"></span>
-        <div class="card-actions"><button id="btnCopy" class="btn sm">复制</button><button id="btnCsv" class="btn sm">导出 CSV</button></div>
+        <div class="card-actions"><button id="btnCopy" class="btn sm">复制</button><button id="btnXlsx" class="btn sm" title="导出带数值格式的 Excel (.xlsx)">导出 Excel</button><button id="btnCsv" class="btn sm">导出 CSV</button></div>
       </div>
       <div id="tablePane"><div class="table-wrap"><table id="tbl"></table></div></div>
       <div id="modelPane" hidden></div>
@@ -122,7 +122,7 @@
  <section class="workspace-content board-content">
   <div class="board-h">
     <div class="board-tl"><h2 id="boardTitle">看板</h2></div>
-    <div class="board-acts" id="boardActs"><button id="btnBoardExport" class="btn sm" title="把这一页的全部卡片导出：图 → 图片 + Excel，数据表 / 型号榜 → Excel；没连接智小能时打成一个 zip">导出本页图表</button><button id="btnBoardReport" class="btn sm" title="用这个主题里的全部常用分析生成一份报告">生成本主题报告</button></div><button id="btnBoardImmersive" class="btn sm workspace-nav-toggle" aria-controls="boardNavigation" aria-expanded="true" aria-pressed="false"><svg class="ui-ic" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10"/></svg>沉浸浏览</button>
+    <div class="board-acts" id="boardActs"><button id="btnBoardExport" class="btn sm" title="导出本页看板为 16:9 PPT，或批量导出全部图片与 Excel">导出本页 ▾</button><button id="btnBoardReport" class="btn sm" title="用这个主题里的全部常用分析生成一份报告">生成本主题报告</button></div><button id="btnBoardImmersive" class="btn sm workspace-nav-toggle" aria-controls="boardNavigation" aria-expanded="true" aria-pressed="false"><svg class="ui-ic" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10"/></svg>沉浸浏览</button>
   </div>
   <div id="boardInfo" class="board-info"></div>
   <div id="boardGrid" class="board-grid"></div>
@@ -138,7 +138,7 @@
 
 <div id="pop" class="pop" hidden></div>
 <div id="tip" class="tip" hidden></div>
-<div id="drop" class="drop" hidden>松开以导入</div>
+<div id="drop" class="drop" hidden>松开以智能导入（支持 GfK 表 · EU EPREL 表 · 分类口径/分析 JSON · .anydhtml 备份 · 产品实拍图）</div>
 <div id="modal" class="modal" hidden><div class="modal-box" role="dialog" aria-modal="true"><button class="modal-x" aria-label="关闭">×</button><div id="modalBody"></div></div></div>
 <div id="photoLightbox" class="lb" hidden role="dialog" aria-modal="true" aria-label="产品大图预览"></div>
 <div id="toast" class="toast" hidden></div>

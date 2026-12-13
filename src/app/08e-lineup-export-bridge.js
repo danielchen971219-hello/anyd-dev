@@ -562,6 +562,13 @@ async function exportLineupExcel(lu,matrix){
   const wb=XLSX.utils.book_new();
   const ws=XLSX.utils.aoa_to_sheet(rows);
   XLSX.utils.book_append_sheet(wb,ws,'产品阵容对阵');
+  try{
+    const pk=typeof AnyDLineup!=='undefined'&&AnyDLineup.buildPkTable?AnyDLineup.buildPkTable(DS,RULESET,lu):null;
+    if(pk&&pk.cols&&pk.cols.length&&pk.rows&&pk.rows.length){
+      const pkMat=[['对比项',...pk.cols.map(c=>`${c.brand||''} ${c.displayName||c.model||''}`.trim())],...pk.rows.map(r=>[r.label,...(r.vals||[]).map(v=>v==null?'':v)])];
+      XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(pkMat),'参数PK对比');
+    }
+  }catch(e){ console.warn('附加参数 PK Sheet 失败',e); }
   const buf=XLSX.write(wb,{bookType:'xlsx',type:'array'});
   return exportOut('table',`${title}.xlsx`,new Blob([buf],{type:XLSX_TYPE}),'产品对阵');
 }

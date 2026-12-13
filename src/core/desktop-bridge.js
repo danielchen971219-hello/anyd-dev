@@ -215,6 +215,20 @@ root.__ANYD_DESKTOP__={
     if(!dir||!dir._rootId)return;
     unwrap(await ipc.revealDir(dir._rootId,dir._rel||[]));
   },
+  async revealFile(dir,relPath){
+    if(!dir||!dir._rootId||typeof ipc.revealFile!=='function')return false;
+    const parts=Array.isArray(relPath)?relPath:String(relPath||'').split(/[\\/]+/).filter(Boolean);
+    const full=[...(dir._rel||[]),...parts];
+    unwrap(await ipc.revealFile(dir._rootId,full));
+    return true;
+  },
+  async openFile(dir,relPath){
+    if(!dir||!dir._rootId||typeof ipc.openFile!=='function')return false;
+    const parts=Array.isArray(relPath)?relPath:String(relPath||'').split(/[\\/]+/).filter(Boolean);
+    const full=[...(dir._rel||[]),...parts];
+    unwrap(await ipc.openFile(dir._rootId,full));
+    return true;
+  },
   notifyWorkspace(dir){
     if(typeof ipc.setActiveWorkspace!=='function')return;
     const payload=dir&&dir._rootId?{rootId:dir._rootId,rel:dir._rel||[],name:dir.name}:null;

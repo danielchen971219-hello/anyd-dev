@@ -791,6 +791,18 @@ async function luImportPhotoFiles(fileList,lu,opt){
   if(matched.length) await saveModelPhotos();
   return {total:files.length, matched, unmatched};
 }
+async function batchImportModelPhotosByFilename(fileList){
+  const lu=typeof activeLineup==='function'?activeLineup():null;
+  const res=await withOperation('批量匹配产品实拍图',['按文件名匹配型号并压缩','保存至图库'],()=>luImportPhotoFiles(fileList,lu));
+  if(!res||!res.total){ toast('未发现可导入的图片文件'); return res; }
+  if(res.matched.length){
+    if(typeof renderLineupTab==='function'&&$('#lineupView')&&!$('#lineupView').hidden) renderLineupTab();
+    toast(`批量配图完成：成功匹配 ${res.matched.length}/${res.total} 张${res.unmatched.length?`（${res.unmatched.length} 张文件名未命中型号）`:''}`);
+  }else{
+    toast(`拖入 ${res.total} 张图片但文件名未命中在库型号（建议按型号名命名，如 KGN39VLDA.png）`);
+  }
+  return res;
+}
 async function luSyncPhotosFromFolder(opt){
   opt=opt||{};
   // 未指定 fs 时：依次同步工作文件夹与已关联的外部本地图库文件夹

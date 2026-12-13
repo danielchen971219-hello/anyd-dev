@@ -424,11 +424,15 @@ async function crawlWatchSite(site, opt){
   }
 }
 
-/* 顶部「刷新」主按钮：一键顺序巡检已启用关注网站 + EPREL 同步（若已配 Key）+ 全量 GfK 重对撞 */
-async function refreshAllNpdSources(){
+/* 顶部「刷新」主按钮：一键顺序巡检已启用关注网站 + EPREL 同步（若已配 Key）+ 全量 GfK 重对撞；支持仅重试失败站点 */
+async function refreshAllNpdSources(opt){
+  opt=opt||{};
   if(NPD_UI.syncing) return;
   const isDesk = !!window.__ANYD_DESKTOP__?.fetchSiteHtml;
-  const enabledSites = (NPD.watchSites || []).filter(s => s.enabled && s.url);
+  const allEnabled = (NPD.watchSites || []).filter(s => s.enabled && s.url);
+  const enabledSites = opt.onlyFailed && Array.isArray(NPD_UI.lastFailedSiteIds) && NPD_UI.lastFailedSiteIds.length
+    ? allEnabled.filter(s => NPD_UI.lastFailedSiteIds.includes(s.id))
+    : allEnabled;
 
   if(!isDesk){
     NPD_CACHE = null;
@@ -443,23 +447,26 @@ async function refreshAllNpdSources(){
 
   NPD_UI.syncing = true;
   NPD_UI.syncPct = 5;
-  NPD_UI.syncText = '启动全量巡检（关注网站 + EPREL + GfK 对撞）…';
+  NPD_UI.syncText = opt.onlyFailed ? `正在重试 ${enabledSites.length} 个失败站点…` : '启动全量巡检（关注网站 + EPREL + GfK 对撞）…';
   renderNpdTab();
 
   let totalAdded = 0, totalUpdated = 0, blockedCnt = 0, siteOk = 0;
+  const failedIds = [];
   try{
-    const hasEprelKey = window.__ANYD_DESKTOP__.eprelHasKey ? await window.__ANYD_DESKTOP__.eprelHasKey().catch(() => false) : false;
+    const hasEprelKey = !opt.onlyFailed && window.__ANYD_DESKTOP__.eprelHasKey ? await window.__ANYD_DESKTOP__.eprelHasKey().catch(() => false) : false;
     const totalSteps = enabledSites.length + (hasEprelKey ? 1 : 0) + 1;
     let step = 0;
 
-    if(enabledSites.length) npdPushUndo('全量刷新关注网站');
+    if(enabledSites.length) npdPushUndo(opt.onlyFailed ? '重试失败关注网站' : '全量刷新关注网站');
     for(const site of enabledSites){
       step++;
       setNpdProgress(Math.round((step / totalSteps) * 85), `正在巡检关注站点 (${step}/${enabledSites.length})：${site.name}…`);
       const r = await crawlWatchSite(site, { silent: true, skipUndo: true });
-      if(r.blocked) blockedCnt++;
-      else if(!r.error){ siteOk++; totalAdded += (r.added || 0); totalUpdated += (r.updated || 0); }
+      if(r.blocked){ blockedCnt++; failedIds.push(site.id); }
+      else if(r.error){ failedIds.push(site.id); }
+      else{ siteOk++; totalAdded += (r.added || 0); totalUpdated += (r.updated || 0); }
     }
+    NPD_UI.lastFailedSiteIds = failedIds;
 
     if(hasEprelKey){
       step++;
@@ -474,9 +481,10 @@ async function refreshAllNpdSources(){
     NPD_CACHE = null;
     const cache = computeNpdCache({ commitStatuses: true, notifyDesktop: true, fromSync: true });
     NPD.lastSyncAt = new Date().toISOString();
-    NPD.syncSource = `全量刷新（${siteOk}/${enabledSites.length} 站点${hasEprelKey ? ' + EPREL' : ''}）`;
+    NPD.syncSource = `${opt.onlyFailed ? '失败重试' : '全量刷新'}（${siteOk}/${enabledSites.length} 站点${hasEprelKey ? ' + EPREL' : ''}）`;
     saveNpd();
-    toast(`全量刷新完成：新入池 ${totalAdded} 款，跨源补全 ${totalUpdated} 款${blockedCnt ? `（${blockedCnt} 站遇验证门控，可手动粘贴源码）` : ''}，活跃预警 ${cache ? cache.activeAlerts.length : 0} 条`);
+    toast(`刷新完成：新入池 ${totalAdded} 款，跨源补全 ${totalUpdated} 款${failedIds.length ? `（${failedIds.length} 站失败/受限）` : ''}，活跃预警 ${cache ? cache.activeAlerts.length : 0} 条`,
+      failedIds.length ? { ms: 7000, action: { label: `重试 ${failedIds.length} 个失败站`, fn: () => refreshAllNpdSources({ onlyFailed: true }) } } : undefined);
   }finally{
     NPD_UI.syncing = false;
     NPD_UI.syncPct = 0;
@@ -705,6 +713,33 @@ async function exportNpdConceptPptx(concept, cache){
     syncSource: NPD.syncSource || 'EPREL 备案库',
   });
   await exportOut('pptx', `${safeName(concept.name || '新品立项草案')}_立项卡.pptx`, out.blob, '新品布局');
+}
+
+async function exportNpdPortfolioPptx(){
+  if(!window.AnyDPPT || typeof AnyDPPT.buildNpdPortfolioPptxBlob !== 'function'){
+    toast('当前版本缺少新品组合立项 PPT 引擎'); return null;
+  }
+  const cache = NPD_CACHE || computeNpdCache();
+  if(!cache){ toast('暂无新品数据'); return null; }
+  const dataPeriod = DS ? `${ymText(ymOfA(DS.baseA))} – ${ymText(ymOfA(DS.baseA + DS.span - 1))}` : '';
+  const concepts = (NPD.concepts || []).map(concept => {
+    const spec = AnyDNpd.composeSpecTargets(DS, RULESET, cache.diff, { seg: concept.seg, band: concept.band, fb: concept.fb });
+    const evalRes = AnyDNpd.scoreConcept(concept, DS, RULESET, cache.diff);
+    const mCell = (cache.matrix.rows || []).find(r => r.seg === concept.seg && r.band === concept.band) || null;
+    return { concept, ctx: { spec, evalRes, mCell, appVer: AnyDVersion.app, dataPeriod, syncSource: NPD.syncSource || 'EU EPREL × GfK' } };
+  });
+  const topCells = (cache.matrix.rows || []).slice().sort((a, b) => (b.score || 0) - (a.score || 0)).slice(0, 6);
+  const out = AnyDPPT.buildNpdPortfolioPptxBlob({
+    title: '欧洲新品布局雷达与立项组合汇报',
+    dataPeriod,
+    syncSource: NPD.syncSource || 'EU EPREL × GfK',
+    unlaunchedCount: (cache.diff.records || []).filter(r => r.status === 'unlaunched').length,
+    alerts: cache.activeAlerts || [],
+    topCells,
+    concepts,
+    appVer: AnyDVersion.app,
+  });
+  return exportOut('pptx', `AnyD_新品布局立项组合_${new Date().toISOString().slice(0, 10)}.pptx`, out.blob, '新品布局');
 }
 
 function copyConceptBriefForAi(concept, cache){
@@ -1020,6 +1055,16 @@ function renderNpdRadarPane(rootEl, cache){
                 }
               },
             }, a.actionLabel || '去应对'),
+            (a.seg || a.band) ? h('button', {
+              type: 'button', class: 'btn sm ghost',
+              title: '跳转到分析页查看该细分/价位带走势',
+              onclick: () => { if(typeof navigateWithContext === 'function') navigateWithContext('explore', { seg: a.seg, priceBand: a.band, x: 'T_M' }); },
+            }, '分析趋势 ↗') : null,
+            h('button', {
+              type: 'button', class: 'btn sm ghost',
+              title: '跳转到产品对阵页对照在售阵容',
+              onclick: () => { if(typeof navigateWithContext === 'function') navigateWithContext('lineup', { market: NPD_UI.defMarket !== 'ALL' ? NPD_UI.defMarket : undefined }); },
+            }, '对阵对照 ↗'),
             h('button', {
               type: 'button', class: 'btn sm ghost',
               onclick: () => {
@@ -1545,7 +1590,12 @@ function renderNpdDefinerPane(rootEl, cache){
   const draftPanel = h('section', { class: 'npd-panel' },
     h('div', { class: 'npd-panel-h' },
       h('h3', null, `已保存的新品立项草案库 (${NPD.concepts.length})`),
-      h('span', { class: 'note' }, '随工作文件夹自动持久化，支持一键回载、导出 16:9 PPTX 立项卡与撤销/重做')),
+      h('span', { class: 'note' }, '随工作文件夹自动持久化，支持一键回载、导出单页或组合 PPTX'),
+      h('button', {
+        type: 'button', class: 'btn sm primary',
+        title: '将雷达预警 + 机会矩阵 + 全部已保存立项草案一次导出为多页 16:9 汇报 PPT',
+        onclick: () => exportNpdPortfolioPptx(),
+      }, '导出组合立项 PPT')),
     NPD.concepts.length
       ? h('div', { class: 'npd-drafts' }, ...NPD.concepts.map(c => h('article', { class: 'npd-draft' },
           h('div', { class: 'npd-draft-hd' },

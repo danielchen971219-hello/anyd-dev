@@ -101,7 +101,7 @@ const DRILL_DIMS=['SEG','SEGG','GROUPF','BRAND','VOL','PRICE','WIDTH','HEIGHT','
 const typeTag=f=>f.kind==='num'?'#':f.kind==='time'?'时':'Abc';
 
 /* ============================== 状态 ============================== */
-const DEFAULT={labels:'auto',overlay:'none',extras:[],chgBase:'yoy',pick:{x:[],s:[]},measure:'units',show:'pct_total',x:'SEG',s:null,chart:'auto',compare:'none',cmpMode:'delta',topX:15,topS:8,sort:'auto',hl:'Haier',filters:[],period:{k:'lastyear'},bins:{}};
+const DEFAULT={labels:'auto',overlay:'none',extras:[],chgBase:'yoy',pick:{x:[],s:[]},measure:'units',show:'pct_total',x:'SEG',s:null,chart:'auto',compare:'none',cmpMode:'delta',topX:15,topS:8,sort:'auto',hl:'Haier',filters:[],period:{k:'lastyear'},bins:{},zoom:false,refLine:null,forecast:0,anomaly:false};
 let STATE=clone(DEFAULT), RULESETS=[], LAYOUT='B', BT='table';
 let DATA_CONTENT_HASH='',RULE_HASH_CACHE='',RULE_CONTENT_HASH='';
 let REPORT_DEPTH=0;
@@ -139,6 +139,11 @@ function normCfg(c){
   s.bins=s.bins||{};
   for(const [k,b] of Object.entries(s.bins)){if(F(k)?.kind==='num')s.bins[k]=AnyDBinning.normalize(b,k);}
   const pk=s.pick||{}; s.pick={x:Array.isArray(pk.x)?pk.x.map(String):[],s:Array.isArray(pk.s)?pk.s.map(String):[]};
+  s.zoom=!!s.zoom;
+  s.forecast=[0,3,6].includes(+s.forecast)?+s.forecast:0;
+  s.anomaly=!!s.anomaly;
+  if(s.refLine&&typeof s.refLine==='object'&&Number.isFinite(+s.refLine.value)) s.refLine={value:+s.refLine.value,label:String(s.refLine.label||'')};
+  else s.refLine=null;
   return s;
 }
 const encodeState=s=>{ try{ return btoa(unescape(encodeURIComponent(JSON.stringify(s)))); }catch(e){ return ''; } };
