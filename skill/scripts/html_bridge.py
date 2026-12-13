@@ -5,7 +5,11 @@ ensure  检查并自动拉起本地桌面版或安全空闲切换到目标工作
 submit  写指令（不写 createdAt）；本地桌面端自动唤醒并支持 --wait
 wait    阻塞等待任务结束（直连模式 0.25s 轮询，文件模式 1.5s）
 status  查单个任务；check 汇总桌面连接态、心跳与队列状态"""
-import argparse,datetime,hashlib,json,os,pathlib,platform,subprocess,tempfile,time,urllib.error,urllib.request
+import argparse,datetime,hashlib,json,os,pathlib,platform,subprocess,sys,tempfile,time,urllib.error,urllib.request
+for _st in (sys.stdout,sys.stderr):
+ if hasattr(_st,'reconfigure'):
+  try:_st.reconfigure(encoding='utf-8',errors='replace')
+  except Exception:pass
 
 TERMINAL={'succeeded','failed','cancelled','expired','interrupted','stale'}
 def stable(o):return json.dumps(o,ensure_ascii=False,sort_keys=True,separators=(',',':'))
