@@ -51,9 +51,10 @@ let LAST_CHECK=null;
 const IMPORT_FINGERPRINTS=new Set();
 const fileFingerprint=f=>f?`${f.name||''}|${f.size||0}|${f.lastModified||0}`:'';
 function detectEprelHeaderText(headText){
-  const s=String(headText||'').toLowerCase();
-  return /\b(eprelregistrationnumber|modelidentifier|energyclass|energyefficiencyclass|annualenergyconsumption|supplierortrademark)\b/.test(s)
-    ||(s.includes('eprel')&&(s.includes('kwh')||s.includes('energy')||s.includes('model')));
+  const raw=String(headText||'').toLowerCase();
+  const compact=raw.replace(/[^a-z0-9]/g,'');
+  return /(eprelregistrationnumber|registrationidentifier|modelidentifier|brandortrademark|dateoffirstplacingonthemarket|energyefficiencyclass|energyclass|annualenergyconsumption|supplierortrademark|winestoragededicatedappliance)/.test(compact)
+    ||(raw.includes('eprel')&&(raw.includes('kwh')||raw.includes('energy')||raw.includes('model')));
 }
 /* shortcut: 单文件离线版依赖内联 XLSX 脚本，超 2MB 时优先 Blob Worker，失败平滑降级为主线程让帧解析 */
 async function readXlsxWorkbookAsync(buf,fileName){

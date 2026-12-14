@@ -85,7 +85,11 @@
 .npd-filter-bar input[type="search"]{min-width:200px;flex:1 1 200px}
 .npd-grp-pills{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
 
-.npd-tbl-wrap{overflow:auto;border:1px solid var(--border);border-radius:var(--r-md);background:var(--surface)}
+.npd-tbl-wrap{overflow:auto;max-height:min(68vh,720px);border:1px solid var(--border);border-radius:var(--r-md);background:var(--surface);scrollbar-width:thin;scrollbar-color:var(--border-2) transparent}
+.npd-tbl-wrap::-webkit-scrollbar{height:8px;width:8px}
+.npd-tbl-wrap::-webkit-scrollbar-track{background:transparent}
+.npd-tbl-wrap::-webkit-scrollbar-thumb{background:var(--border-2);border-radius:999px}
+.npd-tbl-wrap::-webkit-scrollbar-thumb:hover{background:var(--muted)}
 .npd-tbl{width:100%;border-collapse:collapse;font-size:var(--fs-xs)}
 .npd-tbl th{position:sticky;top:0;z-index:2;background:var(--surface-2);color:var(--muted);font-weight:650;text-align:left;padding:8px 10px;border-bottom:1px solid var(--border-2);white-space:nowrap}
 .npd-tbl td{padding:8px 10px;border-bottom:1px solid var(--grid);vertical-align:middle;color:var(--ink)}
@@ -192,11 +196,31 @@
 .npd-site-stat{font-size:var(--fs-xs);color:var(--ink-2);line-height:1.45;min-height:32px}
 .npd-site-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding-top:4px;border-top:1px solid var(--grid)}
 
+/* 全局上市年份筛选条 & 导入预筛弹窗 */
+.npd-year-bar{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:8px 14px;background:var(--surface);border:1px solid var(--border);border-radius:10px;box-shadow:var(--shadow-sm)}
+.npd-year-lbl{font-size:var(--fs-xs);font-weight:650;color:var(--ink-2);white-space:nowrap;margin-right:2px}
+.npd-year-pill{display:inline-flex;align-items:center;gap:4px;border:1px solid var(--border);background:var(--surface-2);color:var(--ink-2);padding:3px 10px;border-radius:999px;font-size:var(--fs-xs);font-weight:550;cursor:pointer;font-family:var(--font-mono);transition:background-color 140ms var(--ease),border-color 140ms var(--ease),color 140ms var(--ease)}
+.npd-year-pill:hover{border-color:var(--accent-line);color:var(--ink)}
+.npd-year-pill.on{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:650}
+.npd-year-pill em{font-style:normal;opacity:.75;font-size:11px}
+.npd-year-meta{margin-left:auto;font-size:var(--fs-xs);color:var(--muted);display:inline-flex;align-items:center;gap:8px}
+
+.npd-imp-summary{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-bottom:12px}
+.npd-imp-stat{padding:8px 10px;border-radius:var(--r-sm);background:var(--surface-2);border:1px solid var(--border)}
+.npd-imp-stat span{display:block;font-size:11px;color:var(--muted)}
+.npd-imp-stat b{font-family:var(--font-mono);font-size:16px;color:var(--ink)}
+.npd-imp-years{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.npd-imp-yr{display:inline-flex;align-items:center;gap:5px;padding:4px 9px;border-radius:var(--r-sm);border:1px solid var(--border);background:var(--surface);font-size:var(--fs-xs);font-family:var(--font-mono);cursor:pointer}
+.npd-imp-yr.on{border-color:var(--accent);background:var(--accent-soft);color:var(--accent);font-weight:600}
+.npd-imp-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding-top:10px;margin-top:10px;border-top:1px solid var(--border)}
+.npd-imp-count{font-size:var(--fs-sm);color:var(--ink)}
+.npd-imp-count b{font-family:var(--font-mono);font-size:16px;color:var(--accent)}
+
 @media (max-width:1180px){
   .npd-kpis{grid-template-columns:repeat(3,minmax(0,1fr))}
   .npd-radar-grid,.npd-def-grid,.npd-eval-split,.npd-rivals{grid-template-columns:1fr}
 }
 @media (max-width:780px){
-  .npd-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .npd-kpis,.npd-imp-summary{grid-template-columns:repeat(2,minmax(0,1fr))}
   .npd-tiers,.npd-form-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
 }

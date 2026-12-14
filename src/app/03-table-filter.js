@@ -452,8 +452,32 @@ function cellHtml(cl,maxHeat){
   const d=cl.d?`<span class="d">${deltaHtml(cl.d.n,cl.d.k)}</span>`:'';
   return `<td${da}${style}>${main}${d}</td>`;
 }
+function syncTableScrollCue(wrap,hintEl,colCount){
+  if(!wrap) return;
+  const update=()=>{
+    const ox=wrap.scrollWidth-wrap.clientWidth;
+    const hasX=ox>4;
+    wrap.classList.toggle('has-x-left',hasX&&wrap.scrollLeft>2);
+    wrap.classList.toggle('has-x-right',hasX&&(ox-wrap.scrollLeft)>2);
+    if(hintEl){
+      hintEl.hidden=!hasX;
+      if(hasX) hintEl.textContent=colCount?`← 可左右滑动查看全部 ${colCount} 列 →`:'← 可左右滑动查看更多列 →';
+    }
+  };
+  if(!wrap._cueBound){
+    wrap._cueBound=true;
+    wrap.addEventListener('scroll',()=>wrap._cueUpdate&&wrap._cueUpdate(),{passive:true});
+    if(typeof ResizeObserver==='function'){
+      const ro=new ResizeObserver(()=>wrap._cueUpdate&&wrap._cueUpdate());
+      ro.observe(wrap);
+      wrap._cueRO=ro;
+    }
+  }
+  wrap._cueUpdate=update;
+  requestAnimationFrame(update);
+}
 function drawTable(){
-  const t=lastTable, tbl=$('#tbl');
+  const t=lastTable, tbl=$('#tbl'), wrap=tbl&&tbl.closest('.table-wrap'), pane=$('#tablePane');
   let rows=t.rows.slice();
   if(t.sortCol!==null){ const k=t.sortCol, dir=t.sortDir; rows.sort((p,q)=>{ const a=p[k],b=q[k]; if(a.t!==undefined) return dir*natCmp(a.t,b.t); const x=Number.isFinite(a.n)?a.n:-Infinity, y=Number.isFinite(b.n)?b.n:-Infinity; return dir*(x-y); }); }
   const th=t.head.map((x,i)=>`<th data-i="${i}" title="点击排序">${esc(x)}${t.sortCol===i?`<span class="ar">${t.sortDir>0?'▲':'▼'}</span>`:''}</th>`).join('');
@@ -461,6 +485,32 @@ function drawTable(){
   tbl.classList.add('clickable');
   tbl.querySelectorAll('th').forEach(x=>x.onclick=()=>{ const i=+x.dataset.i; if(t.sortCol===i) t.sortDir=-t.sortDir; else { t.sortCol=i; t.sortDir=i===0?1:-1; } drawTable(); });
   tbl.querySelectorAll('td[data-a]').forEach(td=>td.onclick=()=>openDetail(+td.dataset.a,+td.dataset.b));
+  if(pane&&wrap){
+    let meta=$('#tableMeta');
+    if(!meta){ meta=h('div',{id:'tableMeta',class:'tbl-meta'}); pane.insertBefore(meta,wrap); }
+    let expanded=!!ls.get('tableExpanded',false);
+    wrap.classList.toggle('is-expanded',expanded);
+    const xcue=h('span',{class:'tbl-xcue',hidden:true});
+    const expBtn=h('button',{type:'button',class:'btn sm'+(expanded?' on':''),hidden:rows.length<=12&&!expanded},expanded?'收起高度':`展开全部 ${rows.length} 行`);
+    expBtn.onclick=()=>{
+      expanded=!expanded; ls.set('tableExpanded',expanded);
+      wrap.classList.toggle('is-expanded',expanded);
+      expBtn.classList.toggle('on',expanded);
+      expBtn.textContent=expanded?'收起高度':`展开全部 ${rows.length} 行`;
+      syncTableScrollCue(wrap,xcue,t.head.length);
+    };
+    meta.replaceChildren(
+      h('span',null,`共 ${nf0.format(rows.length)} 行 × ${t.head.length} 列`),
+      xcue,
+      h('span',{class:'sp'}),
+      expBtn
+    );
+    syncTableScrollCue(wrap,xcue,t.head.length);
+    requestAnimationFrame(()=>{
+      const tall=wrap.scrollHeight>wrap.clientHeight+12;
+      expBtn.hidden=!expanded&&!tall;
+    });
+  }
 }
 function tableMatrix(){
   if(!lastTable) return [];
@@ -499,11 +549,14 @@ function modelBrowser(root,extra,st,opt){
   if(!data){ root.append(h('p',{class:'note'},'数据里没有型号（MODEL）列')); return null; }
   const hasE=!!DS.cols.EUR;
   let allCols=!!ls.get('modelAllCols',false);
+  let fullTable=!!ls.get('modelFullTable',false);
   if(!hasE&&(E_KEYS.includes(st.sort.k)||['asp','pidx'].includes(st.sort.k))) st.sort={k:'u',dir:-1};
   if(E_KEYS.includes(st.sort.k)) st.fam='e'; else if(U_KEYS.includes(st.sort.k)) st.fam='u'; st.fam=st.fam==='e'&&hasE?'e':'u';
   const SPK={}, spkOf=f=>SPK[f]||(SPK[f]=modelSpark(Object.assign({},STATE,{measure:f==='e'?'eur':'units'}),extra,12));
   const q=h('input',{class:'inp',placeholder:'搜索型号、品牌、分类…',value:st.q});
   const colsBtn=h('button',{class:'btn sm mc-col-toggle',type:'button',title:'切换精简 7 列 / 全部 13 列'});
+  const fullBtn=h('button',{class:'btn sm mc-col-toggle',type:'button',title:'将型号表展开为全宽，型号详情卡片移到下方'});
+  const xcue=h('span',{class:'tbl-xcue',hidden:true});
   st.checked=st.checked instanceof Set?st.checked:new Set();
   const addLuBtn=h('button',{class:'btn sm',type:'button',title:'将当前前 8 款型号批量加入对阵',onclick:e=>{ const list8=(st.rows||[]).slice(0,8).map(x=>x.model); openLineupAssignMenu(e.currentTarget,list8,()=>draw()); }},'＋ 前 8 进对阵');
   const bulkBar=h('div',{class:'mb-bulk',style:'display:none;align-items:center;gap:6px;flex-wrap:wrap;padding:6px 10px;margin:0 0 6px;border-radius:8px;background:var(--accent-bg,rgba(1,90,170,.08));border:1px solid var(--bd)'});
@@ -528,12 +581,15 @@ function modelBrowser(root,extra,st,opt){
       h('button',{type:'button',class:'link muted',style:'margin-left:auto',onclick:()=>{ st.checked.clear(); draw(); }},'清空勾选'));
   };
   const cnt=h('span',{class:'cnt'}), list=h('div',{class:'table-wrap mb-list',tabindex:'0'}), card=h('aside',{class:'mcard'});
-  const split=h('div',{class:'mb'+(allCols?' mb-wide':'')},list,card);
+  const split=h('div',{class:'mb'+(allCols?' mb-wide':'')+(fullTable?' mb-full':'')},list,card);
   if(opt.maxH){ list.style.maxHeight=opt.maxH; card.style.maxHeight=opt.maxH; }
-  const syncColBtn=()=>{ colsBtn.textContent=allCols?'精简列':'全部列'; colsBtn.setAttribute('aria-pressed',allCols?'true':'false'); colsBtn.classList.toggle('on',allCols); split.classList.toggle('mb-wide',allCols); };
+  const syncColBtn=()=>{
+    colsBtn.textContent=allCols?'精简列':'全部列'; colsBtn.setAttribute('aria-pressed',allCols?'true':'false'); colsBtn.classList.toggle('on',allCols); split.classList.toggle('mb-wide',allCols);
+    fullBtn.textContent=fullTable?'左表右卡':'全宽表'; fullBtn.setAttribute('aria-pressed',fullTable?'true':'false'); fullBtn.classList.toggle('on',fullTable); split.classList.toggle('mb-full',fullTable);
+  };
   syncColBtn();
   const X=data.excluded, exTag=X?h('span',{class:'tag mb-ex',title:`已自动排除汇总型号 ${X.labels.join('、')}（占 ${fmt(X.share,'pct')}），销量照常计入合计`},`已排除汇总型号 · ${fmt(X.share,'pct')}`):null;
-  root.append(h('div',{class:'mtool'},q,...(opt.tags||[]),exTag,addLuBtn,colsBtn,cnt),bulkBar,split);
+  root.append(h('div',{class:'mtool'},q,...(opt.tags||[]),exTag,addLuBtn,colsBtn,fullBtn,xcue,cnt),bulkBar,split);
   const show=r=>{ st.sel=r?r.model:null; $$('tr.sel',list).forEach(x=>x.classList.remove('sel')); if(r){ const tr=list.querySelector(`tr[data-m="${CSS.escape(r.model)}"]`); if(tr){ tr.classList.add('sel'); tr.scrollIntoView({block:'nearest'}); } } renderModelCard(card,r,st); };
   const draw=()=>{
     const LCOLS=listCols(hasE,allCols);
@@ -548,7 +604,7 @@ function modelBrowser(root,extra,st,opt){
     const allChecked=shownRows.length>0&&shownRows.every(r=>st.checked.has(r.model));
     const th=`<th class="mb-chk-th" style="width:26px;text-align:center"><input type="checkbox" class="mb-chk-all" title="全选/取消当前显示型号"${allChecked?' checked':''}></th>`+LCOLS.map(([k,l,al,t])=>`<th data-k="${k}" class="${al||''}${E_KEYS.includes(k)?' ecol':''}" title="${esc(tipOf(k,t))}">${l}${st.sort.k===k?`<span class="ar">${st.sort.dir>0?'▲':'▼'}</span>`:''}</th>`).join('')+'<th class="lu-act-th" title="快速加入/移出对阵"></th>';
     const nw='<span class="newtag">新</span>', cell=(k,r)=>{ switch(k){
-      case 'rank': return `<td>${r.rank}</td>`; case 'model': return `<td>${mark(r.model)}</td>`; case 'brand': return `<td class="l">${mark(r.brand)}</td>`; case 'seg': return `<td class="l">${mark(r.seg)}</td>`;
+      case 'rank': return `<td>${r.rank}</td>`; case 'model': return `<td title="${esc(r.model)}">${mark(r.model)}</td>`; case 'brand': return `<td class="l" title="${esc(r.brand)}">${mark(r.brand)}</td>`; case 'seg': return `<td class="l" title="${esc(r.seg)}">${mark(r.seg)}</td>`;
       case 'u': return `<td>${fmt(r.u,'int')}</td>`; case 'share': return `<td>${fmt(r.share,'pct')}</td>`; case 'gr': return `<td>${r.isNew?nw:deltaHtml(r.gr,'gr')}</td>`;
       case 'e': return `<td class="ecol" title="${esc(fmt(r.e,'eur'))}">${fmt(r.e,'eur',true)}</td>`; case 'eshare': return `<td class="ecol">${fmt(r.eshare,'pct')}</td>`; case 'egr': return `<td class="ecol">${r.isNew?nw:deltaHtml(r.egr,'gr')}</td>`;
       case 'asp': return `<td>${fmt(r.asp,'eur0')}</td>`; case 'pidx': return `<td>${Number.isFinite(r.pidx)?Math.round(r.pidx):'–'}</td>`;
@@ -584,6 +640,7 @@ function modelBrowser(root,extra,st,opt){
       });
     };
     const mb=$('.more-row button',list); if(mb) mb.onclick=()=>{ st.limit+=100; draw(); };
+    syncTableScrollCue(list,xcue,LCOLS.length+2);
     show(rows.find(r=>r.model===st.sel)||rows[0]||null);
   };
   list.onkeydown=e=>{
@@ -595,6 +652,7 @@ function modelBrowser(root,extra,st,opt){
     if(nextIdx>=0&&rows[nextIdx]) show(rows[nextIdx]);
   };
   colsBtn.onclick=()=>{ allCols=!allCols; ls.set('modelAllCols',allCols); syncColBtn(); draw(); if(st.cardChart) requestAnimationFrame(()=>st.cardChart&&st.cardChart.resize()); };
+  fullBtn.onclick=()=>{ fullTable=!fullTable; ls.set('modelFullTable',fullTable); syncColBtn(); syncTableScrollCue(list,xcue,listCols(hasE,allCols).length+2); if(st.cardChart) requestAnimationFrame(()=>st.cardChart&&st.cardChart.resize()); };
   q.oninput=debounce(()=>{ st.q=q.value; st.limit=100; draw(); },90);
   q.onkeydown=e=>{ if(e.key==='ArrowDown'||e.key==='ArrowUp') list.onkeydown(e); };
   draw();

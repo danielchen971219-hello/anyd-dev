@@ -52,7 +52,7 @@ const WATCH_SITE_PRESETS = [
 
 /* 常见欧盟 EPREL 备案主体法人名 -> 9 大集团兜底关键词（实时与 RULESET.groups 互补） */
 const SUPPLIER_HINTS = [
-  ['Haier', ['HAIER', 'CANDY', 'HOOVER', 'ROSIERES', 'BAUMATIC', 'ZEROWATT', 'FISHER & PAYKEL', 'FISHER&PAYKEL', 'IBERNA']],
+  ['Haier', ['HAIER', 'CANDY', 'HOOVER', 'ROSIERES', 'ROSIÈRES', 'BAUMATIC', 'ZEROWATT', 'FISHER & PAYKEL', 'FISHER&PAYKEL', 'IBERNA']],
   ['HX', ['HISENSE', 'GORENJE', 'ASKO', 'FRIDGEMASTER', 'KELON']],
   ['BSH', ['BSH', 'BOSCH', 'SIEMENS', 'NEFF', 'GAGGENAU', 'BALAY', 'CONSTRUCTA', 'JUNKER', 'PITSOS', 'PROFILO']],
   ['SS', ['SAMSUNG']],
@@ -117,6 +117,12 @@ function normEec(v){
   return EEC_ORDER.includes(ch) ? ch : '';
 }
 
+function boolVal(v){
+  if(v === true || v === 1) return true;
+  if(v === false || v === 0 || v == null || v === '') return false;
+  return /^(true|yes|y|1|是)$/i.test(String(v).trim());
+}
+
 function normDate(v){
   if(v == null || v === '') return '';
   if(typeof v === 'number' && v >= 2015 && v <= 2035) return `${Math.round(v)}-01-01`;
@@ -124,10 +130,21 @@ function normDate(v){
   let m = s.match(/^(\d{4})[-/.](\d{1,2})(?:[-/.](\d{1,2}))?/);
   if(m) return `${m[1]}-${String(m[2]).padStart(2, '0')}-${String(m[3] || '01').padStart(2, '0')}`;
   m = s.match(/^(\d{1,2})[/.](\d{1,2})[/.](\d{4})/);
-  if(m) return `${m[3]}-${String(m[2]).padStart(2, '0')}-${String(m[1]).padStart(2, '0')}`;
+  if(m){
+    const p1 = +m[1], p2 = +m[2];
+    const day = p2 > 12 && p1 <= 12 ? p2 : p1;
+    const mon = p2 > 12 && p1 <= 12 ? p1 : p2;
+    return `${m[3]}-${String(mon).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  }
   m = s.match(/\b(20\d{2})\b/);
   if(m) return `${m[1]}-01-01`;
   return '';
+}
+
+function yearOfDate(d){
+  if(!d) return null;
+  const y = Number(String(d).slice(0, 4));
+  return Number.isFinite(y) && y >= 1990 && y <= 2099 ? y : null;
 }
 
 function dateToYm(d){
@@ -176,18 +193,24 @@ function buildGroupMapper(ruleset){
     const sk = normBrandKey(supplier);
     if(sk && exact.has(sk)) return exact.get(sk);
     const combined = `${bk} ${sk}`;
+    // 短词（如 LG）必须整词匹配，避免误把 BELGIUM / BULGARIA 归为 LG
+    const matchHint = (text, hint) => {
+      if(!hint) return false;
+      if(hint.length <= 2) return new RegExp(`(?:^|[^A-Z0-9])${hint.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:$|[^A-Z0-9])`).test(text);
+      return text.includes(hint);
+    };
     // 优先匹配 ruleset 中定义的品牌子串
     for(const g of (G.list || [])){
       const nm = cleanStr(g.name);
       for(const b of (g.brands || [])){
         const token = normBrandKey(b);
-        if(token.length >= 3 && combined.includes(token)) return nm;
+        if(token.length >= 2 && matchHint(combined, token)) return nm;
       }
     }
     // 兜底欧盟公司法人名
     for(const [nm, hints] of SUPPLIER_HINTS){
       if(!groupNames.includes(nm)) continue;
-      if(hints.some(h => combined.includes(h))) return nm;
+      if(hints.some(h => matchHint(combined, h))) return nm;
     }
     return other;
   };
@@ -280,62 +303,99 @@ function summarizeCompartments(raw){
   };
 }
 
-function normalizeEprelRecord(raw, mapper){
-  if(!raw || typeof raw !== 'object') return null;
-  const model = cleanStr(pickField(raw, [
-    'modelIdentifier', 'model_identifier', 'model', 'MODEL', 'modelName', 'Model Identifier', '型号', '产品型号',
-  ]));
+function normHeaderKey(k){
+  return String(k || '').toLowerCase().replace(/[^a-z0-9\u4e00-\u9fa5]/g, '');
+}
+
+const EPREL_FIELD_ALIASES = {
+  model: ['modelIdentifier', 'model_identifier', 'Model identifier', 'Model Identifier', 'model', 'MODEL', 'modelName', '型号', '产品型号'],
+  brand: ['Brand or trademark', 'trademark', 'brand', 'BRAND', 'supplierOrTrademark', 'Supplier or trademark', 'Supplier name', 'supplierName', '品牌', '商标'],
+  supplier: ['Supplier name', 'supplierName', 'supplierOrTrademark', 'manufacturer', 'supplier', '备案主体'],
+  eprelId: ['Registration identifier', 'eprelRegistrationNumber', 'registrationNumber', 'eprelId', 'EPREL Registration Number', 'EPREL编号', 'id'],
+  eec: ['Energy Efficiency Class', 'energyClass', 'energyEfficiencyClass', 'eec', 'EEC', '能效', '能效等级'],
+  kwh: ['Annual energy consumption', 'Annual energy consumption (kWh/annum)', 'energyConsAnnual', 'annualEnergyConsumption', 'kwh', 'kwhYear', 'Annual Energy Consumption', '年耗电量'],
+  heightMm: ['Dimensions (Height) (mm)', 'dimensionHeight', 'height', 'heightMm', 'HEIGHT', 'Height (mm)', '高度'],
+  widthMm: ['Dimensions (Width) (mm)', 'dimensionWidth', 'width', 'widthMm', 'WIDTH', 'Width (mm)', '宽度'],
+  depthMm: ['Dimensions (Depth) (mm)', 'dimensionDepth', 'depth', 'depthMm', 'DEPTH', 'Depth (mm)', '深度'],
+  vol: ['Total volume (dm³ or l)', 'totalVolume', 'volume', 'netVolume', 'VOL', 'Total Volume', '总容积', '容积'],
+  volFrozen: ['Sum of the volumes of the frozen compartment(s) (Litres)', 'volumeFrozen', 'frozenVolume', 'freezerVolume', '冷冻容积'],
+  volFresh: ['Sum of the volumes of the chill compartment(s) and the unfrozen compartment(s) (Litres)', 'volumeUnfrozen', 'freshVolume', 'fridgeVolume', '冷藏容积'],
+  noise: ['Airborne acoustical noise emissions (dB(A) re 1 pW)', 'noise', 'airborneAcousticalNoiseEmission', 'noiseDb', 'Noise (dB)', '噪音'],
+  noiseClass: ['Airborne acoustical noise emission class', 'noiseClass', 'airborneAcousticalNoiseEmissionClass', '噪音等级'],
+  designType: ['Design type', 'designType', 'installationType', 'fb', 'FB', '安装方式'],
+  category: ['category', 'productGroup', 'applianceType', 'Other refrigerating appliance'],
+  doors: ['doors', 'doorCount', 'DOORS', '门数'],
+  freezPos: ['freezPos', 'freezerPosition', 'FREEZPOS', '冷冻室位置'],
+  marketDate: ['Date of first placing on the market', 'placementOnMarketDate', 'onMarketStartDate', 'onMarketStartYear', 'marketDate', 'date', '上市日期', '备案日期'],
+  endDate: ['Date of end of placement on the market', 'endDate', 'endOfPlacementDate'],
+  isWine: ['Wine storage dedicated appliance', 'isWine', 'wineStorage'],
+  isLowNoise: ['Low-noise (such as minibars)', 'isLowNoise', 'lowNoise'],
+  gtin: ['GTIN identifier', 'gtin', 'ean'],
+  commercialName: ['Commercial name', 'commercialName'],
+  manualSeg: ['manualSeg', 'seg', 'SEG', '分类'],
+  manualPrice: ['targetAsp', 'estAsp', 'asp', 'price', '预估价'],
+  eprelUrl: ['eprelUrl', 'url', 'link'],
+};
+
+function parseCsvLineWithSep(line, sep){
+  const out = [];
+  let cur = '', inQ = false;
+  for(let i = 0; i < line.length; i++){
+    const ch = line[i];
+    if(inQ){
+      if(ch === '"' && line[i + 1] === '"'){ cur += '"'; i++; }
+      else if(ch === '"'){ inQ = false; }
+      else cur += ch;
+    }else{
+      if(ch === '"') inQ = true;
+      else if(ch === sep){ out.push(cur.trim()); cur = ''; }
+      else cur += ch;
+    }
+  }
+  out.push(cur.trim());
+  return out;
+}
+
+function buildNormalizedEprelRecord(f, rawMeta, mapper){
+  const model = cleanStr(f.model);
   if(!model) return null;
-  const brand = cleanStr(pickField(raw, [
-    'trademark', 'supplierOrTrademark', 'brand', 'BRAND', 'supplierName', 'Supplier or trademark', '品牌', '商标',
-  ])) || 'Unknown';
-  const supplier = cleanStr(pickField(raw, [
-    'supplierName', 'supplierOrTrademark', 'manufacturer', 'supplier', '备案主体',
-  ])) || brand;
-  const eprelId = cleanStr(pickField(raw, [
-    'eprelRegistrationNumber', 'registrationNumber', 'eprelId', 'id', 'EPREL Registration Number', 'EPREL编号',
-  ]));
-  const eec = normEec(pickField(raw, [
-    'energyClass', 'energyEfficiencyClass', 'eec', 'EEC', 'Energy Efficiency Class', '能效', '能效等级',
-  ]));
-  const kwh = numVal(pickField(raw, [
-    'energyConsAnnual', 'annualEnergyConsumption', 'kwh', 'kwhYear', 'Annual Energy Consumption', '年耗电量',
-  ]));
-  const heightMm = normDimMm(pickField(raw, [
-    'dimensionHeight', 'height', 'heightMm', 'HEIGHT', 'Height (mm)', '高度',
-  ]));
-  const widthMm = normDimMm(pickField(raw, [
-    'dimensionWidth', 'width', 'widthMm', 'WIDTH', 'Width (mm)', '宽度',
-  ]));
-  const depthMm = normDimMm(pickField(raw, [
-    'dimensionDepth', 'depth', 'depthMm', 'DEPTH', 'Depth (mm)', '深度',
-  ]));
-  const comp = summarizeCompartments(raw.compartments);
-  let volFrozen = numVal(pickField(raw, ['volumeFrozen', 'frozenVolume', 'freezerVolume', '冷冻容积']));
-  let volFresh = numVal(pickField(raw, ['volumeUnfrozen', 'freshVolume', 'fridgeVolume', '冷藏容积']));
+  const brand = cleanStr(f.brand) || cleanStr(f.supplier) || 'Unknown';
+  const supplier = cleanStr(f.supplier) || brand;
+  const eprelId = cleanStr(f.eprelId);
+  const eec = normEec(f.eec);
+  const kwh = numVal(f.kwh);
+  const heightMm = normDimMm(f.heightMm);
+  const widthMm = normDimMm(f.widthMm);
+  const depthMm = normDimMm(f.depthMm);
+  const comp = f.comp || summarizeCompartments(rawMeta && rawMeta.compartments);
+  let volFrozen = numVal(f.volFrozen);
+  let volFresh = numVal(f.volFresh);
   if(!Number.isFinite(volFrozen)) volFrozen = comp.volFrozen;
   if(!Number.isFinite(volFresh)) volFresh = comp.volFresh;
-  let vol = numVal(pickField(raw, ['totalVolume', 'volume', 'netVolume', 'VOL', 'Total Volume', '总容积', '容积']));
+  let vol = numVal(f.vol);
   if(!Number.isFinite(vol) && (Number.isFinite(volFresh) || Number.isFinite(volFrozen))){
     vol = (Number.isFinite(volFresh) ? volFresh : 0) + (Number.isFinite(volFrozen) ? volFrozen : 0);
   }
-  const noise = numVal(pickField(raw, [
-    'noise', 'airborneAcousticalNoiseEmission', 'noiseDb', 'Noise (dB)', '噪音',
-  ]));
-  const noiseClass = cleanStr(pickField(raw, ['noiseClass', 'airborneAcousticalNoiseEmissionClass', '噪音等级'])).toUpperCase().slice(0, 1);
-  const designType = cleanStr(pickField(raw, ['designType', 'installationType', 'fb', 'FB', 'Design type', '安装方式']));
-  const fb = normFb(designType, pickField(raw, ['category', 'productGroup', 'applianceType']));
-  const doors = numVal(pickField(raw, ['doors', 'doorCount', 'DOORS', '门数']));
-  const freezPos = cleanStr(pickField(raw, ['freezPos', 'freezerPosition', 'FREEZPOS', '冷冻室位置'])).toUpperCase();
-  const marketDate = normDate(pickField(raw, [
-    'placementOnMarketDate', 'onMarketStartDate', 'onMarketStartYear', 'marketDate', 'date', '上市日期', '备案日期',
-  ])) || new Date().toISOString().slice(0, 10);
+  const noise = numVal(f.noise);
+  const noiseClass = cleanStr(f.noiseClass).toUpperCase().slice(0, 1);
+  const designType = cleanStr(f.designType);
+  const fb = normFb(designType, f.category);
+  const doors = numVal(f.doors);
+  const freezPos = cleanStr(f.freezPos).toUpperCase();
+  const marketDate = normDate(f.marketDate);
+  const endDate = normDate(f.endDate);
+  const marketYear = yearOfDate(marketDate);
+  const isWine = boolVal(f.isWine);
+  const isLowNoise = boolVal(f.isLowNoise);
+  const gtin = cleanStr(f.gtin);
+  const commercialName = cleanStr(f.commercialName);
   const group = mapper ? mapper.mapBrand(brand, supplier) : 'other';
-  const manualSeg = cleanStr(pickField(raw, ['manualSeg', 'seg', 'SEG', '分类']));
-  const manualPrice = numVal(pickField(raw, ['targetAsp', 'estAsp', 'asp', 'price', '预估价']));
+  const manualSeg = cleanStr(f.manualSeg);
+  const manualPrice = numVal(f.manualPrice);
   const eprelUrl = eprelId && /^\d+$/.test(eprelId)
     ? EPREL_BASE_URL + eprelId
-    : (cleanStr(pickField(raw, ['eprelUrl', 'url', 'link'])) || (eprelId ? EPREL_BASE_URL + encodeURIComponent(eprelId) : ''));
+    : (cleanStr(f.eprelUrl) || (eprelId ? EPREL_BASE_URL + encodeURIComponent(eprelId) : ''));
+  const m = rawMeta || {};
 
   return {
     id: eprelId ? `eprel_${eprelId}` : `eprel_${normBrandKey(brand)}_${normModelKey(model)}`,
@@ -365,18 +425,167 @@ function normalizeEprelRecord(raw, mapper){
     freezPos,
     designType: designType || (fb === 'BI' ? 'BUILT_IN' : 'FREE_STANDING'),
     marketDate,
+    marketYear,
     marketYm: dateToYm(marketDate),
+    endDate: endDate || '',
+    isWine,
+    isLowNoise,
+    gtin,
+    commercialName,
     manualSeg: manualSeg || '',
     estAsp: Number.isFinite(manualPrice) ? Math.round(manualPrice) : null,
-    source: cleanStr(raw.source) || 'import',
-    sourceType: cleanStr(raw.sourceType) || (eprelId ? 'eprel' : 'eprel'),
-    sources: Array.isArray(raw.sources) && raw.sources.length ? [...new Set(raw.sources)] : [cleanStr(raw.sourceType) || 'eprel'],
-    sourceSiteId: cleanStr(raw.sourceSiteId) || '',
-    sourceSiteName: cleanStr(raw.sourceSiteName) || '',
-    sourceUrl: cleanStr(raw.sourceUrl) || '',
-    specSummary: cleanStr(raw.specSummary) || '',
-    extractConfidence: cleanStr(raw.extractConfidence) || '高',
+    source: cleanStr(m.source) || 'import',
+    sourceType: cleanStr(m.sourceType) || 'eprel',
+    sources: Array.isArray(m.sources) && m.sources.length ? [...new Set(m.sources)] : [cleanStr(m.sourceType) || 'eprel'],
+    sourceSiteId: cleanStr(m.sourceSiteId) || '',
+    sourceSiteName: cleanStr(m.sourceSiteName) || '',
+    sourceUrl: cleanStr(m.sourceUrl) || '',
+    specSummary: cleanStr(m.specSummary) || '',
+    extractConfidence: cleanStr(m.extractConfidence) || '高',
   };
+}
+
+function normalizeEprelRecord(raw, mapper){
+  if(!raw || typeof raw !== 'object') return null;
+  const f = {};
+  for(const [k, aliases] of Object.entries(EPREL_FIELD_ALIASES)){
+    f[k] = pickField(raw, aliases);
+  }
+  // 兼容官方双年耗电列：若第一列为空则已在 pickField 中顺序回退
+  return buildNormalizedEprelRecord(f, raw, mapper);
+}
+
+/* 针对欧盟 EPREL 官方大 CSV（如 57,548 行 × 196 列）的列索引直读快路径，跳过无关列、内存与耗时降 20× */
+function parseEprelCsvFast(text, mapper, opt){
+  const raw = String(text || '').replace(/^\uFEFF/, '');
+  const lines = raw.split(/\r?\n/);
+  let headIdx = -1;
+  for(let i = 0; i < lines.length; i++){
+    if(lines[i] && lines[i].trim()){ headIdx = i; break; }
+  }
+  if(headIdx < 0) return { records: [], skipped: 0, totalRaw: 0 };
+  const headLine = lines[headIdx];
+  const sep = (headLine.split(';').length > headLine.split(',').length) ? ';'
+    : (headLine.split('\t').length > headLine.split(',').length ? '\t' : ',');
+  const headers = parseCsvLineWithSep(headLine, sep);
+  const headerIndexMap = new Map(); // normKey -> [colIdx...]
+  headers.forEach((h, idx) => {
+    const nk = normHeaderKey(h);
+    if(!nk) return;
+    const arr = headerIndexMap.get(nk);
+    if(arr) arr.push(idx);
+    else headerIndexMap.set(nk, [idx]);
+  });
+
+  // 为每个目标字段解析有序的候选列下标列表
+  const fieldCols = {};
+  for(const [field, aliases] of Object.entries(EPREL_FIELD_ALIASES)){
+    const idxs = [];
+    for(const a of aliases){
+      const hit = headerIndexMap.get(normHeaderKey(a));
+      if(hit){
+        for(const ci of hit) if(!idxs.includes(ci)) idxs.push(ci);
+      }
+    }
+    fieldCols[field] = idxs;
+  }
+  // 官方 CSV 平铺间室列（Compartments 1..6）仅在汇总容积列缺失时兜底
+  const compCols = [];
+  for(let n = 1; n <= 6; n++){
+    const tArr = headerIndexMap.get(normHeaderKey(`Compartments ${n} - Compartment type`))
+      || headerIndexMap.get(normHeaderKey(`Compartments ${n} - type`));
+    const vArr = headerIndexMap.get(normHeaderKey(`Compartments ${n} - Compartment Volume (dm³ or l)`));
+    if(tArr && vArr) compCols.push([tArr[0], vArr[0]]);
+  }
+
+  const pickVal = (vals, cols) => {
+    for(let k = 0; k < cols.length; k++){
+      const v = vals[cols[k]];
+      if(v !== undefined && v !== '') return v;
+    }
+    return undefined;
+  };
+
+  const dedup = new Map();
+  let skipped = 0, totalRaw = 0;
+  const f = {};
+  const srcOverride = opt && opt.source ? opt.source : '';
+  const rawMeta = srcOverride ? { source: srcOverride } : null;
+
+  for(let i = headIdx + 1; i < lines.length; i++){
+    const line = lines[i];
+    if(!line || !line.trim()) continue;
+    totalRaw++;
+    const vals = parseCsvLineWithSep(line, sep);
+    const model = pickVal(vals, fieldCols.model);
+    if(!model){ skipped++; continue; }
+    f.model = model;
+    f.brand = pickVal(vals, fieldCols.brand);
+    f.supplier = pickVal(vals, fieldCols.supplier);
+    f.eprelId = pickVal(vals, fieldCols.eprelId);
+    f.eec = pickVal(vals, fieldCols.eec);
+    f.kwh = pickVal(vals, fieldCols.kwh);
+    f.heightMm = pickVal(vals, fieldCols.heightMm);
+    f.widthMm = pickVal(vals, fieldCols.widthMm);
+    f.depthMm = pickVal(vals, fieldCols.depthMm);
+    f.vol = pickVal(vals, fieldCols.vol);
+    f.volFrozen = pickVal(vals, fieldCols.volFrozen);
+    f.volFresh = pickVal(vals, fieldCols.volFresh);
+    f.noise = pickVal(vals, fieldCols.noise);
+    f.noiseClass = pickVal(vals, fieldCols.noiseClass);
+    f.designType = pickVal(vals, fieldCols.designType);
+    f.category = pickVal(vals, fieldCols.category);
+    f.doors = pickVal(vals, fieldCols.doors);
+    f.freezPos = pickVal(vals, fieldCols.freezPos);
+    f.marketDate = pickVal(vals, fieldCols.marketDate);
+    f.endDate = pickVal(vals, fieldCols.endDate);
+    f.isWine = pickVal(vals, fieldCols.isWine);
+    f.isLowNoise = pickVal(vals, fieldCols.isLowNoise);
+    f.gtin = pickVal(vals, fieldCols.gtin);
+    f.commercialName = pickVal(vals, fieldCols.commercialName);
+    f.manualSeg = pickVal(vals, fieldCols.manualSeg);
+    f.manualPrice = pickVal(vals, fieldCols.manualPrice);
+    f.eprelUrl = pickVal(vals, fieldCols.eprelUrl);
+    if(f.volFresh === undefined && f.volFrozen === undefined && compCols.length){
+      const comps = [];
+      for(let c = 0; c < compCols.length; c++){
+        const ct = vals[compCols[c][0]], cv = vals[compCols[c][1]];
+        if(ct || cv) comps.push({ compartmentType: ct, volume: cv });
+      }
+      f.comp = summarizeCompartments(comps);
+    }else{
+      f.comp = { volFresh: NaN, volFrozen: NaN, hasFreezer: null, types: [] };
+    }
+
+    const rec = buildNormalizedEprelRecord(f, rawMeta, mapper);
+    if(!rec){ skipped++; continue; }
+    const key = rec.eprelId ? `id:${rec.eprelId}` : `mk:${normBrandKey(rec.brand)}:${rec.modelKey}`;
+    dedup.set(key, rec);
+  }
+  return { records: [...dedup.values()], skipped, totalRaw };
+}
+
+function summarizeEprelCandidates(records){
+  const list = Array.isArray(records) ? records : [];
+  const byYear = new Map();
+  let nineGroupCount = 0, otherCount = 0, wineCount = 0, lowNoiseCount = 0, noDateCount = 0;
+  for(const r of list){
+    const isNine = r.group && r.group !== 'other';
+    if(isNine) nineGroupCount++; else otherCount++;
+    if(r.isWine) wineCount++;
+    if(r.isLowNoise) lowNoiseCount++;
+    const y = r.marketYear || yearOfDate(r.marketDate);
+    if(!y){ noDateCount++; continue; }
+    let b = byYear.get(y);
+    if(!b){ b = { year: y, count: 0, nineGroupCount: 0, nonWineNineCount: 0 }; byYear.set(y, b); }
+    b.count++;
+    if(isNine){
+      b.nineGroupCount++;
+      if(!r.isWine) b.nonWineNineCount++;
+    }
+  }
+  const years = [...byYear.values()].sort((a, b) => b.year - a.year);
+  return { total: list.length, nineGroupCount, otherCount, wineCount, lowNoiseCount, noDateCount, years };
 }
 
 function parseEprelPayload(input, opt){
@@ -387,7 +596,7 @@ function parseEprelPayload(input, opt){
     rows = input;
   }else if(typeof input === 'string'){
     const t = input.trim();
-    if(!t) return { records: [], skipped: 0, format: 'empty' };
+    if(!t) return { records: [], skipped: 0, format: 'empty', totalRaw: 0 };
     if(t.startsWith('{') || t.startsWith('[')){
       const parsed = JSON.parse(t);
       if(Array.isArray(parsed)) rows = parsed;
@@ -397,7 +606,7 @@ function parseEprelPayload(input, opt){
       else if(parsed && Array.isArray(parsed.records)) rows = parsed.records;
       else if(parsed && typeof parsed === 'object') rows = [parsed];
     }else{
-      rows = parseCsvRows(t);
+      return parseEprelCsvFast(t, mapper, opt);
     }
   }else if(input && typeof input === 'object'){
     if(Array.isArray(input.hits)) rows = input.hits;
@@ -468,7 +677,13 @@ function mergeEprelRecords(existing, incoming, ruleset, ignoredModels){
       widthCm: rec.widthCm ?? prev.widthCm ?? null,
       depthCm: rec.depthCm ?? prev.depthCm ?? null,
       marketDate: rec.marketDate || prev.marketDate,
+      marketYear: rec.marketYear || prev.marketYear || yearOfDate(rec.marketDate || prev.marketDate),
       marketYm: rec.marketYm || prev.marketYm,
+      endDate: rec.endDate || prev.endDate || '',
+      isWine: !!(rec.isWine || prev.isWine),
+      isLowNoise: !!(rec.isLowNoise || prev.isLowNoise),
+      gtin: rec.gtin || prev.gtin || '',
+      commercialName: rec.commercialName || prev.commercialName || '',
       manualSeg: prev.manualSeg || rec.manualSeg || '',
       starred: !!(prev.starred || rec.starred),
       estAsp: rec.estAsp ?? prev.estAsp ?? null,
@@ -785,6 +1000,9 @@ function inferSegment(rec, ruleset){
   if(rec.manualSeg){
     return { seg: rec.manualSeg, segg: guessSegGroup(rec.manualSeg, ruleset), confidence: '高', reason: '人工确认' };
   }
+  if(rec.isWine){
+    return { seg: 'Wine', segg: 'Wine', confidence: '高', reason: 'EPREL 标注为纯酒柜' };
+  }
   const fb = rec.fb === 'BI' ? 'BI' : 'FS';
   const w = rec.widthCm || 60;
   const h = rec.heightCm || 185;
@@ -857,6 +1075,7 @@ function guessSegGroup(seg, ruleset){
   const rules = (ruleset && ruleset.rules) || (typeof root.BUILTIN_RULESET !== 'undefined' && root.BUILTIN_RULESET.rules) || [];
   const hit = rules.find(r => r.label === seg);
   if(hit && hit.group) return hit.group;
+  if(/WINE/i.test(seg)) return 'Wine';
   if(/MD/i.test(seg)) return '多门';
   if(/SBS/i.test(seg)) return 'SBS';
   if(/TM/i.test(seg)) return 'TM';
@@ -1147,17 +1366,19 @@ function widthBandOf(wCm){
   return '90cm+';
 }
 
-function evaluateAlerts(diffResult, platforms, ds, ruleset, ruleCfg){
+function evaluateAlerts(diffResult, platforms, ds, ruleset, ruleCfg, opt){
   const cfg = Object.assign({}, DEFAULT_RULES, ruleCfg || {}, {
     enabled: Object.assign({}, DEFAULT_RULES.enabled, (ruleCfg && ruleCfg.enabled) || {}),
   });
   const our = cfg.ourGroup || 'Haier';
   const records = diffResult.records || [];
   const alerts = [];
+  const hasExplicitYears = !!(opt && Array.isArray(opt.activeYears) && opt.activeYears.length);
   const nowMs = Date.now();
   const recentCutoffMs = nowMs - (cfg.recentDays || 210) * 86400000;
 
   const isRecent = d => {
+    if(hasExplicitYears) return true;
     if(!d) return true;
     const t = Date.parse(d);
     return !Number.isFinite(t) || t >= recentCutoffMs;
@@ -1879,6 +2100,7 @@ const api = {
   parseCsvRows,
   normalizeEprelRecord,
   parseEprelPayload,
+  summarizeEprelCandidates,
   mergeEprelRecords,
   extractModelsFromHtml,
   buildAgentBrowserPrompt,

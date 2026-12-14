@@ -7,6 +7,7 @@ const NPD_CHARTS = [];
 const NPD_UNDO = [], NPD_REDO = [];
 const NPD_UI = {
   subtab: 'radar',          // 'radar' | 'catalog' | 'definer' | 'sites'
+  years: [],                // [] = 全部年份；非空为数字年份数组（如 [2026] 或 [2025, 2026]），全局联动雷达/新品池/辅助定义
   alertFilter: 'all',       // 'all' | 'high' | 'medium' | 'info' | 'starred'
   catGroup: 'ALL',
   catStatus: 'unlaunched',  // 'unlaunched' | 'variant' | 'landed' | 'ALL'
@@ -15,6 +16,7 @@ const NPD_UI = {
   catFb: 'ALL',
   catSeg: 'ALL',
   catQ: '',
+  catLimit: 200,
   viewMode: 'platform',     // 'platform' | 'model'
   expandedPlatforms: new Set(),
   defMarket: 'ALL',
@@ -32,7 +34,43 @@ const NPD_UI = {
   abStatus: null,
 };
 
+const NPD_IDB_THRESHOLD = 300;
+let NPD_LOAD_SEQ = 0;
+const npdIdbKey = () => 'npd-records-' + (typeof NS !== 'undefined' && NS ? NS : (typeof EMB !== 'undefined' && EMB ? EMB.id : 'default'));
+
+function npdRecordYear(r){
+  if(!r) return null;
+  if(Number.isFinite(r.marketYear) && r.marketYear >= 1990) return r.marketYear;
+  if(r.marketDate){
+    const y = Number(String(r.marketDate).slice(0, 4));
+    if(Number.isFinite(y) && y >= 1990 && y <= 2099) return y;
+  }
+  return null;
+}
+
+function npdComputeYearStats(records){
+  const map = new Map();
+  let noDate = 0;
+  for(const r of (records || [])){
+    const y = npdRecordYear(r);
+    if(!y){ noDate++; continue; }
+    map.set(y, (map.get(y) || 0) + 1);
+  }
+  const list = [...map.entries()].map(([year, count]) => ({ year, count })).sort((a, b) => b.year - a.year);
+  return { list, noDate };
+}
+
+function npdYearFilteredRecords(){
+  if(!NPD_UI.years || !NPD_UI.years.length) return NPD.records;
+  const set = new Set(NPD_UI.years);
+  return NPD.records.filter(r => {
+    const y = npdRecordYear(r);
+    return y ? set.has(y) : set.has(0);
+  });
+}
+
 function loadNpd(){
+  const seq = ++NPD_LOAD_SEQ;
   const saved = ls.get('npd', null);
   const def = AnyDNpd.defaultNpdState();
   if(saved && typeof saved === 'object'){
@@ -49,6 +87,19 @@ function loadNpd(){
       crawlEngine: ['auto', 'agent-browser', 'builtin'].includes(saved.crawlEngine) ? saved.crawlEngine : 'auto',
       selectedGroups: Array.isArray(saved.selectedGroups) && saved.selectedGroups.length ? saved.selectedGroups : def.selectedGroups,
     });
+    if(saved.recordsInIdb && !NPD.records.length && typeof idb !== 'undefined' && idb.get){
+      idb.get(npdIdbKey()).then(recs => {
+        if(seq !== NPD_LOAD_SEQ) return;
+        if(Array.isArray(recs) && recs.length){
+          NPD.records = recs;
+          NPD_CACHE = null;
+          if(typeof DS !== 'undefined' && DS){
+            computeNpdCache();
+            if(typeof curActiveTab === 'function' && curActiveTab() === 'npd') renderNpdTab();
+          }
+        }
+      }).catch(() => {});
+    }
   }else{
     NPD = def;
   }
@@ -56,21 +107,52 @@ function loadNpd(){
 }
 
 function saveNpd(){
-  ls.set('npd', NPD);
+  NPD_LOAD_SEQ++;
+  const big = Array.isArray(NPD.records) && NPD.records.length > NPD_IDB_THRESHOLD && typeof idb !== 'undefined' && idb.set;
+  if(big){
+    // 大规模 EPREL 库走 IndexedDB 存储，避免撑爆 localStorage (5MB) 和工作空间项目文件
+    idb.set(npdIdbKey(), NPD.records).catch(() => {});
+    const meta = Object.assign({}, NPD, { records: [], recordsInIdb: true, recordsCount: NPD.records.length });
+    ls.set('npd', meta);
+  }else{
+    const clean = Object.assign({}, NPD);
+    delete clean.recordsInIdb;
+    delete clean.recordsCount;
+    ls.set('npd', clean);
+    if(typeof idb !== 'undefined' && idb.del) idb.del(npdIdbKey()).catch(() => {});
+  }
   if(typeof webDirty === 'function') webDirty();
 }
 
+function npdSnapshot(){
+  return {
+    concepts: clone(NPD.concepts),
+    rules: clone(NPD.rules),
+    alertStates: clone(NPD.alertStates),
+    records: Array.isArray(NPD.records) ? NPD.records.slice() : [],
+    watchSites: clone(NPD.watchSites),
+    ignoredModels: clone(NPD.ignoredModels),
+  };
+}
+
 function npdPushUndo(label){
-  NPD_UNDO.push({ label: label || '新品布局修改', snap: clone({ concepts: NPD.concepts, rules: NPD.rules, alertStates: NPD.alertStates, records: NPD.records, watchSites: NPD.watchSites, ignoredModels: NPD.ignoredModels }) });
-  if(NPD_UNDO.length > 30) NPD_UNDO.shift();
+  NPD_UNDO.push({ label: label || '新品布局修改', snap: npdSnapshot() });
+  if(NPD_UNDO.length > 15) NPD_UNDO.shift();
   NPD_REDO.length = 0;
   if(typeof syncGlobalUndoBar === 'function') syncGlobalUndoBar();
 }
 
 function npdUndo(){
   const u = NPD_UNDO.pop(); if(!u) return;
-  NPD_REDO.push({ label: u.label, snap: clone({ concepts: NPD.concepts, rules: NPD.rules, alertStates: NPD.alertStates, records: NPD.records, watchSites: NPD.watchSites, ignoredModels: NPD.ignoredModels }) });
-  Object.assign(NPD, clone(u.snap));
+  NPD_REDO.push({ label: u.label, snap: npdSnapshot() });
+  Object.assign(NPD, {
+    concepts: clone(u.snap.concepts),
+    rules: clone(u.snap.rules),
+    alertStates: clone(u.snap.alertStates),
+    records: u.snap.records.slice(),
+    watchSites: clone(u.snap.watchSites),
+    ignoredModels: clone(u.snap.ignoredModels),
+  });
   saveNpd(); NPD_CACHE = null;
   renderNpdTab();
   if(typeof syncGlobalUndoBar === 'function') syncGlobalUndoBar();
@@ -79,8 +161,15 @@ function npdUndo(){
 
 function npdRedo(){
   const r = NPD_REDO.pop(); if(!r) return;
-  NPD_UNDO.push({ label: r.label, snap: clone({ concepts: NPD.concepts, rules: NPD.rules, alertStates: NPD.alertStates, records: NPD.records, watchSites: NPD.watchSites, ignoredModels: NPD.ignoredModels }) });
-  Object.assign(NPD, clone(r.snap));
+  NPD_UNDO.push({ label: r.label, snap: npdSnapshot() });
+  Object.assign(NPD, {
+    concepts: clone(r.snap.concepts),
+    rules: clone(r.snap.rules),
+    alertStates: clone(r.snap.alertStates),
+    records: r.snap.records.slice(),
+    watchSites: clone(r.snap.watchSites),
+    ignoredModels: clone(r.snap.ignoredModels),
+  });
   saveNpd(); NPD_CACHE = null;
   renderNpdTab();
   if(typeof syncGlobalUndoBar === 'function') syncGlobalUndoBar();
@@ -112,20 +201,28 @@ function computeNpdCache(opts){
   opts = opts || {};
   if(typeof AnyDNpd === 'undefined' || !DS) return null;
   ensureDemoEprelIfEmpty();
-  const diff = AnyDNpd.diffEprelAgainstGfk(NPD.records, DS, RULESET, NPD.prevStatuses);
+  const yearStats = npdComputeYearStats(NPD.records);
+  const availYears = new Set(yearStats.list.map(x => x.year));
+  if(yearStats.noDate > 0) availYears.add(0);
+  if(NPD_UI.years && NPD_UI.years.length){
+    NPD_UI.years = NPD_UI.years.filter(y => availYears.has(y));
+  }
+  const scopedRecords = npdYearFilteredRecords();
+  const diff = AnyDNpd.diffEprelAgainstGfk(scopedRecords, DS, RULESET, NPD.prevStatuses);
   const platforms = AnyDNpd.clusterPlatforms(diff.records);
-  const alerts = AnyDNpd.evaluateAlerts(diff, platforms, DS, RULESET, NPD.rules);
+  const alerts = AnyDNpd.evaluateAlerts(diff, platforms, DS, RULESET, NPD.rules, { activeYears: NPD_UI.years });
   const matrix = AnyDNpd.buildOpportunityMatrix(DS, RULESET, diff, platforms, {
     ourGroup: NPD.rules.ourGroup || 'Haier',
     market: NPD_UI.defMarket,
   });
 
-  // 记录最新对撞状态快照，便于下次导入 GfK 后触发「🚀 已登陆市场」提醒
+  // 仅在未按年份收窄时更新全库对撞快照，避免切年份抹掉其他年份的「已登陆」基线
+  const isFullScope = !NPD_UI.years || !NPD_UI.years.length;
   const hadPrev = Object.keys(NPD.prevStatuses || {}).length > 0;
   const newlyLanded = diff.records.filter(r => r.newlyLanded);
-  if(opts.commitStatuses && Object.keys(diff.nextStatuses).length){
+  if(isFullScope && opts.commitStatuses && Object.keys(diff.nextStatuses).length){
     NPD.prevStatuses = diff.nextStatuses;
-  }else if(!hadPrev && Object.keys(diff.nextStatuses).length){
+  }else if(isFullScope && !hadPrev && Object.keys(diff.nextStatuses).length){
     NPD.prevStatuses = diff.nextStatuses;
   }
 
@@ -133,7 +230,7 @@ function computeNpdCache(opts){
   const unreadHigh = activeAlerts.filter(a => !NPD.alertStates[a.id] && a.severity === 'high').length;
   const unreadAll = activeAlerts.filter(a => !NPD.alertStates[a.id]).length;
 
-  NPD_CACHE = { diff, platforms, alerts, activeAlerts, matrix, unreadHigh, unreadAll, newlyLanded };
+  NPD_CACHE = { diff, platforms, alerts, activeAlerts, matrix, unreadHigh, unreadAll, newlyLanded, yearStats, totalAllRecords: NPD.records.length };
   updateNpdBadge();
 
   if(opts.notifyDesktop && NPD.desktopNotify && window.__ANYD_DESKTOP__?.notify){
@@ -192,6 +289,158 @@ async function maybeAutoSyncEprel(){
 
 /* ============================== 数据导入与桌面端 API 同步 ============================== */
 
+function openEprelImportPreviewModal(records, fileNames){
+  return new Promise(resolve => {
+    const box = $('#modalBody'), shell = $('#modal .modal-box');
+    if(!box || !shell){ resolve({ records, replaceExisting: false }); return; }
+    closePop();
+    disposeCharts(box);
+    shell.classList.remove('cmdk-box', 'card-sheet', 'lu-cal-sheet', 'lu-photo-sheet');
+    shell.classList.add('xl');
+
+    const sum = AnyDNpd.summarizeEprelCandidates(records);
+    const recentYears = sum.years.filter(x => x.year >= 2020);
+    const olderYears = sum.years.filter(x => x.year < 2020);
+    const maxYear = sum.years.length ? sum.years[0].year : new Date().getFullYear();
+    const defaultMinYear = maxYear - 2;
+
+    const st = {
+      onlyNine: sum.nineGroupCount > 0,
+      excludeWine: sum.wineCount > 0,
+      excludeLowNoise: false,
+      replaceExisting: !NPD.records.length || NPD.records.every(r => r.source === 'demo'),
+      selectedYears: new Set(sum.years.filter(x => x.year >= defaultMinYear).map(x => x.year)),
+      includeOlder: false,
+      includeNoDate: sum.years.length === 0,
+    };
+    if(!st.selectedYears.size && sum.years.length){
+      sum.years.forEach(x => st.selectedYears.add(x.year));
+      st.includeOlder = olderYears.length > 0;
+    }
+
+    const filterSelected = () => records.filter(r => {
+      if(st.onlyNine && (!r.group || r.group === 'other')) return false;
+      if(st.excludeWine && r.isWine) return false;
+      if(st.excludeLowNoise && r.isLowNoise) return false;
+      if(sum.years.length > 0){
+        const y = npdRecordYear(r);
+        if(!y) return st.includeNoDate;
+        if(y < 2020) return st.includeOlder;
+        return st.selectedYears.has(y);
+      }
+      return true;
+    });
+
+    const closeWith = val => {
+      const x = $('.modal-x');
+      if(x) x.onclick = closeModal;
+      closeModal();
+      resolve(val);
+    };
+
+    const draw = () => {
+      const picked = filterSelected();
+      box.innerHTML = '';
+
+      const yrBtn = (label, count, active, onClick) => h('button', {
+        type: 'button', class: 'npd-imp-yr' + (active ? ' on' : ''),
+        onclick: () => { onClick(); draw(); },
+      }, label, h('span', { class: 'note' }, `(${nf0.format(count)})`));
+
+      const allRecentSelected = recentYears.every(x => st.selectedYears.has(x.year));
+      const allYearsSelected = allRecentSelected && (olderYears.length === 0 || st.includeOlder) && (sum.noDateCount === 0 || st.includeNoDate);
+      const isRecent3 = sum.years.length > 0
+        && recentYears.every(x => (x.year >= defaultMinYear) === st.selectedYears.has(x.year))
+        && !st.includeOlder && !st.includeNoDate;
+      const isLatest1 = st.selectedYears.size === 1 && st.selectedYears.has(maxYear) && !st.includeOlder && !st.includeNoDate;
+
+      const countForYear = yObj => st.onlyNine ? (st.excludeWine ? yObj.nonWineNineCount : yObj.nineGroupCount) : yObj.count;
+      const olderCount = olderYears.reduce((a, x) => a + countForYear(x), 0);
+
+      box.append(
+        h('div', { style: 'padding-right:28px;margin-bottom:10px' },
+          h('h2', { style: 'margin:0;font-size:var(--fs-lg)' }, '导入前预筛 · EU EPREL 备案文件'),
+          h('p', { class: 'note', style: 'margin:4px 0 0' }, `已解析 ${fileNames}，自动识别官方字段（型号 / 品牌 / EPREL 编号 / 首次上市日 / 容积 / 能耗 / 噪音 / 尺寸）。`)),
+        h('div', { class: 'npd-imp-summary' },
+          h('div', { class: 'npd-imp-stat' }, h('span', null, '文件总记录'), h('b', null, nf0.format(sum.total))),
+          h('div', { class: 'npd-imp-stat' }, h('span', null, '9 大集团匹配'), h('b', null, nf0.format(sum.nineGroupCount))),
+          h('div', { class: 'npd-imp-stat' }, h('span', null, '纯酒柜 (Wine)'), h('b', null, nf0.format(sum.wineCount))),
+          h('div', { class: 'npd-imp-stat' }, h('span', null, '覆盖上市年份'), h('b', null, sum.years.length ? `${sum.years[sum.years.length - 1].year}–${sum.years[0].year}` : '无日期'))),
+        h('section', { class: 'npd-cfg-sec' },
+          h('h3', null, '1. 品牌与品类范围'),
+          h('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;align-items:center' },
+            h('button', {
+              type: 'button', class: 'npd-pill' + (st.onlyNine ? ' on' : ''), disabled: sum.nineGroupCount === 0,
+              onclick: () => { st.onlyNine = true; draw(); },
+            }, `仅 9 大集团 (${nf0.format(sum.nineGroupCount)})`),
+            h('button', {
+              type: 'button', class: 'npd-pill' + (!st.onlyNine ? ' on' : ''),
+              onclick: () => { st.onlyNine = false; draw(); },
+            }, `全部品牌 (${nf0.format(sum.total)})`)),
+          h('div', { class: 'npd-chk-grid', style: 'margin-top:4px' },
+            sum.wineCount > 0 ? h('label', null,
+              h('input', { type: 'checkbox', checked: st.excludeWine, onchange: e => { st.excludeWine = e.target.checked; draw(); } }),
+              `排除纯酒柜 Wine（${nf0.format(sum.wineCount)} 款）`) : null,
+            sum.lowNoiseCount > 0 ? h('label', null,
+              h('input', { type: 'checkbox', checked: st.excludeLowNoise, onchange: e => { st.excludeLowNoise = e.target.checked; draw(); } }),
+              `排除低噪迷你吧（${nf0.format(sum.lowNoiseCount)} 款）`) : null,
+            h('label', null,
+              h('input', { type: 'checkbox', checked: st.replaceExisting, onchange: e => { st.replaceExisting = e.target.checked; draw(); } }),
+              '替换库内已有 EPREL 记录（不勾选则增量合并）'))),
+        sum.years.length ? h('section', { class: 'npd-cfg-sec', style: 'margin-bottom:0' },
+          h('h3', null, '2. 首次上市年份（Date of first placing on the market）',
+            h('span', { style: 'display:flex;gap:6px;flex-wrap:wrap' },
+              h('button', {
+                type: 'button', class: 'npd-pill' + (isRecent3 ? ' on' : ''),
+                onclick: () => {
+                  st.selectedYears = new Set(recentYears.filter(x => x.year >= defaultMinYear).map(x => x.year));
+                  st.includeOlder = false; st.includeNoDate = false; draw();
+                },
+              }, `近 3 年 (${defaultMinYear}–${maxYear})`),
+              h('button', {
+                type: 'button', class: 'npd-pill' + (isLatest1 ? ' on' : ''),
+                onclick: () => {
+                  st.selectedYears = new Set([maxYear]);
+                  st.includeOlder = false; st.includeNoDate = false; draw();
+                },
+              }, `仅 ${maxYear} 年`),
+              h('button', {
+                type: 'button', class: 'npd-pill' + (allYearsSelected ? ' on' : ''),
+                onclick: () => {
+                  st.selectedYears = new Set(recentYears.map(x => x.year));
+                  st.includeOlder = olderYears.length > 0;
+                  st.includeNoDate = sum.noDateCount > 0;
+                  draw();
+                },
+              }, '全部年份'))),
+          h('div', { class: 'npd-imp-years' },
+            ...recentYears.map(yObj => yrBtn(
+              `${yObj.year} 年`,
+              countForYear(yObj),
+              st.selectedYears.has(yObj.year),
+              () => { if(st.selectedYears.has(yObj.year)) st.selectedYears.delete(yObj.year); else st.selectedYears.add(yObj.year); }
+            )),
+            olderYears.length ? yrBtn('2019 及更早', olderCount, st.includeOlder, () => { st.includeOlder = !st.includeOlder; }) : null,
+            sum.noDateCount > 0 ? yrBtn('无上市日期', sum.noDateCount, st.includeNoDate, () => { st.includeNoDate = !st.includeNoDate; }) : null)) : null,
+        h('div', { class: 'npd-imp-foot' },
+          h('div', { class: 'npd-imp-count' },
+            '预计入库 ', h('b', null, nf0.format(picked.length)), ' 款',
+            picked.length > 15000 ? h('span', { class: 'note', style: 'margin-left:8px' }, '（数据量较大，将自动使用 IndexedDB 持久化）') : null),
+          h('div', { style: 'display:flex;gap:8px' },
+            h('button', { type: 'button', class: 'btn', onclick: () => closeWith(null) }, '取消'),
+            h('button', {
+              type: 'button', class: 'btn primary', disabled: !picked.length,
+              onclick: () => closeWith({ records: picked, replaceExisting: st.replaceExisting }),
+            }, `确认导入 (${nf0.format(picked.length)} 款)`))));
+    };
+
+    const x = $('.modal-x');
+    if(x) x.onclick = () => closeWith(null);
+    draw();
+    showModalBox();
+  });
+}
+
 async function importEprelFiles(files, opt){
   opt = opt || {};
   const list = [...(files || [])].filter(Boolean);
@@ -213,19 +462,34 @@ async function importEprelFiles(files, opt){
       totalIncoming.push(...parsed.records);
     }
   }
-  if(!totalIncoming.length) throw new Error('未能从文件中解析出 EPREL 型号记录（请确认为官网导出的 CSV / JSON / XLSX，含 modelIdentifier / 型号列）');
+  if(!totalIncoming.length) throw new Error('未能从文件中解析出 EPREL 型号记录（请确认为官网导出的 CSV / JSON / XLSX，含 Model identifier / 型号列）');
+
+  let replaceExisting = NPD.records.every(r => r.source === 'demo');
+  const sum = AnyDNpd.summarizeEprelCandidates(totalIncoming);
+  const needPreview = !opt.silent && !opt.skipPreview && (totalIncoming.length > 150 || sum.years.length > 1 || sum.otherCount > 0 || sum.wineCount > 0);
+  if(needPreview){
+    const choice = await openEprelImportPreviewModal(totalIncoming, list.map(f => f.name).join('、'));
+    if(!choice) return { added: 0, updated: 0, total: NPD.records.length, cancelled: true };
+    totalIncoming = choice.records;
+    replaceExisting = !!choice.replaceExisting;
+  }
+
   npdPushUndo('导入 EPREL 备案数据');
-  // 如果当前仅是内置示例库，首次真实导入时自动清空示例记录避免混杂
-  const base = NPD.records.every(r => r.source === 'demo') ? [] : NPD.records;
+  const base = replaceExisting ? [] : NPD.records;
   const merged = AnyDNpd.mergeEprelRecords(base, totalIncoming, RULESET, NPD.ignoredModels);
   NPD.records = merged.records;
+  if(replaceExisting) NPD.prevStatuses = {};
   NPD.lastSyncAt = new Date().toISOString();
   NPD.syncSource = `本地导入（${list.map(f => f.name).join('、')}）`;
+  NPD_UI.years = [];
+  NPD_UI.catLimit = 200;
   saveNpd();
   NPD_CACHE = null;
-  computeNpdCache({ commitStatuses: true, notifyDesktop: true, fromSync: true });
+  const cache = computeNpdCache({ commitStatuses: true, notifyDesktop: true, fromSync: true });
   if(!opt.silent){
-    toast(`EPREL 导入完成：新增 ${merged.added} 款，更新 ${merged.updated} 款（库内共 ${merged.records.length} 款）`);
+    const unl = cache ? cache.diff.records.filter(r => r.status === 'unlaunched').length : 0;
+    const lnd = cache ? cache.diff.records.filter(r => r.status === 'landed').length : 0;
+    toast(`EPREL 导入完成：新增 ${nf0.format(merged.added)} 款，更新 ${nf0.format(merged.updated)} 款（库内 ${nf0.format(merged.records.length)} 款 · 未上盘 ${nf0.format(unl)} · 已在售 ${nf0.format(lnd)}）`);
     if(typeof curActiveTab === 'function' && curActiveTab() === 'npd') renderNpdTab();
   }
   return { added: merged.added, updated: merged.updated, total: merged.records.length };
@@ -791,8 +1055,8 @@ function openNpdConfigModal(){
   fileInp.onchange = async () => {
     if(!fileInp.files?.length) return;
     try{
-      await importEprelFiles(fileInp.files);
-      closeModal();
+      const res = await importEprelFiles(fileInp.files);
+      if(res && !res.cancelled && !$('#modal').hidden) closeModal();
     }catch(e){ toast('导入失败：' + e.message); }
   };
   const dz = h('div', {
@@ -803,7 +1067,10 @@ function openNpdConfigModal(){
     ondrop: async e => {
       e.preventDefault(); dz.classList.remove('over');
       if(e.dataTransfer?.files?.length){
-        try{ await importEprelFiles(e.dataTransfer.files); closeModal(); }catch(err){ toast('导入失败：' + err.message); }
+        try{
+          const res = await importEprelFiles(e.dataTransfer.files);
+          if(res && !res.cancelled && !$('#modal').hidden) closeModal();
+        }catch(err){ toast('导入失败：' + err.message); }
       }
     },
   },
@@ -975,10 +1242,14 @@ function renderNpdRadarPane(rootEl, cache){
   const highEffPlatforms = unlaunchedPlatforms.filter(p => p.eec === 'A' || p.eec === 'B').length;
   const leadMed = diff.overallLead.median != null ? `${diff.overallLead.median} 月` : '—';
 
+  const yearTagText = NPD_UI.years && NPD_UI.years.length
+    ? NPD_UI.years.slice().sort((a, b) => b - a).map(y => y ? `${y}` : '无日期').join('+') + ' 年'
+    : '全库年份';
+
   // 顶部 5 格精密 KPI
   const kpis = h('div', { class: 'npd-kpis' },
     h('div', { class: 'npd-kpi is-accent', onclick: () => { NPD_UI.subtab = 'catalog'; NPD_UI.catStatus = 'ALL'; renderNpdTab(); } },
-      h('div', { class: 'npd-kpi-l' }, 'EPREL 备案总量', h('span', { class: 'npd-tag' }, '9 大集团')),
+      h('div', { class: 'npd-kpi-l' }, 'EPREL 备案总量', h('span', { class: 'npd-tag' }, yearTagText)),
       h('div', { class: 'npd-kpi-v' }, nf0.format(diff.records.length)),
       h('div', { class: 'npd-kpi-s' }, '系列变体 ', h('b', null, String(variantCount)), ' · 已在售 ', h('b', null, String(landedCount)))),
     h('div', { class: 'npd-kpi is-accent', onclick: () => { NPD_UI.subtab = 'catalog'; NPD_UI.catStatus = 'unlaunched'; renderNpdTab(); } },
@@ -1317,11 +1588,13 @@ function renderNpdCatalogPane(rootEl, cache){
           h('button', { type: 'button', class: 'btn sm ghost', title: '剔除误抓噪声（后续刷新自动忽略）', onclick: () => ignoreNpdModel(r.model) }, '×'))));
   };
 
+  let moreBar = null;
+  const lim = NPD_UI.catLimit || 200;
   if(NPD_UI.viewMode === 'platform'){
     if(!filteredPlatforms.length){
       tbody.append(h('tr', null, h('td', { colspan: 11, style: 'text-align:center;padding:28px;color:var(--muted)' }, '当前筛选条件下暂无平台族')));
     }else{
-      filteredPlatforms.forEach(p => {
+      filteredPlatforms.slice(0, lim).forEach(p => {
         const rep = p.rep;
         const expanded = NPD_UI.expandedPlatforms.has(p.platformId);
         const dimStr = p.heightMm && p.widthMm ? `${p.heightMm}×${p.widthMm}×${p.depthMm || '—'}` : '—';
@@ -1362,22 +1635,34 @@ function renderNpdCatalogPane(rootEl, cache){
           p.members.forEach(m => tbody.append(renderRecRow(m, true)));
         }
       });
+      if(filteredPlatforms.length > lim){
+        moreBar = h('div', { class: 'more-row' },
+          h('button', { type: 'button', class: 'btn sm', onclick: () => { NPD_UI.catLimit = lim + 200; renderNpdTab(); } },
+            `再显示 200 个平台（已显示 ${lim} / ${nf0.format(filteredPlatforms.length)}）`));
+      }
     }
   }else{
     if(!filteredRecs.length){
       tbody.append(h('tr', null, h('td', { colspan: 11, style: 'text-align:center;padding:28px;color:var(--muted)' }, '当前筛选条件下暂无型号记录')));
     }else{
-      filteredRecs.slice(0, 200).forEach(r => tbody.append(renderRecRow(r, false)));
+      filteredRecs.slice(0, lim).forEach(r => tbody.append(renderRecRow(r, false)));
+      if(filteredRecs.length > lim){
+        moreBar = h('div', { class: 'more-row' },
+          h('button', { type: 'button', class: 'btn sm', onclick: () => { NPD_UI.catLimit = lim + 200; renderNpdTab(); } },
+            `再显示 200 款型号（已显示 ${lim} / ${nf0.format(filteredRecs.length)}）`));
+      }
     }
   }
   tbl.append(thead, tbody);
 
+  const tblWrap = h('div', { class: 'npd-tbl-wrap' }, tbl, moreBar);
   rootEl.append(h('section', { class: 'npd-panel' },
     h('div', { class: 'npd-panel-h' },
-      h('h2', null, '欧盟 EPREL 未上盘新品池', h('span', { class: 'npd-tag' }, `匹配 ${filteredRecs.length} 款 / ${filteredPlatforms.length} 平台`)),
+      h('h2', null, '欧盟 EPREL 未上盘新品池', h('span', { class: 'npd-tag' }, `匹配 ${nf0.format(filteredRecs.length)} 款 / ${nf0.format(filteredPlatforms.length)} 平台`)),
       h('span', { class: 'note' }, '已自动与当前 GfK 数据库进行「精确 + 去后缀变体」三级对撞；支持一键送入对阵模拟卡位')),
     filterBar,
-    h('div', { class: 'npd-tbl-wrap' }, tbl)));
+    tblWrap));
+  if(typeof syncTableScrollCue === 'function') syncTableScrollCue(tblWrap, null, 11);
 }
 
 /* ============================== 子页签 3：辅助新品定义（白点矩阵 + 三档规格 + 竞争力雷达 + 立项草案库） ============================== */
@@ -1905,7 +2190,49 @@ function renderNpdTab(){
     h('div', { id: 'npdSyncProg', class: 'note' }, NPD_UI.syncText || '正在巡检…'),
     h('div', { class: 'npd-progress' }, h('i', { id: 'npdSyncBar', style: `width:${NPD_UI.syncPct}%` }))) : null;
 
-  const stage = h('div', { class: 'npd-stage' }, toolbar, progBanner);
+  // 全局上市年份筛选条（联动盯盘雷达 / 未上盘新品池 / 辅助新品定义）
+  const ys = cache.yearStats || { list: [], noDate: 0 };
+  const yearBar = (ys.list.length > 0 || ys.noDate > 0) ? (() => {
+    const activeSet = new Set(NPD_UI.years || []);
+    const isAll = activeSet.size === 0;
+    const toggleYear = y => {
+      if(activeSet.has(y)) activeSet.delete(y);
+      else activeSet.add(y);
+      NPD_UI.years = [...activeSet].sort((a, b) => b - a);
+      NPD_UI.catLimit = 200;
+      NPD_CACHE = null;
+      renderNpdTab();
+    };
+    const pills = [
+      h('button', {
+        type: 'button', class: 'npd-year-pill' + (isAll ? ' on' : ''),
+        onclick: () => { if(!isAll){ NPD_UI.years = []; NPD_UI.catLimit = 200; NPD_CACHE = null; renderNpdTab(); } },
+      }, '全部年份', h('em', null, nf0.format(cache.totalAllRecords || NPD.records.length))),
+      ...ys.list.map(it => h('button', {
+        type: 'button',
+        class: 'npd-year-pill' + (activeSet.has(it.year) ? ' on' : ''),
+        title: `点击按 ${it.year} 年筛选（支持多选）`,
+        onclick: () => toggleYear(it.year),
+      }, String(it.year), h('em', null, nf0.format(it.count)))),
+      ys.noDate > 0 ? h('button', {
+        type: 'button',
+        class: 'npd-year-pill' + (activeSet.has(0) ? ' on' : ''),
+        onclick: () => toggleYear(0),
+      }, '无日期', h('em', null, nf0.format(ys.noDate))) : null,
+    ];
+    const meta = !isAll ? h('span', { class: 'npd-year-meta' },
+      `当前视图：${nf0.format(cache.diff.records.length)} / ${nf0.format(cache.totalAllRecords || NPD.records.length)} 款`,
+      h('button', {
+        type: 'button', class: 'link',
+        onclick: () => { NPD_UI.years = []; NPD_UI.catLimit = 200; NPD_CACHE = null; renderNpdTab(); },
+      }, '重置年份')) : h('span', { class: 'npd-year-meta' }, '支持单选或多选上市年份，全局联动雷达 / 新品池 / 辅助定义');
+    return h('div', { class: 'npd-year-bar', role: 'group', 'aria-label': '按上市年份筛选' },
+      h('span', { class: 'npd-year-lbl' }, '上市年份'),
+      ...pills,
+      meta);
+  })() : null;
+
+  const stage = h('div', { class: 'npd-stage' }, toolbar, yearBar, progBanner);
   if(NPD_UI.subtab === 'radar') renderNpdRadarPane(stage, cache);
   else if(NPD_UI.subtab === 'catalog') renderNpdCatalogPane(stage, cache);
   else if(NPD_UI.subtab === 'sites') renderNpdSitesPane(stage, cache);
