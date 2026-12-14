@@ -105,8 +105,8 @@ jobs:
             desktop/dist/SHA256SUMS-windows.txt
 
   build-macos:
-    # 避开 GitHub 托管 macOS arm64 池容量拥堵，且项目无原生插件可安全同时打 arm64/x64 DMG
-    runs-on: macos-15-intel
+    # 固定使用 macos-15（避免 macos-latest 指向新镜像池拥堵，及 Intel 池收缩导致排队超时）
+    runs-on: macos-15
     outputs:
       version: ${{ steps.ver.outputs.version }}
 
