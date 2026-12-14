@@ -1,4 +1,4 @@
-name: Build Desktop App (Windows & macOS)
+name: Build Desktop App (Windows)
 
 on:
   workflow_dispatch:
@@ -104,115 +104,22 @@ jobs:
             desktop/dist/AnyD-Portable-*.zip
             desktop/dist/SHA256SUMS-windows.txt
 
-  build-macos:
-    # 固定使用 macos-15（避免 macos-latest 指向新镜像池拥堵，及 Intel 池收缩导致排队超时）
-    runs-on: macos-15
-    outputs:
-      version: ${{ steps.ver.outputs.version }}
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-
-      - name: Verify AnyD HTML & Skill build
-        run: python3 tools/build.py verify
-
-      - name: Install desktop dependencies
-        working-directory: desktop
-        run: npm install
-
-      - name: Prepare single-file HTML and 1024px app icon
-        working-directory: desktop
-        run: npm run prepare
-
-      - name: Run FS bridge unit & integration tests
-        working-directory: desktop
-        run: npm test
-
-      - name: Run Electron macOS smoke test
-        working-directory: desktop
-        run: npm run smoke
-
-      - name: Package macOS DMG (Apple Silicon & Intel)
-        working-directory: desktop
-        env:
-          CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
-          CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
-        run: |
-          if [ -z "${CSC_LINK:-}" ]; then
-            unset CSC_LINK CSC_KEY_PASSWORD
-            export CSC_IDENTITY_AUTO_DISCOVERY=false
-          fi
-          npm run prepare
-          build_arch() {
-            local arch="$1"
-            for attempt in 1 2; do
-              if npx electron-builder --mac "--${arch}" --config electron-builder.yml --publish never; then
-                return 0
-              fi
-              echo "DMG packaging failed for ${arch} (attempt ${attempt}), detaching any stale AnyD volumes before retry..."
-              for vol in /Volumes/AnyD*; do
-                [ -e "$vol" ] && hdiutil detach -force "$vol" || true
-              done
-              sleep 3
-            done
-            return 1
-          }
-          build_arch arm64
-          build_arch x64
-
-      - name: Generate macOS SHA-256 checksums
-        working-directory: desktop/dist
-        run: |
-          shopt -s nullglob
-          files=(AnyD-*-mac-*.dmg)
-          if [ ${#files[@]} -eq 0 ]; then
-            echo "No macOS DMG artifacts found in desktop/dist" >&2
-            exit 1
-          fi
-          shasum -a 256 "${files[@]}" > SHA256SUMS-macos.txt
-          cat SHA256SUMS-macos.txt
-
-      - name: Read version
-        id: ver
-        run: echo "version=$(tr -d '[:space:]' < VERSION)" >> "$GITHUB_OUTPUT"
-
-      - name: Upload macOS artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: AnyD-macOS-v${{ steps.ver.outputs.version }}
-          retention-days: 30
-          path: |
-            desktop/dist/AnyD-*-mac-*.dmg
-            desktop/dist/SHA256SUMS-macos.txt
-
   release:
-    needs: [build-windows, build-macos]
+    needs: [build-windows]
     if: startsWith(github.ref, 'refs/tags/v') || inputs.release == true
     runs-on: ubuntu-latest
 
     steps:
-      - name: Download Windows & macOS artifacts
+      - name: Download Windows artifacts
         uses: actions/download-artifact@v4
         with:
           path: release-assets
           merge-multiple: true
 
-      - name: Merge SHA-256 checksums
+      - name: Prepare SHA-256 checksums
         working-directory: release-assets
         run: |
-          cat SHA256SUMS-windows.txt SHA256SUMS-macos.txt > SHA256SUMS.txt
-          rm -f SHA256SUMS-windows.txt SHA256SUMS-macos.txt
+          mv SHA256SUMS-windows.txt SHA256SUMS.txt
           ls -lh
           cat SHA256SUMS.txt
 
@@ -220,10 +127,9 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v{0}', needs.build-windows.outputs.version) }}
-          name: AnyD for GfK v${{ needs.build-windows.outputs.version }} (Windows & macOS)
+          name: AnyD for GfK v${{ needs.build-windows.outputs.version }} (Windows)
           generate_release_notes: true
           files: |
             release-assets/AnyD-Setup-*.exe
             release-assets/AnyD-Portable-*.zip
-            release-assets/AnyD-*-mac-*.dmg
             release-assets/SHA256SUMS.txt
