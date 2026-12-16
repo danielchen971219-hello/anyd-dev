@@ -10,12 +10,19 @@ description: AnyD for GfK 多维数据分析工作台技能（版本 5.3.1）。
 ## 1. 连接与启动（页面联动）
 
 1. **确认读写权限**：确认能读写用户选定的本地工作文件夹；无权限按平台错误引导，不猜磁盘路径、不把沙箱路径当本机路径。
-2. **提供工作台文件**：执行 `python scripts/get_app.py` 输出 `file` 路径，再用「从沙箱下载文件」下载到工作文件夹，命名为 `AnyD工作台_v5.3.1.html`（禁止读 `scripts/anyd_app.html` 进对话；已有同版直接复用）。
-3. **绑定工作文件夹（桌面端支持自动拉起与空闲切换）**：
-   - 本地环境若安装了 AnyD 桌面版（macOS / Windows），执行 `python scripts/html_bridge.py ensure --workspace <目录>`（或直接 `submit`）将自动拉起本地桌面版并直连目标工作文件夹；若桌面端正打开其他文件夹且空闲无未保存改动则自动切换（原项目忙或未保存时安全拒绝并提示用户）；
-   - 浏览器单文件模式请用户在 Edge/Chrome 打开并选择同一工作文件夹允许编辑；未选为示例模式，不保存也不联动。
-4. **核对心跳**：读 `AnyD联动/anyd_heartbeat.json`，要求 **`runtime:html` 且 `protocolMajor:4`**（兼容 `4.x` / `5.x`，桌面端标注 `desktop:true, client:"desktop"`）；次版本按数字比较（低版本提醒替换同版 HTML/桌面版）；`rulePolicy:pending` 稍等重读；超 30 秒未更新优先 `ensure` 拉起桌面端或提示检查连接。
-5. **读取索引**：读根目录 `AnyD索引.md`（会话首读，`dataSig` 变化时重读），首次就绪原样展示「可以这样问」三条示例。
+2. **智能检测工作台状态并按需询问是否下载 HTML 版**：
+   - 先做两项轻检：① 读 `AnyD联动/anyd_heartbeat.json`，看是否已有 30 秒内的活跃连接（`runtime:html` 且同版 `5.3.1` 桌面端或浏览器）；② 检查工作文件夹内是否已有同版 `AnyD工作台_v5.3.1.html`（可运行 `python scripts/get_app.py --check --out <目录>`）。
+   - **已在线且同版**：直接复用当前连接，无需询问下载。
+   - **未连接、版本偏低或缺少同版 HTML**：先主动询问用户是否下载内置的 `v5.3.1` HTML 版本使用，给出清晰选项：
+     - **下载 `AnyD工作台_v5.3.1.html`（约 4.5 MB）到工作目录**：免安装、浏览器直接打开使用；
+     - **使用本地已安装的 AnyD 桌面版自动连接**；
+     - **我已有工作台 / 暂不下载，直接继续**。
+   - 按用户选择执行：
+     - 选「下载 HTML 版」：本机可执行 `python scripts/get_app.py --out <工作文件夹>` 直接写出；云端/智小能沙箱执行 `python scripts/get_app.py` 输出 `file` 路径，再用「从沙箱下载文件」保存到工作文件夹并命名为 `AnyD工作台_v5.3.1.html`（**禁止读 `scripts/anyd_app.html` 进对话**）。随后提示用户在 Edge/Chrome 打开该 HTML 并选择同一工作文件夹允许编辑（未选为示例模式，不保存也不联动）。
+     - 选「本地桌面版」：执行 `python scripts/html_bridge.py ensure --workspace <目录>`（或直接 `submit`）自动拉起本地桌面版并直连目标工作文件夹（若桌面端正打开其他文件夹且空闲无未保存改动则自动切换，原项目忙或未保存时安全拒绝并提示用户）。
+     - 选「暂不下载」：不导出 HTML，引导用户打开已有工作台或继续下一步。
+3. **核对心跳**：读 `AnyD联动/anyd_heartbeat.json`，要求 **`runtime:html` 且 `protocolMajor:4`**（兼容 `4.x` / `5.x`，桌面端标注 `desktop:true, client:"desktop"`）；次版本按数字比较（低版本提醒可下载替换为同版 `v5.3.1` HTML 或更新桌面版）；`rulePolicy:pending` 稍等重读；超 30 秒未更新优先 `ensure` 拉起桌面端或提示检查浏览器页面连接。
+4. **读取索引**：读根目录 `AnyD索引.md`（会话首读，`dataSig` 变化时重读），首次就绪原样展示「可以这样问」三条示例。
 
 ## 2. 执行、进度、等待与中断续接
 
