@@ -1,0 +1,9 @@
+{
+  "install": "python3 tools/build.py verify && python3 tools/build.py desktop-sync && if command -v curl >/dev/null 2>&1 && curl -fsS --max-time 3 https://registry.npmjs.org/ >/dev/null 2>&1; then npm --prefix desktop install --no-audit --no-fund; fi",
+  "terminals": [
+    {
+      "name": "AnyD Dev Server",
+      "command": "python3 tools/build.py serve --port 4151"
+    }
+  ]
+}
