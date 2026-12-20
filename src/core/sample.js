@@ -86,7 +86,6 @@ function genSampleRows(seed,country,total25){
   let s25=0; rec.forEach(r=>{ if(Math.floor(r[1]/12)===2025) s25+=r[2]; }); const scale=total25/s25;
   const tot=new Map();
   rec.forEach(r=>{ r[2]=Math.round(r[2]*scale); const t=tot.get(r[1])||{u:0,e:0}; t.u+=r[2]; t.e+=r[2]*r[3]; tot.set(r[1],t); });
-  const th=v=>nf0.format(Math.round(v));
   const band=p=>{ if(p<100) return chance(.5)?'<100':'≤100'; if(p>=2500) return chance(.3)?'B>2500':'>2500'; if(p>=1000&&p<1200) return chance(.2)?'1000-1400':'1000-1200'; if(p>=1200&&p<1400) return chance(.2)?'1000-1400':'1200-1400';
     const e=[100,200,300,400,500,600,700,800,900,1000,1400,1600,2000,2500]; for(let i=0;i<e.length-1;i++) if(p>=e[i]&&p<e[i+1]) return `${e[i]}-${e[i+1]}`; return '>2500'; };
   const rows=[HEADER];
@@ -94,11 +93,11 @@ function genSampleRows(seed,country,total25){
     let units=u;
     if(units<1){ if(!chance(.04)) continue; units=0; }
     const ym=Math.floor(A/12)*100+A%12+1, t=tot.get(A), eur=units*price, avg=t.e/t.u;
-    rows.push([country,String(ym),md.g,md.b,md.code,md.cat.bi?'BUILT IN/UNDER':'FREESTANDING',md.cat.bi?'BI':'FS',md.cat.c,(ym>=202601&&md.c2flag)?md.cat.c2:'',
-      md.doors,md.drawers,md.fp,String(md.H),String(md.W),String(md.Dp),md.mat,md.colr,String(md.V),String(md.Vf),String(md.Vz),md.eec,md.nf,md.stars,md.ncls,String(md.db),md.deco,
-      md.ice,md.water,md.zero,md.disp,md.mount,md.inv,md.did,md.smart,String(md.kwh),md.first,
-      th(units),(units/t.u*100).toFixed(2),th(eur),(eur/t.e*100).toFixed(2),String(units?clamp(Math.round(md.dunw+gauss()*4),1,99):0),units?(md.dunw*rnd(.8,1.6)).toFixed(1):'0',
-      units?(price/avg*100).toFixed(1):'0',units?price.toFixed(2):'0.00',String(chance(.002)?-88:Math.round(rnd(-5,35))),units?String(Math.round(price)):'',units?band(price):'#DIV/0!']);
+    rows.push([country,ym,md.g,md.b,md.code,md.cat.bi?'BUILT IN/UNDER':'FREESTANDING',md.cat.bi?'BI':'FS',md.cat.c,(ym>=202601&&md.c2flag)?md.cat.c2:'',
+      md.doors,md.drawers,md.fp,md.H,md.W,md.Dp,md.mat,md.colr,md.V,md.Vf,md.Vz,md.eec,md.nf,md.stars,md.ncls,md.db,md.deco,
+      md.ice,md.water,md.zero,md.disp,md.mount,md.inv,md.did,md.smart,md.kwh,md.first,
+      Math.round(units),+(units/t.u*100).toFixed(2),Math.round(eur),+(eur/t.e*100).toFixed(2),units?clamp(Math.round(md.dunw+gauss()*4),1,99):0,units?+(md.dunw*rnd(.8,1.6)).toFixed(1):0,
+      units?+(price/avg*100).toFixed(1):0,units?+price.toFixed(2):0,chance(.002)?-88:Math.round(rnd(-5,35)),units?Math.round(price):null,units?band(price):'#DIV/0!']);
   }
   return rows;
 }

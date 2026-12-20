@@ -766,7 +766,7 @@ function coverageInfo(dg){
 function ruleCoverage(){   // 当前口径 × 当前数据，按内容缓存（索引、工作台信息、导入检查用）
   if(!DS||!RULESET) return null;if(RULESET.expressions)return {formula:true,note:'公式口径：在分类工作区查看分类与大类全量分布及计算错误'}; const key=DATA_CONTENT_HASH+'|'+ruleHash();
   if(RULE_COVER_CACHE&&RULE_COVER_CACHE.key===key) return RULE_COVER_CACHE.v;
-  let v=null; try{ const dg=diagnoseRules(DS,RULESET), ci=coverageInfo(dg); v={units:+ci.u.toFixed(4),models:+ci.m.toFixed(4),uncoveredModels:ci.left,byModel:dg.hasModel,fallback:dg.fallback,zeroSize:(dg.zeroSize||[]).map(z=>({rule:z.label,field:z.field.replace(' cm',''),models:z.models,unitShare:+z.unitShare.toFixed(4)})),groups:dg.uncovered.slice(0,5).map(g=>({where:g.where,why:g.why,models:g.models}))}; }catch(e){ console.warn('分类检查失败',e); }
+  let v=null; try{ const dg=diagnoseRules(DS,RULESET,{light:true}), ci=coverageInfo(dg); v={units:+ci.u.toFixed(4),models:+ci.m.toFixed(4),uncoveredModels:ci.left,byModel:dg.hasModel,fallback:dg.fallback,zeroSize:(dg.zeroSize||[]).map(z=>({rule:z.label,field:z.field.replace(' cm',''),models:z.models,unitShare:+z.unitShare.toFixed(4)})),groups:dg.uncovered.slice(0,5).map(g=>({where:g.where,why:g.why,models:g.models}))}; }catch(e){ console.warn('分类检查失败',e); }
   RULE_COVER_CACHE={key,v}; return v;
 }
 const modelName=i=>DS.cols.MODEL?DS.cols.MODEL.labels[DS.cols.MODEL.codes[i]]:`第 ${i+1} 行`;

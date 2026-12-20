@@ -5,6 +5,7 @@
 'use strict';
 const enc=new TextEncoder(),clone=v=>JSON.parse(JSON.stringify(v));
 const stable=v=>root.AnyDVersion.stable(v),hash=v=>root.AnyDVersion.sha256(typeof v==='string'||ArrayBuffer.isView(v)?v:stable(v));
+const digestBytes=v=>root.AnyDVersion.digest?root.AnyDVersion.digest(v):Promise.resolve(hash(v));
 const now=()=>new Date().toISOString(),fileKey=id=>hash(String(id)),sleep=ms=>new Promise(r=>setTimeout(r,ms));
 /* Windows 上杀毒、同步盘会短暂占用文件：这类错误重试几次再报错；权限、找不到文件等直接报错 */
 const TRANSIENT=new Set(['NoModificationAllowedError','InvalidStateError','NotReadableError','AbortError','UnknownError','EBUSY','EPERM','EAGAIN']);
@@ -54,7 +55,7 @@ function validate(p){if(!p||p.format!=='anyd-html-project'||!supportedSchemas.in
 const ASSETS='AnyD数据/html-assets';
 async function quickHash(text){const sub=root.crypto&&root.crypto.subtle;if(sub){const b=await sub.digest('SHA-256',enc.encode(text));return [...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,'0')).join('');}return hash(text);}
 class Project{
- constructor(fs){this.fs=fs;this.file='AnyD数据/html-project.json';this.backup='AnyD数据/html-project.backup.json';this.tail=Promise.resolve();this.current=null;this.guard=async()=>{};this.recovered=false;}
+ constructor(fs){this.fs=fs;this.file='AnyD数据/html-project.json';this.backup='AnyD数据/html-project.backup.json';this.tail=Promise.resolve();this.current=null;this.guard=async()=>{};this.recovered=false;this._dataCache=null;}
  async init(opt={}){
   let p;try{p=await this.fs.json(this.file);if(p&&!supportedSchemas.includes(p.schema)){const e=new Error('这个文件夹属于其他版本的项目，当前页面暂不支持迁移。请使用对应版本的工作台。原项目未改动。');e.code='UNSUPPORTED_PROJECT';throw e;}if(p){validate(p);await this.loadData(p);}}catch(e){
    if(e.code==='UNSUPPORTED_PROJECT')throw e;
@@ -73,10 +74,10 @@ class Project{
  }
  /* 读出完整设置（把引用换回内容）；给页面恢复和导出备份用 */
  async settings(p=this.current){
-  const walk=async x=>{if(!x||typeof x!=='object')return x;if(typeof x.$asset==='string')return this.fs.text(ASSETS+'/'+x.$asset+'.txt');if(typeof x.$assetJson==='string')return JSON.parse(await this.fs.text(ASSETS+'/'+x.$assetJson+'.json'));if(Array.isArray(x)){const o=[];for(const y of x)o.push(await walk(y));return o;}const o={};for(const [k,y] of Object.entries(x))o[k]=await walk(y);return o;};
+  const walk=async x=>{if(!x||typeof x!=='object')return x;if(typeof x.$asset==='string')return this.fs.text(ASSETS+'/'+x.$asset+'.txt');if(typeof x.$assetJson==='string')return JSON.parse(await this.fs.text(ASSETS+'/'+x.$assetJson+'.json'));if(Array.isArray(x))return Promise.all(x.map(y=>walk(y)));const entries=Object.entries(x),vals=await Promise.all(entries.map(([,y])=>walk(y))),o={};for(let i=0;i<entries.length;i++)o[entries[i][0]]=vals[i];return o;};
   return walk(p.payload.settings);
  }
- async loadData(p=this.current){const ref=p.payload.dataset;if(!ref)return null;const gz=await this.fs.bytes('AnyD数据/html-datasets/'+ref.id+'.gz');if(hash(stable(ref.meta)+'|'+hash(gz))!==ref.id)throw new Error('原始数据校验失败');return {meta:ref.meta,bytes:await gunzip(gz)};}
+ async loadData(p=this.current){const ref=p.payload.dataset;if(!ref)return null;if(this._dataCache&&this._dataCache.id===ref.id)return {meta:ref.meta,bytes:this._dataCache.bytes};const gz=await this.fs.bytes('AnyD数据/html-datasets/'+ref.id+'.gz'),gzHash=await digestBytes(gz);if(hash(stable(ref.meta)+'|'+gzHash)!==ref.id)throw new Error('原始数据校验失败');const bytes=await gunzip(gz);this._dataCache={id:ref.id,bytes};return {meta:ref.meta,bytes};}
  async persistInitial(){await this.guard();if(this.recovered){if(this.damagedText){await this.fs.write('AnyD数据/html-project.damaged-'+Date.now()+'.json',this.damagedText);this.damagedText=null;}await this.fs.write(this.file,this.current);this.recovered=false;}else if(this.isNew){if(await this.fs.json(this.file))throw new Error('项目被其他页面建立，请重新连接');await this.fs.write(this.file,this.current);this.isNew=false;}}
  commit(snapshot,opt={}){const op=this.tail.then(async()=>{
   await this.guard();const disk=validate(await this.fs.json(this.file));
@@ -87,7 +88,7 @@ class Project{
   const locked=disk.payload.settings.rulePolicy,incoming=snapshot.settings.rulePolicy;
   if(locked&&!policySuccessor(locked,incoming))throw new Error('项目分类口径已固定为当前版本：只能在工作台「口径」里应用新版本，不能替换或解除');
   let dataset=disk.payload.dataset;
-  if(snapshot.data){const meta=clone(snapshot.data.meta),gz=await gzip(snapshot.data.bytes),id=hash(stable(meta)+'|'+hash(gz));await this.fs.write('AnyD数据/html-datasets/'+id+'.gz',gz);dataset={id,meta};}
+  if(snapshot.data){const meta=clone(snapshot.data.meta),gz=await gzip(snapshot.data.bytes),gzHash=await digestBytes(gz),id=hash(stable(meta)+'|'+gzHash);await this.fs.write('AnyD数据/html-datasets/'+id+'.gz',gz);dataset={id,meta};this._dataCache={id,bytes:snapshot.data.bytes};}
   const receipts={...disk.payload.receipts};if(opt.receipt){const r=opt.receipt;receipts[r.key]={hash:r.hash,result:r.result,at:now()};}
   const customBounds=[incoming?.ruleset,...(incoming?.history||[]).map(entry=>entry.ruleset),...(snapshot.settings.rulesets||[])].some(rs=>rs?.rules?.some(rule=>rule.bounds&&Object.keys(rule.bounds).length));
   const raw=snapshot.settings.classificationDrafts||snapshot.data&&Object.values(snapshot.data.meta.cols||{}).some(c=>c.raw);
@@ -137,7 +138,7 @@ const etaOf=t=>{const m=avgMs(t),left=t.steps.length-t.completed;return m==null|
 const stepView=s=>({id:s.id,label:s.command.label||s.command.name||s.command.title||s.command.action,status:s.status,action:s.command.action||'setView',message:s.message});
 class Queue{
  constructor(project,{execute,preflight,onChange=()=>{},onSaved=()=>{},onFault=()=>{}}){this.project=project;this.fs=project.fs;this.execute=execute;this.preflight=preflight;this.onChange=onChange;this.onSaved=onSaved;this.onFault=onFault;this.tasks=new Map();this.briefDone=new Set();this.running=false;this.ready=false;this.blocked=false;this.stopped=false;this.submitTail=Promise.resolve();this.ioTail=Promise.resolve();this.scanning=false;this.observed=new Map();this.badSeen=new Map();this.rejected=[];this.lastScanAt=null;this.pendingCommit=null;}
- async init(){for(const n of await this.fs.list('AnyD联动/html-tasks')){if(!/^[a-f0-9]{64}\.json$/.test(n))continue;const t=await this.fs.json('AnyD联动/html-tasks/'+n);if(!t?.id||!t.steps)throw new Error('任务记录不完整，已停止执行：'+n);if(terminal.has(t.status))this.briefDone.add(t.id);if(t.projectId!==this.project.current.projectId)continue;let lost=false;for(const step of t.steps){if(step.status==='succeeded'){const receipt=this.project.current.payload.receipts[fileKey(t.id+'\0'+step.id)];if(!receipt){step.status='pending';delete step.result;lost=true;}else if(receipt.hash!==hash(step.command))throw new Error('任务步骤与执行回执不匹配：'+t.id);}}if(lost||['running','queued'].includes(t.status)){t.status='interrupted';t.message=lost?'项目恢复到上一份备份；缺少回执的步骤需要继续，其余不会重跑。':'页面曾中断，继续前会核对已提交步骤。';}t.completed=t.steps.filter(s=>s.status==='succeeded').length;this.tasks.set(t.id,t);}
+ async init(){const names=(await this.fs.list('AnyD联动/html-tasks')).filter(n=>/^[a-f0-9]{64}\.json$/.test(n));const loaded=await Promise.all(names.map(async n=>[n,await this.fs.json('AnyD联动/html-tasks/'+n)]));for(const [n,t] of loaded){if(!t?.id||!t.steps)throw new Error('任务记录不完整，已停止执行：'+n);if(terminal.has(t.status))this.briefDone.add(t.id);if(t.projectId!==this.project.current.projectId)continue;let lost=false;for(const step of t.steps){if(step.status==='succeeded'){const receipt=this.project.current.payload.receipts[fileKey(t.id+'\0'+step.id)];if(!receipt){step.status='pending';delete step.result;lost=true;}else if(receipt.hash!==hash(step.command))throw new Error('任务步骤与执行回执不匹配：'+t.id);}}if(lost||['running','queued'].includes(t.status)){t.status='interrupted';t.message=lost?'项目恢复到上一份备份；缺少回执的步骤需要继续，其余不会重跑。':'页面曾中断，继续前会核对已提交步骤。';}t.completed=t.steps.filter(s=>s.status==='succeeded').length;this.tasks.set(t.id,t);}
   try{const old=await this.fs.json('AnyD联动/anyd_tasks.json');if(Array.isArray(old?.rejected))this.rejected=old.rejected.slice(0,20);if(old?.lastFinished)this.lastFinished=old.lastFinished;}catch{}
   await this.publish();}
  /* 页面里看的完整列表（含每步结果） */

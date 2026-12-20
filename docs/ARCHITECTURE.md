@@ -143,3 +143,8 @@ sequenceDiagram
 - 工作台依赖 File System Access API（`showDirectoryPicker`），需 Edge/Chrome；Safari/Firefox 只能示例模式。
 - 本机无 `node`：`verify` 的 `node --check` 语法检查自动跳过；建议用浏览器 `serve` 模式运行控制台报错作为首道检查。
 - **这是依据源码阅读与结构抽取的地图，未做浏览器端运行回归**——改动前后请在 `serve` 模式手动走一遍：导入示例 → 出图 → 看板 → 生成报告 → 导出 HTML/Word/PPTX → 对阵页。
+
+## 7. v5.3.1 样式规范与避坑要点
+1. **令牌优先与双主题同步**：沿用 `v5.3.1` `#0150ff` 精密仪控风格与 `src/styles/00-tokens.css` 语义令牌（图表色走 `tokens()`/`seriesColors()`，避免硬编码色值）；改动深色变量须同步 `prefers-color-scheme:dark` 与 `[data-theme="dark"]` 两处。
+2. **对阵卡片版式强锁定**：任何视觉或交互改版严禁改动 `src/styles/05-lineup.css` 与 `src/app/08c-lineup-render.js` 中的 `.lu-card` 卡片格式，确保网页与 PNG/Excel/PPTX 导出一致。
+3. **构建校验与图表作用域避坑**：`src/styles/*.css` 禁用 `transition: all` 与 `body:has(`（`tools/build.py verify` 直接报错）；新增大盘/新品 ECharts 图表勿跨函数引用局部 `ttBase`/`ttRow` 等 tooltip 辅助项（须就地定义或抽共用），散点/气泡图建议加 `labelLayout: { moveOverlap: 'shiftY' }` 防标签重叠，验证时确保 `PATH` 包含 `node` 以执行 `node --check`。

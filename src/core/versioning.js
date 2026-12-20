@@ -17,8 +17,8 @@ function sha256(input){
  let [a,c,d,e,f,g,h,j]=H;for(let i=0;i<64;i++){const t1=(j+(rr(f,6)^rr(f,11)^rr(f,25))+((f&g)^(~f&h))+K[i]+w[i])>>>0,t2=((rr(a,2)^rr(a,13)^rr(a,22))+((a&c)^(a&d)^(c&d)))>>>0;j=h;h=g;g=f;f=(e+t1)>>>0;e=d;d=c;c=a;a=(t1+t2)>>>0;}[a,c,d,e,f,g,h,j].forEach((v,i)=>H[i]=(H[i]+v)>>>0);}
  return [...H].map(x=>x.toString(16).padStart(8,'0')).join('');
 }
-async function digest(bytes){if(globalThis.crypto?.subtle){const b=await crypto.subtle.digest('SHA-256',bytes);return [...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,'0')).join('');}return sha256(bytes);}
-async function data(meta,bytes){return sha256(stable({n:meta.n,ym:meta.ym,cols:meta.cols})+'|'+await digest(bytes));}
-const APP='5.3.1';
-const api={app:APP,stable,sha256,data};if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.AnyDVersion=api;
+async function digest(input){const src=typeof input==='string'?new TextEncoder().encode(input):new Uint8Array(input.buffer||input,input.byteOffset||0,input.byteLength);if(globalThis.crypto?.subtle){const b=await crypto.subtle.digest('SHA-256',src);return [...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,'0')).join('');}return sha256(src);}
+async function data(meta,bytes){return digest(stable({n:meta.n,ym:meta.ym,cols:meta.cols})+'|'+await digest(bytes));}
+const APP='5.3.2';
+const api={app:APP,stable,sha256,digest,data};if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.AnyDVersion=api;
 })(globalThis);

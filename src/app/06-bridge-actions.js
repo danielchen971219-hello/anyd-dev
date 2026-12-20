@@ -557,7 +557,7 @@ const ACTIONS={
     else if(kind==='library'){ const fid=c.folder!=null?folderIdOf(c.folder,false):undefined; const folders=fid===undefined?LIB.folders:fid?[folderOf(fid)]:[], items=fid===undefined?LIB.items:itemsIn(fid);
       blob=new Blob([JSON.stringify({type:'gfk-dashboard-lib',version:2,ruleHash:ruleHash(),exportedAt:new Date().toISOString(),folders:folders.map(f=>({id:f.id,name:f.name,desc:f.desc||'',market:f.market||'',period:f.period||{on:false}})),items:items.map(x=>({name:x.name,folder:x.folder,cfg:x.cfg,onBoard:!!x.onBoard,view:x.view||undefined}))},null,1)],{type:'application/json'});
       name=(c.name?base:'常用分析_'+(fid===undefined?'全部':folderName(fid)))+'.json'; folder=fid===undefined?'':folderName(fid); }
-    else if(kind==='template'){ blob=new Blob([XLSX.write(await templateWorkbook(),{type:'array',bookType:'xlsx'})],{type:XLSX_TYPE}); name=c.name?base+'.xlsx':TPL_NAME; folder=''; }
+    else if(kind==='template'){ const wb=await templateWorkbook(); blob=new Blob([XLSX.write(wb,{type:'array',bookType:'xlsx'})],{type:XLSX_TYPE}); name=c.name?base+'.xlsx':TPL_NAME; folder=''; }
     else if(kind==='withData'){ const html=await buildDataHtml(); blob=new Blob([html],{type:'text/html'}); name=(c.name?base:'AnyD_含数据')+'.html'; folder=''; }
     else throw new Error('kind 只能是 png / xlsx / csv / models / library / withData / template');
     const path=await saveExport(kind,folder,name,blob); return {message:`已导出到共享文件夹：${path}`,file:path,size:blob.size};

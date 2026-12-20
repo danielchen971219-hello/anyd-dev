@@ -3,7 +3,7 @@
 用法：python scripts/get_app.py [--out 目录或文件路径] [--check]
 加 --check 仅检查目标位置是否已有同版 HTML，不复制；否则复制并用平台「从沙箱下载文件」保存到工作空间。"""
 import argparse,json,pathlib,shutil
-NAME='AnyD工作台_v5.3.1.html'
+NAME='AnyD工作台_v5.3.2.html'
 here=pathlib.Path(__file__).resolve().parent
 src=here/'anyd_app.html'
 a=argparse.ArgumentParser();a.add_argument('--out',default='');a.add_argument('--check',action='store_true');args=a.parse_args()

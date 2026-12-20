@@ -8,6 +8,11 @@ const NPD_UNDO = [], NPD_REDO = [];
 const NPD_UI = {
   subtab: 'radar',          // 'radar' | 'catalog' | 'definer' | 'sites'
   years: [],                // [] = 全部年份；非空为数字年份数组（如 [2026] 或 [2025, 2026]），全局联动雷达/新品池/辅助定义
+  frontierY: 'kwh',         // 'kwh' | 'noise'
+  frontierBand: 'ALL',      // 'ALL' | '60cm' | '70cm' | '83cm' | '90cm+'
+  frontierScope: 'unlaunched', // 'unlaunched' | 'all'
+  pulseGran: 'month',       // 'month' | 'quarter'
+  pulseBy: 'group',         // 'group' | 'eec'
   alertFilter: 'all',       // 'all' | 'high' | 'medium' | 'info' | 'starred'
   catGroup: 'ALL',
   catStatus: 'unlaunched',  // 'unlaunched' | 'variant' | 'landed' | 'ALL'
@@ -88,14 +93,17 @@ function loadNpd(){
       selectedGroups: Array.isArray(saved.selectedGroups) && saved.selectedGroups.length ? saved.selectedGroups : def.selectedGroups,
     });
     if(saved.recordsInIdb && !NPD.records.length && typeof idb !== 'undefined' && idb.get){
-      idb.get(npdIdbKey()).then(recs => {
+      idb.get(npdIdbKey()).then(stored => {
         if(seq !== NPD_LOAD_SEQ) return;
-        if(Array.isArray(recs) && recs.length){
+        const recs = Array.isArray(stored) ? stored : (stored && Array.isArray(stored.records) ? stored.records : null);
+        if(recs && recs.length){
           NPD.records = recs;
+          if(stored && !Array.isArray(stored) && stored.prevStatuses && typeof stored.prevStatuses === 'object'){
+            NPD.prevStatuses = stored.prevStatuses;
+          }
           NPD_CACHE = null;
           if(typeof DS !== 'undefined' && DS){
-            computeNpdCache();
-            if(typeof curActiveTab === 'function' && curActiveTab() === 'npd') renderNpdTab();
+            scheduleNpdCacheCompute();
           }
         }
       }).catch(() => {});
@@ -106,19 +114,32 @@ function loadNpd(){
   NPD_CACHE = null;
 }
 
+function npdPersistState(){
+  const big = Array.isArray(NPD.records) && NPD.records.length > NPD_IDB_THRESHOLD && typeof idb !== 'undefined' && idb.set;
+  if(big){
+    // 大规模 EPREL 库连同 prevStatuses 快照一并剔出项目 JSON，避免 48MB 同步序列化卡死
+    return Object.assign({}, clone(Object.assign({}, NPD, { records: [], prevStatuses: {} })), {
+      records: [],
+      prevStatuses: {},
+      recordsInIdb: true,
+      recordsCount: NPD.records.length,
+    });
+  }
+  const clean = clone(NPD);
+  delete clean.recordsInIdb;
+  delete clean.recordsCount;
+  return clean;
+}
+
 function saveNpd(){
   NPD_LOAD_SEQ++;
   const big = Array.isArray(NPD.records) && NPD.records.length > NPD_IDB_THRESHOLD && typeof idb !== 'undefined' && idb.set;
   if(big){
-    // 大规模 EPREL 库走 IndexedDB 存储，避免撑爆 localStorage (5MB) 和工作空间项目文件
-    idb.set(npdIdbKey(), NPD.records).catch(() => {});
-    const meta = Object.assign({}, NPD, { records: [], recordsInIdb: true, recordsCount: NPD.records.length });
-    ls.set('npd', meta);
+    // 大规模 EPREL 库与 prevStatuses 走 IndexedDB 存储，避免撑爆 localStorage (5MB) 和工作空间项目文件
+    idb.set(npdIdbKey(), { records: NPD.records, prevStatuses: NPD.prevStatuses || {} }).catch(() => {});
+    ls.set('npd', npdPersistState());
   }else{
-    const clean = Object.assign({}, NPD);
-    delete clean.recordsInIdb;
-    delete clean.recordsCount;
-    ls.set('npd', clean);
+    ls.set('npd', npdPersistState());
     if(typeof idb !== 'undefined' && idb.del) idb.del(npdIdbKey()).catch(() => {});
   }
   if(typeof webDirty === 'function') webDirty();
@@ -257,10 +278,33 @@ function updateNpdBadge(){
   b.classList.toggle('is-ok', !NPD_CACHE.unreadHigh && cnt > 0);
 }
 
+let NPD_IDLE_TIMER = 0;
+function scheduleNpdCacheCompute(opts){
+  opts = opts || {};
+  if(typeof AnyDNpd === 'undefined' || !DS) return;
+  if(typeof curActiveTab === 'function' && curActiveTab() === 'npd'){
+    computeNpdCache(opts);
+    renderNpdTab();
+    return;
+  }
+  if(NPD_IDLE_TIMER){
+    if(typeof cancelIdleCallback === 'function') try{ cancelIdleCallback(NPD_IDLE_TIMER); }catch{}
+    clearTimeout(NPD_IDLE_TIMER);
+    NPD_IDLE_TIMER = 0;
+  }
+  const run = () => {
+    NPD_IDLE_TIMER = 0;
+    if(!DS || NPD_CACHE) return;
+    try{ computeNpdCache(opts); }catch{}
+  };
+  if(typeof requestIdleCallback === 'function') NPD_IDLE_TIMER = requestIdleCallback(run, { timeout: 2500 });
+  else NPD_IDLE_TIMER = setTimeout(run, 1000);
+}
+
 function refreshNpdOnDataChange(){
   NPD_CACHE = null;
   if(typeof AnyDNpd === 'undefined' || !DS) return;
-  computeNpdCache({ commitStatuses: true, notifyDesktop: true });
+  scheduleNpdCacheCompute({ commitStatuses: true, notifyDesktop: true });
 }
 
 function resizeNpdCharts(){
@@ -445,54 +489,91 @@ async function importEprelFiles(files, opt){
   opt = opt || {};
   const list = [...(files || [])].filter(Boolean);
   if(!list.length) return { added: 0, updated: 0, total: NPD.records.length };
-  let totalIncoming = [];
-  for(const f of list){
-    const name = String(f.name || '').toLowerCase();
-    if(name.endsWith('.xlsx') || name.endsWith('.xls')){
-      if(typeof ensureXLSX === 'function') await ensureXLSX();
-      const buf = await f.arrayBuffer();
-      const wb = XLSX.read(buf, { type: 'array' });
-      const sheet = wb.Sheets[wb.SheetNames[0]];
-      const rows = XLSX.utils.sheet_to_json(sheet, { defval: '' });
-      const parsed = AnyDNpd.parseEprelPayload(rows, { ruleset: RULESET, source: 'file:' + f.name });
-      totalIncoming.push(...parsed.records);
-    }else{
-      const text = await f.text();
-      const parsed = AnyDNpd.parseEprelPayload(text, { ruleset: RULESET, source: 'file:' + f.name });
-      totalIncoming.push(...parsed.records);
+  const run = async () => {
+    let totalIncoming = [];
+    for(const [fi, f] of list.entries()){
+      const name = String(f.name || '').toLowerCase();
+      if(!opt.silent && typeof operationStage === 'function') operationStage(0, `读取并解析 ${f.name}…`, { completed: fi, total: list.length, unit: '个文件' });
+      await tick();
+      if(name.endsWith('.xlsx') || name.endsWith('.xls')){
+        let rows;
+        if(typeof parseTableFileAsync === 'function'){
+          const res = await parseTableFileAsync(f, { forEprel: true });
+          rows = res.rows || [];
+        }else{
+          if(typeof ensureXLSX === 'function') await ensureXLSX();
+          const buf = await f.arrayBuffer();
+          const wb = XLSX.read(buf, { type: 'array', dense: true, cellStyles: false, cellHTML: false, cellNF: false });
+          const sheet = wb.Sheets[wb.SheetNames[0]];
+          rows = XLSX.utils.sheet_to_json(sheet, { defval: '' });
+        }
+        if(!opt.silent && typeof operationStage === 'function') operationStage(1, `规范化 ${f.name}…`);
+        await tick();
+        const parsed = AnyDNpd.parseEprelPayload(rows, { ruleset: RULESET, source: 'file:' + f.name });
+        totalIncoming.push(...parsed.records);
+      }else{
+        const text = await f.text();
+        const trimmed = text.trim();
+        let parsed;
+        if(!trimmed) parsed = { records: [] };
+        else if(trimmed.startsWith('{') || trimmed.startsWith('[')){
+          if(!opt.silent && typeof operationStage === 'function') operationStage(1, `解析 JSON ${f.name}…`);
+          await tick();
+          parsed = AnyDNpd.parseEprelPayload(trimmed, { ruleset: RULESET, source: 'file:' + f.name });
+        }else if(typeof AnyDNpd.parseEprelCsvFastAsync === 'function'){
+          if(!opt.silent && typeof operationStage === 'function') operationStage(1, `解析 ${f.name}…`);
+          parsed = await AnyDNpd.parseEprelCsvFastAsync(trimmed, { ruleset: RULESET, source: 'file:' + f.name }, (done, total, rowsCount) => {
+            if(!opt.silent && typeof showLoading === 'function'){
+              showLoading(`解析 ${f.name}（已读 ${nf0.format(rowsCount)} 行）…`, { completed: Math.round((done / Math.max(1, total)) * 100), total: 100, unit: '%' });
+            }
+          });
+        }else{
+          parsed = AnyDNpd.parseEprelPayload(trimmed, { ruleset: RULESET, source: 'file:' + f.name });
+        }
+        totalIncoming.push(...parsed.records);
+      }
     }
-  }
-  if(!totalIncoming.length) throw new Error('未能从文件中解析出 EPREL 型号记录（请确认为官网导出的 CSV / JSON / XLSX，含 Model identifier / 型号列）');
+    if(!totalIncoming.length) throw new Error('未能从文件中解析出 EPREL 型号记录（请确认为官网导出的 CSV / JSON / XLSX，含 Model identifier / 型号列）');
 
-  let replaceExisting = NPD.records.every(r => r.source === 'demo');
-  const sum = AnyDNpd.summarizeEprelCandidates(totalIncoming);
-  const needPreview = !opt.silent && !opt.skipPreview && (totalIncoming.length > 150 || sum.years.length > 1 || sum.otherCount > 0 || sum.wineCount > 0);
-  if(needPreview){
-    const choice = await openEprelImportPreviewModal(totalIncoming, list.map(f => f.name).join('、'));
-    if(!choice) return { added: 0, updated: 0, total: NPD.records.length, cancelled: true };
-    totalIncoming = choice.records;
-    replaceExisting = !!choice.replaceExisting;
-  }
+    let replaceExisting = NPD.records.every(r => r.source === 'demo');
+    const sum = AnyDNpd.summarizeEprelCandidates(totalIncoming);
+    const needPreview = !opt.silent && !opt.skipPreview && (totalIncoming.length > 150 || sum.years.length > 1 || sum.otherCount > 0 || sum.wineCount > 0);
+    if(needPreview){
+      const choice = typeof pauseOperation === 'function'
+        ? await pauseOperation(() => openEprelImportPreviewModal(totalIncoming, list.map(f => f.name).join('、')))
+        : await openEprelImportPreviewModal(totalIncoming, list.map(f => f.name).join('、'));
+      if(!choice) return { added: 0, updated: 0, total: NPD.records.length, cancelled: true };
+      totalIncoming = choice.records;
+      replaceExisting = !!choice.replaceExisting;
+    }
 
-  npdPushUndo('导入 EPREL 备案数据');
-  const base = replaceExisting ? [] : NPD.records;
-  const merged = AnyDNpd.mergeEprelRecords(base, totalIncoming, RULESET, NPD.ignoredModels);
-  NPD.records = merged.records;
-  if(replaceExisting) NPD.prevStatuses = {};
-  NPD.lastSyncAt = new Date().toISOString();
-  NPD.syncSource = `本地导入（${list.map(f => f.name).join('、')}）`;
-  NPD_UI.years = [];
-  NPD_UI.catLimit = 200;
-  saveNpd();
-  NPD_CACHE = null;
-  const cache = computeNpdCache({ commitStatuses: true, notifyDesktop: true, fromSync: true });
-  if(!opt.silent){
-    const unl = cache ? cache.diff.records.filter(r => r.status === 'unlaunched').length : 0;
-    const lnd = cache ? cache.diff.records.filter(r => r.status === 'landed').length : 0;
-    toast(`EPREL 导入完成：新增 ${nf0.format(merged.added)} 款，更新 ${nf0.format(merged.updated)} 款（库内 ${nf0.format(merged.records.length)} 款 · 未上盘 ${nf0.format(unl)} · 已在售 ${nf0.format(lnd)}）`);
-    if(typeof curActiveTab === 'function' && curActiveTab() === 'npd') renderNpdTab();
-  }
-  return { added: merged.added, updated: merged.updated, total: merged.records.length };
+    if(!opt.silent && typeof operationStage === 'function') operationStage(2, `合并 ${nf0.format(totalIncoming.length)} 条备案记录…`);
+    await tick();
+    npdPushUndo('导入 EPREL 备案数据');
+    const base = replaceExisting ? [] : NPD.records;
+    const merged = AnyDNpd.mergeEprelRecords(base, totalIncoming, RULESET, NPD.ignoredModels);
+    NPD.records = merged.records;
+    if(replaceExisting) NPD.prevStatuses = {};
+    NPD.lastSyncAt = new Date().toISOString();
+    NPD.syncSource = `本地导入（${list.map(f => f.name).join('、')}）`;
+    NPD_UI.years = [];
+    NPD_UI.catLimit = 200;
+    saveNpd();
+    NPD_CACHE = null;
+    if(!opt.silent && typeof operationStage === 'function') operationStage(3, '匹配 GfK 在售库与刷新雷达…');
+    await tick();
+    const cache = computeNpdCache({ commitStatuses: true, notifyDesktop: true, fromSync: true });
+    if(!opt.silent){
+      const unl = cache ? cache.diff.records.filter(r => r.status === 'unlaunched').length : 0;
+      const lnd = cache ? cache.diff.records.filter(r => r.status === 'landed').length : 0;
+      toast(`EPREL 导入完成：新增 ${nf0.format(merged.added)} 款，更新 ${nf0.format(merged.updated)} 款（库内 ${nf0.format(merged.records.length)} 款 · 未上盘 ${nf0.format(unl)} · 已在售 ${nf0.format(lnd)}）`);
+      if(typeof curActiveTab === 'function' && curActiveTab() === 'npd') renderNpdTab();
+    }
+    return { added: merged.added, updated: merged.updated, total: merged.records.length };
+  };
+  return (!opt.silent && typeof withOperation === 'function')
+    ? withOperation('导入 EPREL 新品数据', ['读取文件', '解析备案记录', '筛选与合并', '匹配 GfK 在售库'], run)
+    : run();
 }
 
 async function syncEprelFromDesktop(opt){
@@ -1388,10 +1469,313 @@ function renderNpdRadarPane(rootEl, cache){
 
   rootEl.append(h('div', { class: 'npd-radar-grid' }, leftPanel, rightCol));
 
-  // 渲染 2 张 ECharts 图
+  // 下方全宽双栏高级可视化：帕累托前沿散点图 + EPREL 备案脉冲趋势
+  const chFrontierBox = h('div', { class: 'npd-adv-chart' });
+  const chPulseBox = h('div', { class: 'npd-adv-chart' });
+  const segBtn = (label, active, onClick) => h('button', { type: 'button', class: 'npd-pill' + (active ? ' on' : ''), onclick: onClick }, label);
+
+  const frontierBandSel = h('select', {
+    'aria-label': '宽度段筛选',
+    onchange: e => { NPD_UI.frontierBand = e.target.value; renderNpdTab(); },
+  }, ...[['ALL', '全宽度段'], ['≤55cm', '≤55cm'], ['60cm', '60cm'], ['70cm', '70cm'], ['83cm', '83cm'], ['90cm+', '90cm+']].map(([v, lb]) => h('option', { value: v, selected: NPD_UI.frontierBand === v }, lb)));
+
+  const frontierPanel = h('section', { class: 'npd-panel' },
+    h('div', { class: 'npd-panel-h' },
+      h('div', null,
+        h('h3', null, `容积 × ${NPD_UI.frontierY === 'noise' ? '噪音 dB' : '年耗电 kWh'} 帕累托前沿`, h('span', { class: 'npd-tag' }, '硬件标杆')),
+        h('p', { class: 'npd-panel-sub' }, '越靠右下角越强（大容量 + 低能耗/低噪音），虚线连出行业帕累托最优前沿；点击散点直接对标定义')),
+      h('div', { class: 'npd-adv-ctrls' },
+        segBtn('耗电 kWh', NPD_UI.frontierY === 'kwh', () => { NPD_UI.frontierY = 'kwh'; renderNpdTab(); }),
+        segBtn('噪音 dB', NPD_UI.frontierY === 'noise', () => { NPD_UI.frontierY = 'noise'; renderNpdTab(); }),
+        frontierBandSel,
+        segBtn(NPD_UI.frontierScope === 'unlaunched' ? '仅未上盘' : '全量备案', true, () => {
+          NPD_UI.frontierScope = NPD_UI.frontierScope === 'unlaunched' ? 'all' : 'unlaunched';
+          renderNpdTab();
+        }))),
+    chFrontierBox);
+
+  const pulsePanel = h('section', { class: 'npd-panel' },
+    h('div', { class: 'npd-panel-h' },
+      h('div', null,
+        h('h3', null, `EPREL 备案脉冲趋势（${NPD_UI.pulseGran === 'quarter' ? '按季' : '按月'}）`, h('span', { class: 'npd-tag' }, yearTagText)),
+        h('p', { class: 'npd-panel-sub' }, '识别竞品集中备案波峰与高能效渗透节奏，点击柱段可直钻对应新品池')),
+      h('div', { class: 'npd-adv-ctrls' },
+        segBtn('按月', NPD_UI.pulseGran === 'month', () => { NPD_UI.pulseGran = 'month'; renderNpdTab(); }),
+        segBtn('按季', NPD_UI.pulseGran === 'quarter', () => { NPD_UI.pulseGran = 'quarter'; renderNpdTab(); }),
+        segBtn('按集团', NPD_UI.pulseBy === 'group', () => { NPD_UI.pulseBy = 'group'; renderNpdTab(); }),
+        segBtn('按能效', NPD_UI.pulseBy === 'eec', () => { NPD_UI.pulseBy = 'eec'; renderNpdTab(); }))),
+    chPulseBox);
+
+  rootEl.append(h('div', { class: 'npd-adv-grid' }, frontierPanel, pulsePanel));
+
+  // 渲染 4 张 ECharts 图
   requestAnimationFrame(() => {
     renderGroupEecChart(chGroupBox, unlaunchedPlatforms);
     renderLeadTimeChart(chLeadBox, diff.leadStats);
+    renderNpdParetoFrontierChart(chFrontierBox, NPD_UI.frontierScope === 'all' ? cache.platforms : unlaunchedPlatforms, NPD.rules.ourGroup || 'Haier');
+    renderNpdPulseChart(chPulseBox, diff.records);
+  });
+}
+
+function npdWidthBand(wCm){
+  if(!Number.isFinite(wCm) || wCm <= 0) return '60cm';
+  if(wCm < 57) return '≤55cm';
+  if(wCm <= 63) return '60cm';
+  if(wCm <= 75) return '70cm';
+  if(wCm <= 86) return '83cm';
+  return '90cm+';
+}
+
+function renderNpdParetoFrontierChart(el, platforms, ourGroup){
+  if(!el || typeof echarts === 'undefined') return;
+  const dark = document.documentElement.dataset.theme === 'dark' || (!document.documentElement.dataset.theme && matchMedia('(prefers-color-scheme: dark)').matches);
+  const yField = NPD_UI.frontierY === 'noise' ? 'noise' : 'kwh';
+  const yUnit = yField === 'noise' ? 'dB' : 'kWh';
+  const band = NPD_UI.frontierBand || 'ALL';
+
+  const valid = (platforms || []).filter(p => {
+    if(!Number.isFinite(p.vol) || p.vol <= 0 || !Number.isFinite(p[yField]) || p[yField] <= 0) return false;
+    if(band !== 'ALL' && npdWidthBand(p.widthCm) !== band) return false;
+    return true;
+  });
+
+  const ch = echarts.init(el);
+  NPD_CHARTS.push(ch);
+  if(!valid.length){
+    ch.setOption({ title: { text: '当前宽度段/年份暂无完整容积与参数样本', left: 'center', top: 'middle', textStyle: { color: dark ? '#7f8fa8' : '#60728a', fontSize: 12, fontWeight: 500 } } });
+    return;
+  }
+
+  // 计算帕累托最优前沿（容积尽可能大、能耗/噪音尽可能低）
+  const sortedDesc = valid.slice().sort((a, b) => (b.vol - a.vol) || (a[yField] - b[yField]));
+  const frontier = [];
+  let bestY = Infinity;
+  for(const p of sortedDesc){
+    if(p[yField] < bestY){
+      bestY = p[yField];
+      frontier.push(p);
+    }
+  }
+  frontier.sort((a, b) => a.vol - b.vol);
+  const frontierIds = new Set(frontier.map(p => p.platformId));
+
+  // 大库时控制渲染点数上限（保留全部前沿点 + 我方集团 + 其余均匀采样至 450 点），保证丝滑交互
+  let pts = valid;
+  if(valid.length > 450){
+    const keep = [], rest = [];
+    for(const p of valid){
+      if(frontierIds.has(p.platformId) || p.group === ourGroup) keep.push(p);
+      else rest.push(p);
+    }
+    const step = Math.max(1, Math.ceil(rest.length / Math.max(1, 450 - keep.length)));
+    for(let i = 0; i < rest.length; i += step) keep.push(rest[i]);
+    pts = keep;
+  }
+
+  const palette = ['#0150ff', '#e3642f', '#0d9488', '#d99100', '#d86996', '#0b7a35', '#5242b3', '#d63e3e', '#0099c2'];
+  const groups = [...new Set(pts.map(p => p.group || 'other'))].sort((a, b) => (b === ourGroup) - (a === ourGroup) || pts.filter(x => x.group === b).length - pts.filter(x => x.group === a).length);
+  const topGroups = groups.slice(0, 8);
+  const grpColor = g => {
+    if(g === ourGroup) return dark ? '#38d9f5' : '#0150ff';
+    const idx = topGroups.indexOf(g);
+    return idx >= 0 ? palette[(idx + 1) % palette.length] : (dark ? '#5d6980' : '#94a3b8');
+  };
+
+  const series = topGroups.map(g => {
+    const isOur = g === ourGroup;
+    const items = pts.filter(p => (p.group || 'other') === g).map(p => ({
+      value: [p.vol, p[yField]],
+      _p: p,
+      symbolSize: isOur ? Math.min(20, 11 + p.count * 1.2) : (frontierIds.has(p.platformId) ? 12 : Math.min(16, 7 + p.count)),
+    }));
+    return {
+      name: isOur ? `${g}（我方）` : g,
+      type: 'scatter',
+      symbol: isOur ? 'diamond' : 'circle',
+      z: isOur ? 8 : 4,
+      itemStyle: {
+        color: grpColor(g),
+        opacity: isOur ? 0.96 : 0.78,
+        borderColor: isOur ? (dark ? '#ffffff' : '#0b1526') : (dark ? '#0f1522' : '#ffffff'),
+        borderWidth: isOur ? 1.8 : 1,
+      },
+      emphasis: { scale: 1.35 },
+      data: items,
+    };
+  });
+
+  if(frontier.length >= 2){
+    series.push({
+      name: '帕累托前沿',
+      type: 'line',
+      z: 6,
+      smooth: false,
+      symbol: 'emptyCircle',
+      symbolSize: 7,
+      lineStyle: { color: dark ? '#34d399' : '#0a7a3e', width: 2, type: 'dashed' },
+      itemStyle: { color: dark ? '#34d399' : '#0a7a3e' },
+      data: frontier.map(p => ({ value: [p.vol, p[yField]], _p: p })),
+    });
+  }
+
+  ch.setOption({
+    animationDuration: 240,
+    tooltip: {
+      trigger: 'item',
+      confine: true,
+      formatter: params => {
+        const p = params.data && params.data._p;
+        if(!p) return '';
+        const rep = p.rep || {};
+        const isF = frontierIds.has(p.platformId);
+        return [
+          `<b>${esc(p.group)} · ${esc(rep.model || '')}</b>${isF ? ' <span style="color:#0a7a3e;font-weight:700">★ 前沿标杆</span>' : ''}`,
+          `品类：${esc(p.seg || '—')} (${esc(p.fb || 'FS')}) · 能效 ${esc(p.eec || '—')}`,
+          `容积：<b>${p.vol} L</b> · 耗电：<b>${p.kwh ?? '—'} kWh</b> · 噪音：<b>${p.noise ?? '—'} dB</b>`,
+          `尺寸：${p.heightMm || '—'}×${p.widthMm || '—'}×${p.depthMm || '—'} mm · 同平台 ${p.count} 款`,
+          `<span style="color:#60728a">点击直接送入「辅助新品定义」对标</span>`,
+        ].join('<br/>');
+      },
+    },
+    legend: { type: 'scroll', top: 0, textStyle: { color: dark ? '#b4c2d8' : '#33455e', fontSize: 11 } },
+    grid: { left: 48, right: 20, top: 34, bottom: 34 },
+    xAxis: {
+      type: 'value', name: '总容积 (L)', nameLocation: 'middle', nameGap: 20, scale: true,
+      nameTextStyle: { color: dark ? '#7f8fa8' : '#60728a', fontSize: 11 },
+      axisLabel: { color: dark ? '#7f8fa8' : '#60728a', fontSize: 11 },
+      splitLine: { lineStyle: { color: dark ? '#1f2a3f' : '#e1e9f3', type: 'dashed' } },
+    },
+    yAxis: {
+      type: 'value', name: yUnit, scale: true,
+      nameTextStyle: { color: dark ? '#7f8fa8' : '#60728a', fontSize: 11 },
+      axisLabel: { color: dark ? '#7f8fa8' : '#60728a', fontSize: 11 },
+      splitLine: { lineStyle: { color: dark ? '#1f2a3f' : '#e1e9f3', type: 'dashed' } },
+    },
+    series,
+  });
+
+  ch.on('click', params => {
+    const p = params.data && params.data._p;
+    if(!p || !p.rep) return;
+    jumpToDefinerFor({ seg: p.seg, fb: p.fb, eec: p.eec, benchmark: p.rep, tier: 'flagship' });
+  });
+}
+
+function renderNpdPulseChart(el, records){
+  if(!el || typeof echarts === 'undefined') return;
+  const dark = document.documentElement.dataset.theme === 'dark' || (!document.documentElement.dataset.theme && matchMedia('(prefers-color-scheme: dark)').matches);
+  const gran = NPD_UI.pulseGran === 'quarter' ? 'quarter' : 'month';
+  const byEec = NPD_UI.pulseBy === 'eec';
+
+  const bucketKey = r => {
+    const d = r.marketDate || '';
+    if(!/^\d{4}-\d{2}/.test(d)) return '';
+    const y = d.slice(0, 4), m = Number(d.slice(5, 7)) || 1;
+    return gran === 'quarter' ? `${y}-Q${Math.ceil(m / 3)}` : `${y}-${String(m).padStart(2, '0')}`;
+  };
+
+  const dated = (records || []).filter(r => !!bucketKey(r));
+  const ch = echarts.init(el);
+  NPD_CHARTS.push(ch);
+  if(!dated.length){
+    ch.setOption({ title: { text: '当前筛选下暂无含上市日期的备案记录', left: 'center', top: 'middle', textStyle: { color: dark ? '#7f8fa8' : '#60728a', fontSize: 12, fontWeight: 500 } } });
+    return;
+  }
+
+  let keys = [...new Set(dated.map(bucketKey))].sort();
+  // 月度超过 36 个月时默认保留最近 36 个月，保持视觉清晰
+  if(gran === 'month' && keys.length > 36) keys = keys.slice(-36);
+  const keyIdx = new Map(keys.map((k, i) => [k, i]));
+
+  let seriesDefs = [];
+  if(byEec){
+    seriesDefs = [
+      { key: 'A', name: 'A 级', color: '#0b8a42', match: r => r.eec === 'A' },
+      { key: 'B', name: 'B 级', color: '#3da335', match: r => r.eec === 'B' },
+      { key: 'C', name: 'C 级', color: '#0150ff', match: r => r.eec === 'C' },
+      { key: 'D+', name: 'D 级及以下', color: dark ? '#5d6980' : '#94a3b8', match: r => !['A', 'B', 'C'].includes(r.eec) },
+    ];
+  }else{
+    const gCounts = new Map();
+    for(const r of dated){
+      const g = r.group && r.group !== 'other' ? r.group : '其他';
+      gCounts.set(g, (gCounts.get(g) || 0) + 1);
+    }
+    const topG = [...gCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 6).map(x => x[0]);
+    const palette = ['#0150ff', '#e3642f', '#0d9488', '#d99100', '#5242b3', '#d86996', '#94a3b8'];
+    seriesDefs = topG.map((g, i) => ({ key: g, name: g, color: palette[i % palette.length], match: r => (r.group && r.group !== 'other' ? r.group : '其他') === g }));
+    if(gCounts.size > topG.length){
+      const topSet = new Set(topG);
+      seriesDefs.push({ key: '__rest__', name: '其余集团', color: dark ? '#5d6980' : '#cbd5e1', match: r => !topSet.has(r.group && r.group !== 'other' ? r.group : '其他') });
+    }
+  }
+
+  const totals = new Array(keys.length).fill(0);
+  const barSeries = seriesDefs.map(sd => {
+    const arr = new Array(keys.length).fill(0);
+    for(const r of dated){
+      const idx = keyIdx.get(bucketKey(r));
+      if(idx == null) continue;
+      if(sd.match(r)){ arr[idx]++; totals[idx]++; }
+    }
+    return {
+      name: sd.name,
+      type: 'bar',
+      stack: 'pulse',
+      barMaxWidth: 22,
+      itemStyle: { color: sd.color },
+      data: arr,
+    };
+  });
+
+  barSeries.push({
+    name: '合计趋势',
+    type: 'line',
+    smooth: 0.25,
+    symbol: 'circle',
+    symbolSize: 5,
+    z: 8,
+    lineStyle: { color: dark ? '#38d9f5' : '#0b1526', width: 2 },
+    itemStyle: { color: dark ? '#38d9f5' : '#0b1526' },
+    markPoint: totals.length >= 3 ? {
+      symbolSize: 38,
+      label: { fontSize: 10, color: '#fff' },
+      itemStyle: { color: dark ? '#f87171' : '#c93333' },
+      data: [{ type: 'max', name: '波峰' }],
+    } : undefined,
+    data: totals,
+  });
+
+  ch.setOption({
+    animationDuration: 240,
+    tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' }, confine: true },
+    legend: { type: 'scroll', top: 0, textStyle: { color: dark ? '#b4c2d8' : '#33455e', fontSize: 11 } },
+    grid: { left: 42, right: 16, top: 34, bottom: 28 },
+    xAxis: {
+      type: 'category', data: keys,
+      axisLabel: { color: dark ? '#b4c2d8' : '#33455e', fontSize: 10.5 },
+      axisLine: { lineStyle: { color: dark ? '#32415c' : '#c4d2e4' } },
+    },
+    yAxis: {
+      type: 'value', minInterval: 1, name: '款数',
+      nameTextStyle: { color: dark ? '#7f8fa8' : '#60728a', fontSize: 11 },
+      axisLabel: { color: dark ? '#7f8fa8' : '#60728a', fontSize: 11 },
+      splitLine: { lineStyle: { color: dark ? '#1f2a3f' : '#e1e9f3', type: 'dashed' } },
+    },
+    series: barSeries,
+  });
+
+  ch.on('click', params => {
+    if(!params || params.seriesType !== 'bar') return;
+    const sn = params.seriesName;
+    NPD_UI.subtab = 'catalog';
+    NPD_UI.catStatus = 'ALL';
+    if(byEec && ['A 级', 'B 级', 'C 级'].includes(sn)){
+      NPD_UI.catEec = sn.charAt(0);
+    }else if(!byEec && sn && sn !== '其余集团' && sn !== '其他'){
+      NPD_UI.catGroup = sn;
+    }
+    renderNpdTab();
   });
 }
 

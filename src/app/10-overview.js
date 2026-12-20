@@ -1191,9 +1191,223 @@ async function exportOverviewCountriesExcel(data){
   return exportOut('xlsx', `区域各国核心指标对比_${safeName(data.periodLabel)}.xlsx`, new Blob([buf], { type: XLSX_TYPE }), '大盘分析');
 }
 
+function ovCountrySparklines(hi, shareMode){
+  const out = new Map();
+  const MC = mktCol();
+  if(!DS || !MC || !Number.isFinite(hi)) return out;
+  const mLo = Math.max(0, hi - 11), len = hi - mLo + 1;
+  if(len < 2) return out;
+  const byE = shareMode === 'eur' && !!DS.cols.EUR;
+  const V = byE ? DS.cols.EUR.vals : col('UNITS').vals;
+  const mi = DS.mIdx, MKC = MC.codes, labels = MC.labels, n = DS.n;
+  const buckets = Array.from({length: labels.length}, () => new Float64Array(len));
+  for(let i = 0; i < n; i++){
+    const m = mi[i];
+    if(m < mLo || m > hi) continue;
+    const v = V[i];
+    if(!(v === v)) continue;
+    buckets[MKC[i]][m - mLo] += v;
+  }
+  for(let c = 0; c < labels.length; c++){
+    const lb = labels[c];
+    if(!lb || lb === EMPTY) continue;
+    out.set(lb, Array.from(buckets[c]));
+  }
+  return out;
+}
+
+function ovRenderGroupQuadrantCard(data, T){
+  if(!data || !data.fk || !data.snap || !data.snap.prim || !Array.isArray(data.snap.prim.all)) return null;
+  const byE = data.shareMode === 'eur' && !!DS.cols.EUR;
+  const mShort = byE ? '额' : '量';
+  const mUnit = byE ? 'eur' : 'int';
+  const totCur = byE ? data.snap.e : data.snap.u;
+  const fkName = fieldName(data.fk);
+  const curList = data.snap.prim.all.filter(x => x && x.l && x.l !== OTHER && x.l !== EMPTY && !PRIM_SKIP.test(String(x.l).trim()) && x.v > 0);
+  const prevList = (data.snap.primPrev && Array.isArray(data.snap.primPrev.all)) ? data.snap.primPrev.all : [];
+  const prevMap = new Map(prevList.map(x => [String(x.l).toLowerCase(), x.v]));
+  const focusLower = String(data.focusVal || '').trim().toLowerCase();
+
+  const picked = curList.slice(0, 12);
+  if(focusLower && !picked.some(x => String(x.l).trim().toLowerCase() === focusLower)){
+    const fItem = curList.find(x => String(x.l).trim().toLowerCase() === focusLower);
+    if(fItem) picked.push(fItem);
+  }
+  const pts = picked.map(x => {
+    const share = totCur > 0 ? x.v / totCur : 0;
+    const pv = prevMap.get(String(x.l).toLowerCase()) || 0;
+    const yoy = (data.hasPrev && pv > 0) ? (x.v / pv - 1) : NaN;
+    return {name: x.l, v: x.v, prevV: pv, share, yoy, isFocus: !!focusLower && String(x.l).trim().toLowerCase() === focusLower};
+  }).filter(p => Number.isFinite(p.share) && Number.isFinite(p.yoy));
+
+  const card = h('article', {class:'card ov-card wide'});
+  const mktLbl = data.targetMkt === 'ALL' ? '全部区域' : data.targetMkt;
+  const leg = h('div', {class:'ov-quad-leg'},
+    h('span', {class:'ov-quad-dot', style:`--qd-c:${T.pos}`}, '领跑扩张'),
+    h('span', {class:'ov-quad-dot', style:`--qd-c:${T.s[2] || '#0ea5e9'}`}, '高增黑马'),
+    h('span', {class:'ov-quad-dot', style:`--qd-c:${T.s[3] || '#d97706'}`}, '成熟守势'),
+    h('span', {class:'ov-quad-dot', style:`--qd-c:${T.neg}`}, '承压收缩'));
+  const head = h('div', {class:'ov-card-h'},
+    h('div', {class:'ov-card-tl'},
+      h('h3', null, `${fkName}竞争格局四象限（${mShort}份额 × ${data.cmpLabel}增速）`),
+      h('p', {class:'note'}, `${mktLbl} · ${data.periodLabel} · 气泡面积 = ${byE ? '销售额' : '销量'} · 点击任意气泡下钻至分析页月度走势`)),
+    h('div', {class:'ov-card-acts'}, leg));
+  const body = h('div', {class:'ov-card-body'});
+  card.append(head, body);
+
+  if(!data.hasPrev || pts.length < 2){
+    body.append(h('div', {class:'ov-quad-empty'}, '当前所选期间缺少同期对比数据，切换至含完整同比的期间（如「今年」或「近 12 月」）即可查看竞争四象限气泡图。'));
+    return card;
+  }
+
+  const xMid = pts.reduce((s, p) => s + p.share, 0) / pts.length;
+  const yMid = Number.isFinite(data.snap.activeYoy) ? data.snap.activeYoy : 0;
+  const maxV = Math.max(...pts.map(p => p.v), 1);
+  const quadOf = p => {
+    if(p.share >= xMid && p.yoy >= yMid) return {name:'领跑扩张', color: T.pos};
+    if(p.share < xMid && p.yoy >= yMid) return {name:'高增黑马', color: T.s[2] || '#0ea5e9'};
+    if(p.share >= xMid && p.yoy < yMid) return {name:'成熟守势', color: T.s[3] || '#d97706'};
+    return {name:'承压收缩', color: T.neg};
+  };
+
+  // 防极端小品牌增速拉爆 Y 轴，同时保留原始数值用于 Tooltip
+  const yVals = pts.map(p => p.yoy);
+  const yMinRaw = Math.min(...yVals, yMid), yMaxRaw = Math.max(...yVals, yMid);
+  const ySpan = Math.max(0.12, yMaxRaw - yMinRaw);
+  const yMin = Math.floor((yMinRaw - ySpan * 0.18) * 20) / 20;
+  const yMax = Math.ceil((yMaxRaw + ySpan * 0.22) * 20) / 20;
+  const xMaxRaw = Math.max(...pts.map(p => p.share), xMid);
+  const xMax = Math.min(1, Math.ceil((xMaxRaw * 1.18) * 20) / 20);
+
+  const seriesData = pts.map(p => {
+    const q = quadOf(p);
+    const sz = Math.round(14 + Math.sqrt(p.v / maxV) * 32);
+    return {
+      name: p.name,
+      value: [p.share, p.yoy, p.v],
+      symbolSize: sz,
+      _quad: q.name,
+      _focus: p.isFocus,
+      _prevV: p.prevV,
+      itemStyle: {
+        color: p.isFocus ? T.s[0] : q.color,
+        opacity: p.isFocus ? 0.96 : 0.74,
+        borderColor: p.isFocus ? T.surface : q.color,
+        borderWidth: p.isFocus ? 2.5 : 1,
+        shadowBlur: p.isFocus ? 12 : 4,
+        shadowColor: p.isFocus ? 'rgba(1,80,255,0.34)' : 'rgba(15,23,42,0.12)',
+      },
+      label: {
+        show: true,
+        position: 'top',
+        distance: 4,
+        formatter: p.isFocus ? `${p.name} ★` : p.name,
+        color: p.isFocus ? T.s[0] : T.ink2,
+        fontWeight: p.isFocus ? 700 : 500,
+        fontSize: p.isFocus ? 12 : 11,
+      },
+    };
+  });
+
+  const ch = h('div', {class:'ov-quad-chart'});
+  body.append(ch);
+
+  requestAnimationFrame(() => {
+    if(!ch.isConnected || !window.echarts) return;
+    const ec = echarts.init(ch, null, {renderer:'canvas'});
+    OV_CHARTS.push(ec);
+    const ttBase = {
+      confine: true, backgroundColor: T.surface, borderColor: T.border, borderWidth: 1, padding: [9, 12],
+      textStyle: {color: T.ink, fontSize: 12, fontFamily: T.font},
+      extraCssText: 'box-shadow:0 8px 24px rgba(0,0,0,.16);border-radius:10px;',
+    };
+    const ttRow = (lbl, val) => `<div class="tt-r"><span>${esc(lbl)}</span><b style="margin-left:auto">${esc(val)}</b></div>`;
+    const cornerStyle = {font: `600 11px ${T.font}`, fill: T.muted, opacity: 0.72};
+    ec.setOption({
+      animationDuration: 260,
+      textStyle: {fontFamily: T.font, color: T.ink2, fontSize: 11},
+      grid: {left: 58, right: 34, top: 34, bottom: 42},
+      tooltip: Object.assign({
+        trigger: 'item',
+        formatter: p => {
+          const d = p && p.data;
+          if(!d || !Array.isArray(d.value)) return '';
+          return `<div class="tt-h">${esc(d.name)}${d._focus ? ' ★' : ''} <span style="font-weight:500;color:${T.muted}">· ${esc(d._quad)}</span></div>`
+            + ttRow(`${mShort}份额`, fmt(d.value[0], 'pct'))
+            + ttRow(`${data.cmpLabel}增速`, fmt(d.value[1], 'gr'))
+            + ttRow(byE ? '本期销售额' : '本期销量', fmt(d.value[2], mUnit, true))
+            + `<div class="tt-foot">点击气泡下钻至「分析」页查看月度份额走势</div>`;
+        },
+      }, ttBase),
+      xAxis: {
+        type: 'value',
+        name: `${mShort}份额`,
+        nameLocation: 'middle',
+        nameGap: 26,
+        nameTextStyle: {color: T.muted, fontSize: 11},
+        min: 0,
+        max: xMax,
+        axisLabel: {color: T.muted, formatter: v => fmt(v, 'pct', true)},
+        splitLine: {lineStyle: {color: T.grid, type: 'dashed'}},
+        axisLine: {lineStyle: {color: T.border}},
+      },
+      yAxis: {
+        type: 'value',
+        name: `${data.cmpLabel}增速`,
+        nameTextStyle: {color: T.muted, fontSize: 11, padding: [0, 0, 0, 8]},
+        min: yMin,
+        max: yMax,
+        axisLabel: {color: T.muted, formatter: v => fmt(v, 'gr')},
+        splitLine: {lineStyle: {color: T.grid, type: 'dashed'}},
+        axisLine: {show: false},
+      },
+      graphic: [
+        {type:'text', silent:true, right: 42, top: 40, style: Object.assign({text:'领跑扩张'}, cornerStyle)},
+        {type:'text', silent:true, left: 66, top: 40, style: Object.assign({text:'高增黑马'}, cornerStyle)},
+        {type:'text', silent:true, right: 42, bottom: 50, style: Object.assign({text:'成熟守势'}, cornerStyle)},
+        {type:'text', silent:true, left: 66, bottom: 50, style: Object.assign({text:'承压收缩'}, cornerStyle)},
+      ],
+      series: [{
+        type: 'scatter',
+        data: seriesData,
+        labelLayout: {moveOverlap: 'shiftY'},
+        emphasis: {scale: 1.14, focus: 'self'},
+        markLine: {
+          silent: true,
+          symbol: 'none',
+          lineStyle: {color: T.muted, type: 'dashed', width: 1.2, opacity: 0.7},
+          label: {color: T.muted, fontSize: 10, backgroundColor: T.surface, padding: [2, 5], borderRadius: 3},
+          data: [
+            {xAxis: xMid, label: {formatter: `均值 ${fmt(xMid, 'pct', true)}`, position: 'insideEndTop'}},
+            {yAxis: yMid, label: {formatter: `大盘${data.cmpLabel} ${fmt(yMid, 'gr')}`, position: 'insideEndTop'}},
+          ],
+        },
+      }],
+    }, true);
+    ec.on('click', p => {
+      const grp = p && p.data && p.data.name;
+      if(!grp) return;
+      ovJumpToExplore(data.targetMkt, {
+        measure: data.shareMode,
+        show: 'pct_total',
+        x: 'T_M',
+        s: null,
+        chart: 'line',
+        period: data.per,
+        compare: 'yoy',
+        filters: [{id: uid(), key: data.fk, type: 'values', values: [grp], exclude: false, scope: 'num'}],
+      });
+    });
+  });
+  return card;
+}
+
 function ovRenderCountryTable(data){
   if(!data || data.targetMkt !== 'ALL' || !data.countries || data.countries.length < 2) return null;
   const byE = data.shareMode === 'eur' && !!DS.cols.EUR, mLbl = byE ? '额' : '量';
+  const sparks = ovCountrySparklines(data.hi, data.shareMode);
+  const spkLen = Math.min(12, data.hi + 1);
+  const maxFocusShare = Math.max(...data.countries.map(c => Number.isFinite(c.focusShare) ? c.focusShare : 0), 0.01);
   const yoyCol = {k:'yoy', l:(byE ? '销额' : '销量') + data.cmpLabel, val: c => c.activeYoy, render: c => Number.isFinite(c.activeYoy) ? fmt(c.activeYoy, 'gr') : '—', cls: c => c.activeYoy > 0 ? 'up' : c.activeYoy < 0 ? 'down' : ''};
   const cols = [
     {k:'market', l:'国家 / 市场', align:'l', text:true, val: c => c.market, render: c => c.market},
@@ -1205,8 +1419,30 @@ function ovRenderCountryTable(data){
     if(data.hasPrev && byE) cols.push(yoyCol);
     cols.push({k:'asp', l:'均价', val: c => c.asp, render: c => fmt(c.asp, 'eur0')});
   }
+  if(sparks.size){
+    cols.push({
+      k:'spark', l:`近 ${spkLen} 月走势`, nosort:true,
+      val: () => 0,
+      render: c => {
+        const arr = sparks.get(c.market);
+        const svg = arr && arr.length >= 2 ? sparkSvg(arr, 68, 18) : '';
+        return svg ? h('span', {class:'ov-spk', title:`${c.market} 近 ${arr.length} 个月${byE ? '销售额' : '销量'}走势`, html: svg}) : '—';
+      },
+    });
+  }
   if(data.focusVal){
-    cols.push({k:'focusShare', l:`${data.focusVal}${mLbl}份额`, val: c => c.focusShare, render: c => Number.isFinite(c.focusShare) ? fmt(c.focusShare, 'pct') + (c.focusRank ? ` (#${c.focusRank})` : '') : '—'});
+    cols.push({
+      k:'focusShare', l:`${data.focusVal}${mLbl}份额`,
+      val: c => c.focusShare,
+      render: c => {
+        if(!Number.isFinite(c.focusShare)) return '—';
+        const w = Math.max(2, Math.min(100, Math.round((c.focusShare / maxFocusShare) * 100)));
+        const txt = fmt(c.focusShare, 'pct') + (c.focusRank ? ` (#${c.focusRank})` : '');
+        return h('span', {class:'ov-sbar-cell'},
+          h('span', {class:'ov-sbar', 'aria-hidden':'true'}, h('i', {style:`width:${w}%`})),
+          h('span', null, txt));
+      },
+    });
     if(data.hasPrev){
       cols.push({k:'focusShareChg', l:`${data.focusVal}${mLbl}${data.cmpLabel}`, val: c => c.focusShareChg, render: c => Number.isFinite(c.focusShareChg) ? fmt(c.focusShareChg, 'pp') : '—', cls: c => c.focusShareChg > 0 ? 'up' : c.focusShareChg < 0 ? 'down' : ''});
     }
@@ -1214,7 +1450,7 @@ function ovRenderCountryTable(data){
   cols.push({k:'topGroup', l:`市场第 1 (${mLbl})`, align:'l', val: c => c.topGroupShare, render: c => c.topGroup ? `${c.topGroup} (${fmt(c.topGroupShare, 'pct', true)})` : '—'});
   cols.push({k:'primRatio', l:`首位度 (${mLbl})`, val: c => c.prim && Number.isFinite(c.prim.ratio) ? c.prim.ratio : NaN, render: c => c.prim && Number.isFinite(c.prim.ratio) ? fmt(c.prim.ratio, 'x1') + 'x' : '—'});
 
-  if(!cols.some(x => x.k === OV_TBL_SORT.k)) OV_TBL_SORT = {k:'u', dir:-1};
+  if(!cols.some(x => x.k === OV_TBL_SORT.k && !x.nosort)) OV_TBL_SORT = {k:'u', dir:-1};
   const card = h('section', {class:'card ov-ctbl-card'});
   const head = h('div', {class:'ov-ctbl-h'},
     h('h3', null, DS.cols.EUR ? `各国核心指标一览对比（${data.countries.length} 国 · ${mLbl}份额口径）` : `各国核心指标一览对比（${data.countries.length} 国）`),
@@ -1223,7 +1459,7 @@ function ovRenderCountryTable(data){
   const wrap = h('div', {class:'ov-ctbl-wrap'});
   const draw = () => {
     wrap.innerHTML = '';
-    const sc = cols.find(x => x.k === OV_TBL_SORT.k) || cols[1];
+    const sc = cols.find(x => x.k === OV_TBL_SORT.k && !x.nosort) || cols[1];
     const rows = data.countries.slice().sort((a, b) => {
       const va = sc.val(a), vb = sc.val(b);
       if(sc.text) return OV_TBL_SORT.dir * natCmp(String(va || ''), String(vb || ''));
@@ -1234,12 +1470,12 @@ function ovRenderCountryTable(data){
       return OV_TBL_SORT.dir * (va - vb);
     });
     const thead = h('thead', null, h('tr', null, ...cols.map(col => {
-      const active = col.k === OV_TBL_SORT.k;
+      const active = !col.nosort && col.k === OV_TBL_SORT.k;
       const arrow = active ? (OV_TBL_SORT.dir < 0 ? ' ↓' : ' ↑') : '';
       return h('th', {
-        class: (col.align === 'l' ? 'l ' : '') + (active ? 'on' : ''),
-        title: `按「${col.l}」排序`,
-        onclick: () => {
+        class: [col.align === 'l' ? 'l' : '', active ? 'on' : '', col.nosort ? 'nosort' : ''].filter(Boolean).join(' ') || null,
+        title: col.nosort ? `展示近 ${spkLen} 个月趋势微折线` : `按「${col.l}」排序`,
+        onclick: col.nosort ? null : () => {
           if(OV_TBL_SORT.k === col.k) OV_TBL_SORT.dir *= -1;
           else OV_TBL_SORT = {k: col.k, dir: col.text ? 1 : -1};
           draw();
@@ -1437,11 +1673,13 @@ function renderOverviewTab(){
   // 区域总览模式（多国）：各国核心指标一览对比表，可点击排序，点击任意国家行切入单国大盘
   const countryTbl = ovRenderCountryTable(data);
 
-  // 中部：4 张标准大盘诊断小图（2×2 Bento）
+  // 中部：集团战略四象限气泡图 + 4 张标准大盘诊断小图
   const stdHead = h('div', {class:'ov-sec-h'},
     h('h3', null, `${data.targetMkt === 'ALL' ? '区域' : data.targetMkt}核心诊断看板`),
-    h('span', {class:'note'}, '按所选国家/区域与期间实时计算 · 点右上角「↗ 深钻」可在分析页继续拆解'));
+    h('span', {class:'note'}, '按所选国家/区域与期间实时计算 · 点气泡或右上角「↗ 深钻」可在分析页继续拆解'));
   const stdGrid = h('div', {class:'ov-grid'});
+  const quadCard = ovRenderGroupQuadrantCard(data, T);
+  if(quadCard) stdGrid.append(quadCard);
   data.stdCharts.forEach(sc => {
     stdGrid.append(ovRenderMiniCard({
       title: sc.title,

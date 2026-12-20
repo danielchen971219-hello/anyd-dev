@@ -455,20 +455,23 @@ function normalizeEprelRecord(raw, mapper){
   return buildNormalizedEprelRecord(f, raw, mapper);
 }
 
-/* 针对欧盟 EPREL 官方大 CSV（如 57,548 行 × 196 列）的列索引直读快路径，跳过无关列、内存与耗时降 20× */
-function parseEprelCsvFast(text, mapper, opt){
-  const raw = String(text || '').replace(/^\uFEFF/, '');
-  const lines = raw.split(/\r?\n/);
-  let headIdx = -1;
-  for(let i = 0; i < lines.length; i++){
-    if(lines[i] && lines[i].trim()){ headIdx = i; break; }
+/* 针对欧盟 EPREL 官方大 CSV（如 57,548 行 × 196 列）的列索引直读快路径：indexOf('\n') 原地扫描避免 57k 行数组分配 */
+function prepareEprelCsvScan(raw, sep){
+  const len = raw.length;
+  let pos = 0, headLine = '', bodyStart = 0;
+  while(pos < len){
+    let nl = raw.indexOf('\n', pos);
+    if(nl < 0) nl = len;
+    let end = (nl > pos && raw.charCodeAt(nl - 1) === 13) ? nl - 1 : nl;
+    const line = raw.slice(pos, end);
+    pos = nl < len ? nl + 1 : len;
+    if(line && line.trim()){ headLine = line; bodyStart = pos; break; }
   }
-  if(headIdx < 0) return { records: [], skipped: 0, totalRaw: 0 };
-  const headLine = lines[headIdx];
-  const sep = (headLine.split(';').length > headLine.split(',').length) ? ';'
-    : (headLine.split('\t').length > headLine.split(',').length ? '\t' : ',');
-  const headers = parseCsvLineWithSep(headLine, sep);
-  const headerIndexMap = new Map(); // normKey -> [colIdx...]
+  if(!headLine) return null;
+  const effSep = sep || ((headLine.split(';').length > headLine.split(',').length) ? ';'
+    : (headLine.split('\t').length > headLine.split(',').length ? '\t' : ','));
+  const headers = parseCsvLineWithSep(headLine, effSep);
+  const headerIndexMap = new Map();
   headers.forEach((h, idx) => {
     const nk = normHeaderKey(h);
     if(!nk) return;
@@ -476,20 +479,15 @@ function parseEprelCsvFast(text, mapper, opt){
     if(arr) arr.push(idx);
     else headerIndexMap.set(nk, [idx]);
   });
-
-  // 为每个目标字段解析有序的候选列下标列表
   const fieldCols = {};
   for(const [field, aliases] of Object.entries(EPREL_FIELD_ALIASES)){
     const idxs = [];
     for(const a of aliases){
       const hit = headerIndexMap.get(normHeaderKey(a));
-      if(hit){
-        for(const ci of hit) if(!idxs.includes(ci)) idxs.push(ci);
-      }
+      if(hit) for(const ci of hit) if(!idxs.includes(ci)) idxs.push(ci);
     }
     fieldCols[field] = idxs;
   }
-  // 官方 CSV 平铺间室列（Compartments 1..6）仅在汇总容积列缺失时兜底
   const compCols = [];
   for(let n = 1; n <= 6; n++){
     const tArr = headerIndexMap.get(normHeaderKey(`Compartments ${n} - Compartment type`))
@@ -497,71 +495,120 @@ function parseEprelCsvFast(text, mapper, opt){
     const vArr = headerIndexMap.get(normHeaderKey(`Compartments ${n} - Compartment Volume (dm³ or l)`));
     if(tArr && vArr) compCols.push([tArr[0], vArr[0]]);
   }
+  return { bodyStart, sep: effSep, fieldCols, compCols };
+}
 
-  const pickVal = (vals, cols) => {
+function processEprelCsvLine(line, ctx, f, rawMeta, mapper, dedup){
+  const { sep, fieldCols, compCols } = ctx;
+  const vals = parseCsvLineWithSep(line, sep);
+  const pickVal = cols => {
     for(let k = 0; k < cols.length; k++){
       const v = vals[cols[k]];
       if(v !== undefined && v !== '') return v;
     }
     return undefined;
   };
+  const model = pickVal(fieldCols.model);
+  if(!model) return false;
+  f.model = model;
+  f.brand = pickVal(fieldCols.brand);
+  f.supplier = pickVal(fieldCols.supplier);
+  f.eprelId = pickVal(fieldCols.eprelId);
+  f.eec = pickVal(fieldCols.eec);
+  f.kwh = pickVal(fieldCols.kwh);
+  f.heightMm = pickVal(fieldCols.heightMm);
+  f.widthMm = pickVal(fieldCols.widthMm);
+  f.depthMm = pickVal(fieldCols.depthMm);
+  f.vol = pickVal(fieldCols.vol);
+  f.volFrozen = pickVal(fieldCols.volFrozen);
+  f.volFresh = pickVal(fieldCols.volFresh);
+  f.noise = pickVal(fieldCols.noise);
+  f.noiseClass = pickVal(fieldCols.noiseClass);
+  f.designType = pickVal(fieldCols.designType);
+  f.category = pickVal(fieldCols.category);
+  f.doors = pickVal(fieldCols.doors);
+  f.freezPos = pickVal(fieldCols.freezPos);
+  f.marketDate = pickVal(fieldCols.marketDate);
+  f.endDate = pickVal(fieldCols.endDate);
+  f.isWine = pickVal(fieldCols.isWine);
+  f.isLowNoise = pickVal(fieldCols.isLowNoise);
+  f.gtin = pickVal(fieldCols.gtin);
+  f.commercialName = pickVal(fieldCols.commercialName);
+  f.manualSeg = pickVal(fieldCols.manualSeg);
+  f.manualPrice = pickVal(fieldCols.manualPrice);
+  f.eprelUrl = pickVal(fieldCols.eprelUrl);
+  if(f.volFresh === undefined && f.volFrozen === undefined && compCols.length){
+    const comps = [];
+    for(let c = 0; c < compCols.length; c++){
+      const ct = vals[compCols[c][0]], cv = vals[compCols[c][1]];
+      if(ct || cv) comps.push({ compartmentType: ct, volume: cv });
+    }
+    f.comp = summarizeCompartments(comps);
+  }else{
+    f.comp = { volFresh: NaN, volFrozen: NaN, hasFreezer: null, types: [] };
+  }
+  const rec = buildNormalizedEprelRecord(f, rawMeta, mapper);
+  if(!rec) return false;
+  const key = rec.eprelId ? `id:${rec.eprelId}` : `mk:${normBrandKey(rec.brand)}:${rec.modelKey}`;
+  dedup.set(key, rec);
+  return true;
+}
 
+function parseEprelCsvFast(text, mapper, opt){
+  const raw = String(text || '').replace(/^\uFEFF/, '');
+  const ctx = prepareEprelCsvScan(raw);
+  if(!ctx) return { records: [], skipped: 0, totalRaw: 0 };
   const dedup = new Map();
   let skipped = 0, totalRaw = 0;
   const f = {};
   const srcOverride = opt && opt.source ? opt.source : '';
   const rawMeta = srcOverride ? { source: srcOverride } : null;
-
-  for(let i = headIdx + 1; i < lines.length; i++){
-    const line = lines[i];
+  const len = raw.length;
+  let pos = ctx.bodyStart;
+  while(pos < len){
+    let nl = raw.indexOf('\n', pos);
+    if(nl < 0) nl = len;
+    const end = (nl > pos && raw.charCodeAt(nl - 1) === 13) ? nl - 1 : nl;
+    const line = raw.slice(pos, end);
+    pos = nl < len ? nl + 1 : len;
     if(!line || !line.trim()) continue;
     totalRaw++;
-    const vals = parseCsvLineWithSep(line, sep);
-    const model = pickVal(vals, fieldCols.model);
-    if(!model){ skipped++; continue; }
-    f.model = model;
-    f.brand = pickVal(vals, fieldCols.brand);
-    f.supplier = pickVal(vals, fieldCols.supplier);
-    f.eprelId = pickVal(vals, fieldCols.eprelId);
-    f.eec = pickVal(vals, fieldCols.eec);
-    f.kwh = pickVal(vals, fieldCols.kwh);
-    f.heightMm = pickVal(vals, fieldCols.heightMm);
-    f.widthMm = pickVal(vals, fieldCols.widthMm);
-    f.depthMm = pickVal(vals, fieldCols.depthMm);
-    f.vol = pickVal(vals, fieldCols.vol);
-    f.volFrozen = pickVal(vals, fieldCols.volFrozen);
-    f.volFresh = pickVal(vals, fieldCols.volFresh);
-    f.noise = pickVal(vals, fieldCols.noise);
-    f.noiseClass = pickVal(vals, fieldCols.noiseClass);
-    f.designType = pickVal(vals, fieldCols.designType);
-    f.category = pickVal(vals, fieldCols.category);
-    f.doors = pickVal(vals, fieldCols.doors);
-    f.freezPos = pickVal(vals, fieldCols.freezPos);
-    f.marketDate = pickVal(vals, fieldCols.marketDate);
-    f.endDate = pickVal(vals, fieldCols.endDate);
-    f.isWine = pickVal(vals, fieldCols.isWine);
-    f.isLowNoise = pickVal(vals, fieldCols.isLowNoise);
-    f.gtin = pickVal(vals, fieldCols.gtin);
-    f.commercialName = pickVal(vals, fieldCols.commercialName);
-    f.manualSeg = pickVal(vals, fieldCols.manualSeg);
-    f.manualPrice = pickVal(vals, fieldCols.manualPrice);
-    f.eprelUrl = pickVal(vals, fieldCols.eprelUrl);
-    if(f.volFresh === undefined && f.volFrozen === undefined && compCols.length){
-      const comps = [];
-      for(let c = 0; c < compCols.length; c++){
-        const ct = vals[compCols[c][0]], cv = vals[compCols[c][1]];
-        if(ct || cv) comps.push({ compartmentType: ct, volume: cv });
-      }
-      f.comp = summarizeCompartments(comps);
-    }else{
-      f.comp = { volFresh: NaN, volFrozen: NaN, hasFreezer: null, types: [] };
-    }
-
-    const rec = buildNormalizedEprelRecord(f, rawMeta, mapper);
-    if(!rec){ skipped++; continue; }
-    const key = rec.eprelId ? `id:${rec.eprelId}` : `mk:${normBrandKey(rec.brand)}:${rec.modelKey}`;
-    dedup.set(key, rec);
+    if(!processEprelCsvLine(line, ctx, f, rawMeta, mapper, dedup)) skipped++;
   }
+  return { records: [...dedup.values()], skipped, totalRaw };
+}
+
+async function parseEprelCsvFastAsync(text, opt, onProgress){
+  const o = opt || {};
+  const mapper = o.mapper || buildGroupMapper(o.ruleset);
+  const raw = String(text || '').replace(/^\uFEFF/, '');
+  const ctx = prepareEprelCsvScan(raw);
+  if(!ctx) return { records: [], skipped: 0, totalRaw: 0 };
+  const dedup = new Map();
+  let skipped = 0, totalRaw = 0;
+  const f = {};
+  const srcOverride = o.source || '';
+  const rawMeta = srcOverride ? { source: srcOverride } : null;
+  const len = raw.length;
+  let pos = ctx.bodyStart;
+  let sliceT0 = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+  const nowMs = () => (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+  while(pos < len){
+    let nl = raw.indexOf('\n', pos);
+    if(nl < 0) nl = len;
+    const end = (nl > pos && raw.charCodeAt(nl - 1) === 13) ? nl - 1 : nl;
+    const line = raw.slice(pos, end);
+    pos = nl < len ? nl + 1 : len;
+    if(!line || !line.trim()) continue;
+    totalRaw++;
+    if(!processEprelCsvLine(line, ctx, f, rawMeta, mapper, dedup)) skipped++;
+    if((totalRaw & 511) === 0 && nowMs() - sliceT0 > 16){
+      if(onProgress) onProgress(pos, len, totalRaw);
+      await new Promise(r => setTimeout(r, 0));
+      sliceT0 = nowMs();
+    }
+  }
+  if(onProgress) onProgress(len, len, totalRaw);
   return { records: [...dedup.values()], skipped, totalRaw };
 }
 
@@ -1107,32 +1154,50 @@ function buildGfkModelIndex(ds, ruleset){
   const ymArr = ds.ym;
   let maxYm = 0, minYm = 999999;
 
-  for(let i = 0; i < ds.n; i++){
-    const model = M.labels[M.codes[i]];
-    if(!model || model === '(空)') continue;
-    const mk = normModelKey(model);
+  const mCodes=M.codes, mLabels=M.labels, mLen=mLabels.length;
+  const modelKeys=new Array(mLen), modelStems=new Array(mLen);
+  for(let j=0;j<mLen;j++){
+    const l=mLabels[j];
+    if(!l||l==='(空)'){ modelKeys[j]=''; modelStems[j]=''; }
+    else{ modelKeys[j]=normModelKey(l); modelStems[j]=stripVariantSuffix(l); }
+  }
+  const bCodes=B?B.codes:null, bLabels=B?B.labels:null;
+  const gCodes=G?G.codes:null, gLabels=G?G.labels:null;
+  const sCodes=S?S.codes:null, sLabels=S?S.labels:null;
+  const sgCodes=SG?SG.codes:null, sgLabels=SG?SG.labels:null;
+  const fbCodes=FB?FB.codes:null, fbLabels=FB?FB.labels:null;
+  const eecCodes=EEC?EEC.codes:null, eecLabels=EEC?EEC.labels:null;
+  const volVals=VOL&&VOL.kind==='num'?VOL.vals:null;
+  const wVals=W&&W.kind==='num'?W.vals:null;
+  const uVals=U?U.vals:null, eVals=E?E.vals:null, aVals=A?A.vals:null;
+  const mktCodes=MKT?MKT.codes:null, mktLabels=MKT?MKT.labels:null;
+  const n=ds.n;
+
+  for(let i = 0; i < n; i++){
+    const mc = mCodes[i];
+    const mk = modelKeys[mc];
     if(!mk) continue;
     const ym = ymArr ? ymArr[i] : 0;
     if(ym > maxYm) maxYm = ym;
     if(ym > 0 && ym < minYm) minYm = ym;
-    const u = U && Number.isFinite(U.vals[i]) ? U.vals[i] : 0;
-    const e = E && Number.isFinite(E.vals[i]) ? E.vals[i] : 0;
-    const aspRow = A && Number.isFinite(A.vals[i]) ? A.vals[i] : (u > 0 && e > 0 ? e / u : NaN);
+    const u = uVals && Number.isFinite(uVals[i]) ? uVals[i] : 0;
+    const e = eVals && Number.isFinite(eVals[i]) ? eVals[i] : 0;
+    const aspRow = aVals && Number.isFinite(aVals[i]) ? aVals[i] : (u > 0 && e > 0 ? e / u : NaN);
 
     let entry = exactMap.get(mk);
     if(!entry){
       entry = {
-        model,
+        model: mLabels[mc],
         modelKey: mk,
-        stemKey: stripVariantSuffix(model),
-        brand: B ? B.labels[B.codes[i]] : '',
-        group: G ? G.labels[G.codes[i]] : '',
-        seg: S ? S.labels[S.codes[i]] : '',
-        segg: SG ? SG.labels[SG.codes[i]] : '',
-        fb: FB ? FB.labels[FB.codes[i]] : '',
-        eec: EEC ? EEC.labels[EEC.codes[i]] : '',
-        vol: VOL && VOL.kind === 'num' && Number.isFinite(VOL.vals[i]) ? VOL.vals[i] : NaN,
-        width: W && W.kind === 'num' && Number.isFinite(W.vals[i]) ? W.vals[i] : NaN,
+        stemKey: modelStems[mc],
+        brand: bCodes ? bLabels[bCodes[i]] : '',
+        group: gCodes ? gLabels[gCodes[i]] : '',
+        seg: sCodes ? sLabels[sCodes[i]] : '',
+        segg: sgCodes ? sgLabels[sgCodes[i]] : '',
+        fb: fbCodes ? fbLabels[fbCodes[i]] : '',
+        eec: eecCodes ? eecLabels[eecCodes[i]] : '',
+        vol: volVals && Number.isFinite(volVals[i]) ? volVals[i] : NaN,
+        width: wVals && Number.isFinite(wVals[i]) ? wVals[i] : NaN,
         firstYm: ym || 999999,
         lastYm: ym || 0,
         u: 0,
@@ -1150,8 +1215,8 @@ function buildGfkModelIndex(ds, ruleset){
     }
     if(e > 0) entry.e += e;
     if(Number.isFinite(aspRow) && aspRow > 0){ entry.aspSum += aspRow; entry.aspN++; }
-    if(MKT){
-      const cn = MKT.labels[MKT.codes[i]];
+    if(mktCodes){
+      const cn = mktLabels[mktCodes[i]];
       if(cn && cn !== '(空)') entry.countries.add(cn);
     }
   }
@@ -1160,6 +1225,7 @@ function buildGfkModelIndex(ds, ruleset){
     if(entry.firstYm === 999999) entry.firstYm = entry.lastYm || 0;
     entry.asp = entry.u > 0 && entry.e > 0 ? Math.round(entry.e / entry.u) : (entry.aspN ? Math.round(entry.aspSum / entry.aspN) : null);
     entry.countriesArr = [...entry.countries];
+    entry.brandKey = normBrandKey(entry.brand);
     const sk = entry.stemKey;
     if(sk && sk.length >= 5){
       const list = stemMap.get(sk) || [];
@@ -1200,13 +1266,22 @@ function diffEprelAgainstGfk(records, ds, ruleset, prevStatuses){
   const leadByGroup = new Map();
   const nextStatuses = {};
 
-  const enriched = (records || []).map(raw => {
-    const rec = Object.assign({}, raw);
-    rec.group = mapper.mapBrand(rec.brand, rec.supplier);
-    rec.modelKey = normModelKey(rec.model);
-    rec.stemKey = stripVariantSuffix(rec.model);
+  const src = records || [];
+  const enriched = new Array(src.length);
+  const brandKeyCache = new Map();
+  const cachedBrandKey = b => {
+    const k = b || '';
+    let v = brandKeyCache.get(k);
+    if(v === undefined){ v = normBrandKey(k); brandKeyCache.set(k, v); }
+    return v;
+  };
+  for(let i = 0; i < src.length; i++){
+    const raw = src[i];
+    const group = mapper.mapBrand(raw.brand, raw.supplier);
+    const modelKey = raw.modelKey || normModelKey(raw.model);
+    const stemKey = raw.stemKey || stripVariantSuffix(raw.model);
 
-    const exact = idx.exactMap.get(rec.modelKey);
+    const exact = idx.exactMap.get(modelKey);
     let status = 'unlaunched';
     let match = null;
     let leadMonths = null;
@@ -1214,36 +1289,44 @@ function diffEprelAgainstGfk(records, ds, ruleset, prevStatuses){
     if(exact){
       status = 'landed';
       match = exact;
-      if(rec.marketYm && exact.firstYm){
-        const diff = ymDiffMonths(rec.marketYm, exact.firstYm);
+      if(raw.marketYm && exact.firstYm){
+        const diff = ymDiffMonths(raw.marketYm, exact.firstYm);
         if(diff != null && diff >= -6 && diff <= 36) leadMonths = diff;
       }
     }else{
       // 仅在同集团或同品牌内找系列变体，避免跨品牌误撞
-      const cand = (idx.stemMap.get(rec.stemKey) || []).filter(e =>
-        normBrandKey(e.brand) === normBrandKey(rec.brand) || (e.group && e.group === rec.group)
-      );
-      if(cand.length){
-        status = 'variant';
-        match = cand[0];
+      const sList = idx.stemMap.get(stemKey);
+      if(sList){
+        const bKey = cachedBrandKey(raw.brand);
+        for(let j = 0; j < sList.length; j++){
+          const e = sList[j];
+          if((e.brandKey || cachedBrandKey(e.brand)) === bKey || (e.group && e.group === group)){
+            status = 'variant';
+            match = e;
+            break;
+          }
+        }
       }
     }
 
-    const segInfo = exact && exact.seg && exact.seg !== '(空)' && !rec.manualSeg
+    const segInfo = exact && exact.seg && exact.seg !== '(空)' && !raw.manualSeg
       ? { seg: exact.seg, segg: exact.segg || guessSegGroup(exact.seg, ruleset), confidence: '高', reason: '来自 GfK 在售归类' }
-      : inferSegment(rec, ruleset);
+      : inferSegment(raw, ruleset);
 
-    const prevStatus = prev[rec.id];
+    const prevStatus = prev[raw.id];
     const newlyLanded = status === 'landed' && (prevStatus === 'unlaunched' || prevStatus === 'variant');
-    nextStatuses[rec.id] = status;
+    nextStatuses[raw.id] = status;
 
     if(status === 'landed' && leadMonths != null){
-      const arr = leadByGroup.get(rec.group) || [];
+      let arr = leadByGroup.get(group);
+      if(!arr){ arr = []; leadByGroup.set(group, arr); }
       arr.push(leadMonths);
-      leadByGroup.set(rec.group, arr);
     }
 
-    return Object.assign({}, rec, {
+    enriched[i] = Object.assign({}, raw, {
+      group,
+      modelKey,
+      stemKey,
       status,
       newlyLanded,
       seg: segInfo.seg,
@@ -1261,7 +1344,7 @@ function diffEprelAgainstGfk(records, ds, ruleset, prevStatuses){
         countries: match.countriesArr || [],
       } : null,
     });
-  });
+  }
 
   const leadStats = {};
   const allLeads = [];
@@ -1436,14 +1519,18 @@ function evaluateAlerts(diffResult, platforms, ds, ruleset, ruleCfg, opt){
       if(Number.isFinite(r.kwh)) st.kwhs.push(r.kwh);
       byBand.set(wb, st);
     }
+    for(const st of byBand.values()){
+      st.p90Vol = st.vols.length >= 4 ? percentile(st.vols, 0.9) : null;
+      st.p10Kwh = st.vols.length >= 4 ? percentile(st.kwhs, 0.1) : null;
+    }
     const hits = new Map();
     for(const p of unlaunchedPlatforms){
       if(p.group === our || p.group === 'other') continue;
       const wb = `${p.fb}|${widthBandOf(p.widthCm)}`;
       const st = byBand.get(wb);
       if(!st || st.vols.length < 4) continue;
-      const p90Vol = percentile(st.vols, 0.9);
-      const p10Kwh = percentile(st.kwhs, 0.1);
+      const p90Vol = st.p90Vol;
+      const p10Kwh = st.p10Kwh;
       const volBreak = Number.isFinite(p.vol) && p90Vol != null && p.vol >= p90Vol && p.vol >= 350;
       const kwhBreak = Number.isFinite(p.kwh) && p10Kwh != null && p.kwh <= p10Kwh && p.kwh > 0;
       if(!volBreak && !kwhBreak) continue;
@@ -2100,6 +2187,7 @@ const api = {
   parseCsvRows,
   normalizeEprelRecord,
   parseEprelPayload,
+  parseEprelCsvFastAsync,
   summarizeEprelCandidates,
   mergeEprelRecords,
   extractModelsFromHtml,

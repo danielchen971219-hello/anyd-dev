@@ -88,20 +88,21 @@ function inRuleRange(v,[lo,hi,includeMin,includeMax]){
 
 /* 返回 {labels, codes, glabels, gcodes, hits[规则序号→销量], hitRows} ；hits 最后一位 = 兜底 */
 function legacyClassifyRows(ds,rs){
-  const n=ds.n, C=ds.cols, rules=rs.rules||[], NR=rules.length;
+  const n=ds.n, C=ds.cols, rules=rs.rules||[], NR=rules.length, P=AnyDBinning.precision;
   const numCol=k=>{
     const c=C[k]; if(!c) return null;
-    if(c.kind==='num') return c.vals;
-    const lv=c.labels.map(l=>{ const m=String(l).match(/-?\d+(?:\.\d+)?/); return m?+m[0]:NaN; });
-    const out=new Float64Array(n); for(let i=0;i<n;i++) out[i]=lv[c.codes[i]]; return out;
+    const out=new Float64Array(n);
+    if(c.kind==='num'){ const vs=c.vals; for(let i=0;i<n;i++) out[i]=P(k,vs[i]); return out; }
+    const lv=c.labels.map(l=>{ const m=String(l).match(/-?\d+(?:\.\d+)?/); return m?P(k,+m[0]):NaN; });
+    const cc=c.codes; for(let i=0;i<n;i++) out[i]=lv[cc[i]]; return out;
   };
   const NUM={}; RULE_NUM.forEach(([k])=>NUM[k]=numCol(k));
-  // 文本条件预编译成「标签 code → 是否允许」
+  // 数值条件预计算精度并扁平化，文本条件预编译成「标签 code → 是否允许」
   const comp=rules.map(r=>{
     const nums=[], sets=[];
-    for(const [k] of RULE_NUM){ const b=r[k]; if(!b||(b[0]==null&&b[1]==null)) continue; nums.push([NUM[k],k,ruleRange(r,k)]); }
+    for(const [k] of RULE_NUM){ const b=r[k]; if(!b||(b[0]==null&&b[1]==null)) continue; const [lo,hi,incMin,incMax]=ruleRange(r,k); nums.push({V:NUM[k],lo,hi,incMin,incMax}); }
     for(const [k] of RULE_SET){ const v=r[k]; if(!v||!v.length) continue; const c=C[k]; const want=new Set(v.map(normTxt));
-      sets.push(c?[c.codes,Uint8Array.from(c.labels,l=>want.has(normTxt(l))?1:0)]:[null,null]); }
+      sets.push(c?{cc:c.codes,al:Uint8Array.from(c.labels,l=>want.has(normTxt(l))?1:0)}:{cc:null,al:null}); }
     return {nums,sets};
   });
   const labels=[], lmap=new Map(), glabels=[], gmap=new Map();
@@ -115,9 +116,13 @@ function legacyClassifyRows(ds,rs){
   for(let i=0;i<n;i++){
     let hit=-1;
     rule: for(let r=0;r<NR;r++){
-      const cr=comp[r];
-      for(let j=0;j<cr.nums.length;j++){ const [V,k,range]=cr.nums[j]; if(!V||!inRuleRange(AnyDBinning.precision(k,V[i]),range)) continue rule; }
-      for(let j=0;j<cr.sets.length;j++){ const [cc,al]=cr.sets[j]; if(!cc||!al[cc[i]]) continue rule; }
+      const cr=comp[r], nums=cr.nums, sets=cr.sets;
+      for(let j=0;j<nums.length;j++){
+        const cond=nums[j], V=cond.V; if(!V) continue rule;
+        const v=V[i];
+        if(!(v===v)||!(v>cond.lo||(cond.incMin&&v===cond.lo))||!(v<cond.hi||(cond.incMax&&v===cond.hi))) continue rule;
+      }
+      for(let j=0;j<sets.length;j++){ const s=sets[j]; if(!s.cc||!s.al[s.cc[i]]) continue rule; }
       hit=r; break;
     }
     if(hit<0){ codes[i]=FBc; gcodes[i]=FBg; } else { codes[i]=ruleCode[hit]; gcodes[i]=ruleG[hit]; }
@@ -128,7 +133,8 @@ function legacyClassifyRows(ds,rs){
 
 /* 3.4.1 分类检查：覆盖率、没覆盖的型号（按原因分组）、分界线附近的型号、规则顺序（同时符合多条 / 没命中），以及规则本身的空档。
    按型号统计（没有型号列时按记录，每个型号用第一条记录的属性），销量只算 > 0 的记录。 */
-function diagnoseRules(ds,rs){
+function diagnoseRules(ds,rs,opt){
+  const light=!!(opt&&opt.light);
   const n=ds.n, C=ds.cols, rules=rs.rules||[], NR=rules.length, U=C.UNITS?C.UNITS.vals:null, P=AnyDBinning.precision;
   const NUM={};
   for(const [k] of RULE_NUM){ const c=C[k]; if(!c){ NUM[k]=null; continue; }
@@ -171,8 +177,10 @@ function diagnoseRules(ds,rs){
     const why=g.missing.length?`${g.missing.join('、')}为空：带这些条件的规则都不会命中空值`:g.nearest>=0?`最接近第 ${g.nearest+1} 条「${label(g.nearest)}」，差在：`+g.fails.map(c=>c.num?`${c.l} ${fmtR(c.k,g.range[c.k])||nvText(a,c.k)} 不满足 ${c.need}`:`${c.l} ${a[c.k]||'（空）'} 不在 ${c.need}`).join('；'):'没有任何规则';
     return {where,why,nearest:g.nearest,models:g.models,units:g.units,unitShare:uT?g.units/uT:0,items:g.items}; });
   function nvText(a,k){ return k==='DOORS'&&Number.isFinite(a.DOORS)?String(a.DOORS):'（空）'; }
-  // 分界线附近：规则里出现的高度 / 宽度分界，统计正好等于、低 1 cm 以内、高 1 cm 以内的型号，以及它们归到的分类
+  // 分界线附近与规则空档仅在完整诊断面板展示，light 模式跳过
   const boundaries=[];
+  const gaps=[];
+  if(!light){
   for(const k of ['HEIGHT','WIDTH']){ if(!NUM[k]) continue; const l=k==='HEIGHT'?'高度':'宽度';
     const B=[...new Set(conds.flatMap(cs=>cs.filter(c=>c.k===k).flatMap(c=>[c.lo,c.hi])).filter(Number.isFinite))].sort((x,y)=>x-y);
     for(const b of B){ const z={eq:new Map(),below:new Map(),above:new Map()}, cnt={eq:0,below:0,above:0};
@@ -180,7 +188,6 @@ function diagnoseRules(ds,rs){
         cnt[side]++; const lab=m.hit>=0?label(m.hit):fbName; z[side].set(lab,(z[side].get(lab)||0)+1); }
       if(cnt.eq+cnt.below+cnt.above) boundaries.push({field:l,key:k,value:b,eq:cnt.eq,below:cnt.below,above:cnt.above,
         to:Object.fromEntries(['eq','below','above'].map(sd=>[sd,[...z[sd].entries()].sort((x,y)=>y[1]-x[1]).map(([lab,c])=>({label:lab,models:c}))]))}); } }
-  // 规则空档：用规则里的所有分界把 门数 × 高度 × 宽度 切成小格，只看数据里出现过的 F/B × 冷冻位置 组合；列出没有规则覆盖、目前也没有型号的格子
   const cuts=k=>{
     const B=[...new Set(conds.flatMap(cs=>cs.filter(c=>c.k===k).flatMap(c=>[c.lo,c.hi])).filter(Number.isFinite))].sort((x,y)=>x-y);
     const points=new Set(conds.flatMap(cs=>cs.filter(c=>c.num&&c.k===k).flatMap(c=>[c.range[2]?c.lo:null,c.range[3]?null:c.hi])).filter(Number.isFinite));
@@ -205,7 +212,6 @@ function diagnoseRules(ds,rs){
     if(Number.isFinite(hi))parts.push((includeMax?'≤':'<')+hi);
     return parts.length?parts.join(' ')+unit:'任意';
   };
-  const gaps=[];
   for(const o of seen.values()) for(let d=0;d<DI.length;d++){
     const free=[]; for(let hh=0;hh<HI.length;hh++) for(let w=0;w<WI.length;w++) if(!o.cells.has(d+','+hh+','+w)&&!covers(o.fb,o.fp,d,hh,w)) free.push([hh,w]);
     if(!free.length) continue;
@@ -214,6 +220,7 @@ function diagnoseRules(ds,rs){
     for(let hh=0;hh<HI.length;hh++){ const ws=free.filter(x=>x[0]===hh).map(x=>x[1]).sort((x,y)=>x-y); if(!ws.length) continue;
       const runs=[]; for(const w of ws){ const last=runs[runs.length-1]; if(last&&last[1]===w-1) last[1]=w; else runs.push([w,w]); }
       runs.forEach(([w0,w1])=>gaps.push(head+(HI.length>1?' · 高度 '+iText(HI[hh],' cm'):'')+' · 宽度 '+iText([WI[w0][0],WI[w1][1],WI[w0][2],WI[w1][3]],' cm'))); } }
+  }
   /* 3.11.0：高度 / 宽度没写下限的规则，会把尺寸为 0（多半是缺失）的型号也归进来；hitlist 原表要求 > 0 */
   const zeroSize=[];
   rules.forEach((_,r)=>conds[r].forEach(c=>{ if(!c.num||c.k==='DOORS'||c.lo!==-Infinity) return; let mo=0,un=0; for(const m of models){ if(m.hit!==r) continue; const v=nv(c.k,m.i); if(Number.isFinite(v)&&v<=0){ mo++; un+=m.u; } }

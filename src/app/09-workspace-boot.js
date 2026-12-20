@@ -35,7 +35,7 @@ function openColMapping(t){
         if(miss.length){ $('#cmMsg').textContent=`还没选出：${miss.join('、')}`; return; }
         if(dup.length){ $('#cmMsg').textContent=`这些字段选了不止一次：${dup.join('、')}`; return; }
         if($('#cmRemember').checked){ const all=ls.get('colmaps',{}); all[headerSig(rows[hr])]=map; ls.set('colmaps',all); }
-        $('#modal').hidden=true; resolve(applyColMap(rows,hr,map));
+        $('#modal').hidden=true; const outRows=applyColMap(rows,hr,map); Object.defineProperty(outRows,'_colMap',{value:{hr,map},enumerable:false}); resolve(outRows);
       };
     };
     draw(); $('#modal').hidden=false;
@@ -44,14 +44,27 @@ function openColMapping(t){
 /* 逐个检查表：认得的直接用；认不出的先看有没有记住的对应关系，没有就弹窗（脚本 / 智小能导入时不弹窗，直接跳过并说明） */
 async function resolveTables(tables,interactive){
   const out=[], notes=[], saved=ls.get('colmaps',{});
-  const dets=tables.map(t=>detectHeader(t.rows)), anyOk=dets.some(d=>d.ok);   // 已有认得的表时，其余认不出的（说明页、透视页等）直接跳过，不逐张弹窗
+  const headOf=t=>t.colSheet?t.colSheet.previewRows:t.rows;
+  const dets=tables.map(t=>detectTableHeader(t)), anyOk=dets.some(d=>d.ok);   // 已有认得的表时，其余认不出的（说明页、透视页等）直接跳过，不逐张弹窗
   for(const [ti,t] of tables.entries()){
     const det=dets[ti];
     if(det.ok){ out.push(t); continue; }
     if(det.need==='header'||det.need==='required'){
-      let hit=null; for(let r=0;r<Math.min(t.rows.length,10)&&!hit;r++){ const m=saved[headerSig(t.rows[r]||[])]; if(m) hit=applyColMap(t.rows,r,m); }
-      if(hit){ out.push({name:t.name,rows:hit}); notes.push(`「${t.name}」套用了上次记住的列对应关系`); continue; }
-      if(interactive&&!anyOk){ const rows=await pauseOperation(()=>openColMapping(t)); if(rows) out.push({name:t.name,rows}); continue; }
+      const hrRows=headOf(t)||[];
+      let hit=null; for(let r=0;r<Math.min(hrRows.length,10)&&!hit;r++){ const m=saved[headerSig(hrRows[r]||[])]; if(m) hit={hr:r,map:m}; }
+      if(hit){
+        out.push(t.colSheet?{name:t.name,colSheet:t.colSheet,colMap:hit}:{name:t.name,rows:applyColMap(t.rows,hit.hr,hit.map)});
+        notes.push(`「${t.name}」套用了上次记住的列对应关系`); continue;
+      }
+      if(interactive&&!anyOk){
+        const rows=await pauseOperation(()=>openColMapping(t.colSheet?{name:t.name,rows:hrRows}:t));
+        if(rows){
+          if(t.colSheet&&rows._colMap){
+            out.push({name:t.name,colSheet:t.colSheet,colMap:rows._colMap});
+          }else out.push({name:t.name,rows});
+        }
+        continue;
+      }
     }
     out.push(t);   // 交给 buildDataset 记录跳过原因
   }
@@ -143,7 +156,7 @@ async function templateWorkbook(){
   return wb;
 }
 const TPL_NAME='AnyD_GfK明细标准模板.xlsx';
-async function downloadTemplate(){ try{ const buf=XLSX.write(await templateWorkbook(),{type:'array',bookType:'xlsx'}); await exportOut('template',TPL_NAME,new Blob([buf],{type:XLSX_TYPE}),''); }catch(e){ alert(e.message); } }
+async function downloadTemplate(){ try{ const wb=await templateWorkbook(); const buf=XLSX.write(wb,{type:'array',bookType:'xlsx'}); await exportOut('template',TPL_NAME,new Blob([buf],{type:XLSX_TYPE}),''); }catch(e){ alert(e.message); } }
 
 /* 整批只读预检查：虚拟推演保存 / 改名 / 主题变更，不执行真实动作。 */
 async function validateBatch(commands){
@@ -224,7 +237,7 @@ async function validateBatch(commands){
 /* HTML 项目：主存储、队列、心跳与授权恢复。 */
 let WEB_SAVED_HANDLE=null,WEB_CONNECTING=false;
 const WEB_HANDLE_KEY=EMB?'anyd-html-export-dir-'+EMB.id:'anyd-html-v3-dir-'+NS;   // 2.9.0：按工作台位置各记各的文件夹
-function appSettings(){return {rulePolicy:RULE_POLICY?clone(RULE_POLICY):null,lib:clone(LIB),reports:clone(REPORTS),trash:clone(TRASH),lineups:clone(LINEUPS),lineupActive:LINEUP_ACTIVE,npd:typeof NPD!=='undefined'?clone(NPD):null,rulesets:clone(RULESETS),ruleset:RULESET&&RULESET.id,hideBuiltin:builtinHidden(),last:clone(STATE),market:CUR_MKT,unit:UNIT,btab:BT,reportSel:REPORT_SEL,boardFolder:BOARD_FOLDER,activeItem:ACTIVE_ITEM,tab:curTab(),importCheck:LAST_CHECK};}
+function appSettings(){return {rulePolicy:RULE_POLICY?clone(RULE_POLICY):null,lib:clone(LIB),reports:clone(REPORTS),trash:clone(TRASH),lineups:clone(LINEUPS),lineupActive:LINEUP_ACTIVE,npd:typeof npdPersistState==='function'?npdPersistState():(typeof NPD!=='undefined'?clone(NPD):null),rulesets:clone(RULESETS),ruleset:RULESET&&RULESET.id,hideBuiltin:builtinHidden(),last:clone(STATE),market:CUR_MKT,unit:UNIT,btab:BT,reportSel:REPORT_SEL,boardFolder:BOARD_FOLDER,activeItem:ACTIVE_ITEM,tab:curTab(),importCheck:LAST_CHECK};}
 /* 保存出错：任务队列先停住（已执行未保存的那一步留着待补存），轮询和心跳照常，心跳报 error。
    非冲突类错误自动重试 3 次（3、10、30 秒后）；冲突 / 写入权变化不自动重试，需要「重新载入已保存内容」。 */
 function webFault(e){if(!WEB)return;const w=WEB,msg=e.message||String(e);if(w.queue)w.queue.blocked=true;if(w.blocked&&w.error===msg)return;w.error=msg;w.blocked=true;w.save='error';updateLinkBtn();
@@ -236,17 +249,36 @@ async function webRetry(auto=false){const w=WEB;if(!w||!w.blocked&&!w.queue?.blo
  catch(e){w.blocked=true;w.error=before;webFault(e);if(!auto)throw e;}}
 function webDirty(data=false){if(!WEB||WEB.restoring)return;WEB.epoch++;if(data)WEB.dataEpoch=WEB.epoch;clearTimeout(WEB.saveTimer);if(WEB.save!=='error')WEB.save='dirty';if(!WEB.busy&&!REPORT_DEPTH&&!WEB.queue?.running)WEB.saveTimer=setTimeout(()=>webFlush().catch(webFault),800);updateFolderBtn();}
 function webSettings(){let cached={};if(!WEB){if(!EMB){for(const [k,v] of MEM){try{cached[k]=JSON.parse(v);}catch{}}}else for(let i=0;i<localStorage.length;i++){const k=localStorage.key(i);if(k.startsWith(LSP)){try{cached[k.slice(LSP.length)]=JSON.parse(localStorage.getItem(k));}catch{}}}}return Object.assign({},cached,WEB?.settings||{},appSettings());}
-function webSnapshot(){const s={settings:webSettings(),epoch:WEB.epoch};if(WEB.dataEpoch>WEB.dataSaved||!WEB.project.current.payload.dataset)s.data=encodeDataset(DS);return s;}
+function packCache(ds,packed){if(ds&&packed)Object.defineProperty(ds,'_packed',{value:packed,configurable:true,writable:true,enumerable:false});return packed;}
+function webSnapshot(){const s={settings:webSettings(),epoch:WEB.epoch};if(WEB.dataEpoch>WEB.dataSaved||!WEB.project.current.payload.dataset)s.data=DS?._packed||packCache(DS,encodeDataset(DS));return s;}
 function webSaved(p,s){if(!WEB)return;WEB.saved=Math.max(WEB.saved,s.epoch);if(s.data)WEB.dataSaved=Math.max(WEB.dataSaved,s.epoch);WEB.error='';WEB.retries=0;WEB.save=WEB.epoch>WEB.saved?'dirty':'saved';updateLinkBtn();}
 async function webFlush(force=false,retrying=false){const w=WEB;if(!w||w.restoring||w.busy||REPORT_DEPTH||(!force&&w.queue?.running))return;if(!retrying&&(w.blocked||w.queue?.blocked))throw new Error('项目保存异常，请在「工作文件夹」菜单里点「重新保存」');if(w.writing){await w.writing;return webFlush(force,retrying);}if(w.epoch<=w.saved&&w.dataEpoch<=w.dataSaved)return;const snapshot=webSnapshot();w.save='saving';updateFolderBtn();w.writing=w.project.commit(snapshot).then(p=>webSaved(p,snapshot));try{await w.writing;}finally{w.writing=null;}if(w.epoch>w.saved)return webFlush(force,retrying);}
 function webCacheSettings(settings){if(!EMB)return;for(const [k,v]of Object.entries(settings)){try{localStorage.setItem(LSP+k,JSON.stringify(v));}catch{}}}
-async function webRestore(settings,packed){const w=WEB;w.restoring=true;try{
+async function webRestore(settings,packed,preDecoded){const w=WEB;w.restoring=true;try{
  w.settings=clone(settings);RULE_POLICY=settings.rulePolicy?clone(settings.rulePolicy):null;webCacheSettings(settings);loadLib();loadReports();loadTrash();loadLineups();if(typeof loadNpd==='function')loadNpd();RULESETS=(settings.rulesets||[]).filter(rulesetValid);RULESET=activeRuleset();CUR_MKT=settings.market||'ALL';UNIT=settings.unit==='M'?'M':'auto';BT=settings.btab==='models'?'models':'table';BOARD_FOLDER=settings.boardFolder;REPORT_SEL=settings.reportSel||null;REPORT_LIVE=null;ACTIVE_ITEM=settings.activeItem||null;LAST_CHECK=settings.importCheck||null;
- if(packed){DS=decodePackedDataset(packed.meta,packed.bytes);prepare(DS);DATA_CONTENT_HASH=await AnyDVersion.data(packed.meta,packed.bytes);if(EMB)try{await idb.set(DSKEY,{n:DS.n,ym:DS.ym,cols:DS.cols,source:DS.source,report:DS.report});}catch{}}
- STATE=normCfg(settings.last||clone(DEFAULT));if(settings.theme)document.documentElement.dataset.theme=settings.theme;setLayout(settings.layout||'B');$('#rulesName').textContent=RULESET.name;afterDataChange();setBT(BT);updateReportCount();updateLineupCount();setTab(settings.tab==='overview'?'overview':settings.tab==='board'?'board':settings.tab==='report'?'report':settings.tab==='lineup'?'lineup':settings.tab==='npd'?'npd':'explore');
+ if(packed){DS=preDecoded||decodePackedDataset(packed.meta,packed.bytes);packCache(DS,packed);prepare(DS);DATA_CONTENT_HASH=await AnyDVersion.data(packed.meta,packed.bytes);if(EMB)idb.set(DSKEY,{n:DS.n,ym:DS.ym,cols:DS.cols,source:DS.source,report:DS.report}).catch(()=>{});}
+ const targetTab=settings.tab==='overview'?'overview':settings.tab==='board'?'board':settings.tab==='report'?'report':settings.tab==='lineup'?'lineup':settings.tab==='npd'?'npd':'explore';
+ STATE=normCfg(settings.last||clone(DEFAULT));if(settings.theme)document.documentElement.dataset.theme=settings.theme;setLayout(settings.layout||'B');$('#rulesName').textContent=RULESET.name;
+ $$('.tab').forEach(b=>b.classList.toggle('on',b.dataset.tab===targetTab));
+ $('#explore').hidden=targetTab!=='explore';$('#board').hidden=targetTab!=='board';$('#reportView').hidden=targetTab!=='report';$('#lineupView').hidden=targetTab!=='lineup';$('#overviewView').hidden=targetTab!=='overview';if($('#npdView'))$('#npdView').hidden=targetTab!=='npd';
+ afterDataChange();setBT(BT);updateReportCount();updateLineupCount();setTab(targetTab);
  w.saved=w.epoch;w.dataSaved=w.dataEpoch;
  }finally{w.restoring=false;}}
-function decodePackedDataset(meta,bytes){const n=meta.n;if(!Number.isInteger(n)||n<1||n>10000000)throw new Error('数据行数不正确');const buf=bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength),T={i32:Int32Array,i32n:Int32Array,f32:Float32Array,f64:Float64Array,Uint8Array,Uint16Array,Int32Array},view=(e,o)=>{if(!T[e])throw new Error('数据编码不正确');return new T[e](buf,o,n);};const ds={n,ym:Int32Array.from(view('i32',meta.ym.off)),cols:{},source:meta.source,report:meta.report};for(const[k,c]of Object.entries(meta.cols)){if(c.kind==='cat')ds.cols[k]={kind:'cat',header:c.header,labels:c.labels,codes:Int32Array.from(view(c.enc,c.off))};else ds.cols[k]={kind:'num',header:c.header,vals:Float64Array.from(view(c.enc,c.off),x=>c.enc==='i32n'&&x===-2147483648?NaN:x)};}decodeRaw(ds,meta,view);return ds;}
+function decodePackedDataset(meta,bytes){
+ const n=meta.n;if(!Number.isInteger(n)||n<1||n>10000000)throw new Error('数据行数不正确');
+ const aligned=(bytes.byteOffset&7)===0;
+ const buf=aligned?bytes.buffer:bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength);
+ const baseOff=aligned?bytes.byteOffset:0;
+ const T={i32:Int32Array,i32n:Int32Array,f32:Float32Array,f64:Float64Array,Uint8Array,Uint16Array,Int32Array};
+ const view=(e,o)=>{if(!T[e])throw new Error('数据编码不正确');return new T[e](buf,baseOff+o,n);};
+ const ymOut=new Int32Array(n);ymOut.set(view('i32',meta.ym.off));
+ const ds={n,ym:ymOut,cols:{},source:meta.source,report:meta.report};
+ for(const[k,c]of Object.entries(meta.cols)){
+  if(c.kind==='cat'){const codes=new Int32Array(n);codes.set(view(c.enc,c.off));ds.cols[k]={kind:'cat',header:c.header,labels:c.labels,codes};}
+  else{const v=view(c.enc,c.off),vals=new Float64Array(n);if(c.enc==='i32n'){for(let i=0;i<n;i++){const x=v[i];vals[i]=x===-2147483648?NaN:x;}}else vals.set(v);ds.cols[k]={kind:'num',header:c.header,vals};}
+ }
+ decodeRaw(ds,meta,view);return ds;
+}
 async function webExecute(c,t){const w=WEB;await webFlush(true);const before=webSettings(),beforeDS=DS,beforeHash=DATA_CONTENT_HASH;w.busy=true;clearTimeout(w.saveTimer);document.body.classList.add('html-task-running');
  try{
   if(t.dataSig&&t.dataSig!==dataSig()&&!['importData','setRuleset'].includes(c.action))throw new Error('数据或口径已改变，请核对后新建任务');
@@ -269,7 +301,7 @@ async function webConnectInner(dir,opt={}){
  if(WEB_CONNECTING)throw new Error('正在切换工作文件夹，请稍候');
  const old=WEB,oldIO=BRIDGE.io,oldSavedHandle=WEB_SAVED_HANDLE,oldDemo=DEMO,oldSample=SAMPLE_OK,oldStep=WELCOME_STEP,oldReady=old?.queue?.ready;
  let lease,w,oldSettings,oldData,oldCounters,oldPaused=false,sharedLease=false,activated=false,success=false;
- const demoSettings=!old?webSettings():null,demoData=!old?encodeDataset(DS):null;
+ const demoSettings=!old?webSettings():null,demoData=!old?(DS?._packed||(DS?packCache(DS,encodeDataset(DS)):null)):null;
  WEB_CONNECTING=true;document.body.classList.add('html-project-switching');if(old?.queue)old.queue.ready=false;
  try{
   if(old){await old.queue?.submitTail;webRequireIdle(old,true);if(await old.dir.isSameEntry(dir)){if(!opt.reload){if(opt.mode==='new')throw new Error('这是当前工作文件夹，请选择尚未建立 AnyD 项目的文件夹。');return;}sharedLease=true;}}
@@ -277,16 +309,17 @@ async function webConnectInner(dir,opt={}){
   if(opt.mode==='existing'&&fresh)throw new Error('这个文件夹尚未建立 AnyD 项目。请返回并选择「新建工作文件夹」。');
   if(opt.mode==='new'&&!fresh)throw new Error('这个文件夹已有 AnyD 项目。请使用「打开已有项目」，或选择其他文件夹新建。');
   operationStage(1,'加载「'+dir.name+'」的数据…');await tick();
-  const settings=fresh?null:await project.settings(),packed=fresh?null:await project.loadData();if(packed)decodePackedDataset(packed.meta,packed.bytes);
+  const [settings,packed]=fresh?[null,null]:await Promise.all([project.settings(),project.loadData()]);
+  const preDecoded=packed?decodePackedDataset(packed.meta,packed.bytes):null;
   const peer=await fs.json('AnyD联动/anyd_heartbeat.json');if(peer?.desktop&&!window.__ANYD_DESKTOP__?.isDesktop&&peer.status!=='offline'&&Date.now()-Date.parse(peer.at)<30000)throw new Error('桌面 App 正在使用这个工作文件夹，请先退出桌面版，或选择其他文件夹。');
   if(sharedLease){if(old.project.current.projectId!==project.current.projectId)throw new Error('磁盘上的项目编号已改变，请先关闭当前文件夹，再重新打开。');lease=old.lease;await lease.check();}
   else{lease=new R.WriterLease(fs,project.current.projectId,webToken(),webBrowserId());await lease.acquire();}
-  if(old){if(!opt.discardChanges)await webFlush(true);oldSettings=webSettings();oldData=encodeDataset(DS);oldCounters={saved:old.saved,dataSaved:old.dataSaved,save:old.save};oldPaused=true;await webPause(old);webRequireIdle(old,true);}
-  const copyData=fresh&&opt.copyData?encodeDataset(DS):null,embeddedSettings=fresh&&EMB?webSettings():null;project.guard=()=>lease.check();
+  if(old){if(!opt.discardChanges)await webFlush(true);oldSettings=webSettings();oldData=DS?._packed||packCache(DS,encodeDataset(DS));oldCounters={saved:old.saved,dataSaved:old.dataSaved,save:old.save};oldPaused=true;await webPause(old);webRequireIdle(old,true);}
+  const copyData=fresh&&opt.copyData?(DS?._packed||packCache(DS,encodeDataset(DS))):null,embeddedSettings=fresh&&EMB?webSettings():null;project.guard=()=>lease.check();
   w={dir,fs,project,lease,settings:{},epoch:0,saved:0,dataEpoch:0,dataSaved:0,busy:false,restoring:false,blocked:false,error:'',save:'saved',retries:0,tickErrors:0,linkError:'',lastPulse:0,stopped:false};WEB=w;activated=true;BRIDGE.dir=dir;BRIDGE.io=await dir.getDirectoryHandle(LINK_DIR,{create:true});clearTimeout(BRIDGE.curT);
   if(!EMB&&(fresh||!packed)){w.restoring=true;try{await resetFolderState();}finally{w.restoring=false;}}const initialSettings=embeddedSettings||webSettings();await project.persistInitial();
   operationStage(2,fresh?'建立新项目…':'恢复分类口径、看板和报告…');await tick();
-  if(!fresh)await webRestore(settings,packed);else{w.settings=initialSettings;if(copyData)await webRestore(initialSettings,copyData);w.epoch=1;w.dataEpoch=1;await webFlush();}
+  if(!fresh)await webRestore(settings,packed,preDecoded);else{w.settings=initialSettings;if(copyData)await webRestore(initialSettings,copyData);w.epoch=1;w.dataEpoch=1;await webFlush();}
   // 4.0：旧口径补上集团与价位段，保留分类规则和历史版本链；存储层照常验证下一版。
   if(!fresh&&RULE_POLICY&&(!RULE_POLICY.ruleset.groups||!RULE_POLICY.ruleset.priceBands)){
     const prev=clone(RULE_POLICY),rs=clone(prev.ruleset);
@@ -297,7 +330,7 @@ async function webConnectInner(dir,opt={}){
   }
   w.queue=new R.Queue(project,{execute:webExecute,preflight:webPreflight,onChange:webTaskChanged,onSaved:webSaved,onFault:webFault});await w.queue.init();
   operationStage(3,'保存连接状态并生成索引…');await tick();
-  await bWrite('anyd_info.json',window.AnyD.info());await bWrite('anyd_current.json',Object.assign({at:new Date().toISOString()},bridgeResult()));await webPulse(w);
+  await Promise.all([bWrite('anyd_info.json',window.AnyD.info()),bWrite('anyd_current.json',Object.assign({at:new Date().toISOString()},bridgeResult())),webPulse(w)]);
   if(old&&!sharedLease)await webRelease(old);
   WEB_SAVED_HANDLE=dir;ls.set('hasUsedFolder',true);try{if(window.__ANYD_DESKTOP__?.saveDirHandle)await window.__ANYD_DESKTOP__.saveDirHandle(WEB_HANDLE_KEY,dir);else await idb.set(WEB_HANDLE_KEY,dir);}catch{toast('已打开；当前浏览器无法记住文件夹，下次需重新选择。');}window.__ANYD_DESKTOP__?.notifyWorkspace?.(dir);
   DEMO=false;SAMPLE_OK=false;WELCOME_STEP=null;success=true;
@@ -540,25 +573,26 @@ function playIntro(replay=false){
  },1720);
 }
 function warmupDuringIntro(){
-  const yieldMs=ms=>new Promise(r=>setTimeout(r,ms));
+  const runIdle=fn=>typeof requestIdleCallback==='function'?requestIdleCallback(fn,{timeout:1500}):setTimeout(fn,120);
   const finishWarm=()=>{ setIntroStatus('SYSTEM READY · 工作台已就绪'); markIntroBootReady(); };
   setTimeout(async()=>{
     try{
-      setIntroStatus('预热数据签名与型号排名缓存…');
-      if(DS&&DS.n){
-        try{ const packed=encodeDataset(DS); DATA_CONTENT_HASH=await AnyDVersion.data(packed.meta,packed.bytes); }catch{}
-        await yieldMs(16);
-        try{ if(typeof modelRank==='function'&&STATE) modelRank(Object.assign({},STATE,{measure:'units'})); }catch{}
+      if(DS&&DS.n&&!DATA_CONTENT_HASH){
+        setIntroStatus('预热数据签名缓存…');
+        try{ const packed=DS._packed||packCache(DS,encodeDataset(DS)); DATA_CONTENT_HASH=await AnyDVersion.data(packed.meta,packed.bytes); }catch{}
       }
-      await yieldMs(16);
-      setIntroStatus('预热国家大盘地图与全维指标…');
-      try{ if(window.AnyDGeo&&window.echarts) AnyDGeo.ensureEchartsMap(window.echarts,'europe'); }catch{}
-      await yieldMs(16);
-      try{ if(typeof computeOverviewData==='function'&&DS&&DS.n) computeOverviewData(); }catch{}
-      await yieldMs(16);
-      setIntroStatus('预热离线 Excel 解析引擎…');
-      try{ if(typeof ensureXLSXSync==='function') ensureXLSXSync(); }catch{}
-    }finally{
+      finishWarm();
+      // 非首屏必需的缓存改为真正空闲时按需预热，且不再同步 eval 1MB SheetJS
+      runIdle(()=>{
+        try{ if(DS&&DS.n&&typeof modelRank==='function'&&STATE) modelRank(Object.assign({},STATE,{measure:'units'})); }catch{}
+        runIdle(()=>{
+          try{ if(window.AnyDGeo&&window.echarts) AnyDGeo.ensureEchartsMap(window.echarts,'europe'); }catch{}
+          runIdle(()=>{
+            try{ if(typeof computeOverviewData==='function'&&DS&&DS.n&&typeof OV_CACHE!=='undefined'&&!OV_CACHE) computeOverviewData(); }catch{}
+          });
+        });
+      });
+    }catch{
       finishWarm();
     }
   },0);
@@ -628,7 +662,6 @@ async function init(){
   if(typeof loadAppZoom==='function') loadAppZoom();
   setIntroStatus('载入分析库、报告与对阵模型…');
   loadLib(); loadReports(); updateReportCount(); loadTrash(); loadLineups(); if(typeof loadNpd==='function') loadNpd();
-  if(typeof loadModelPhotos==='function') loadModelPhotos().catch(()=>{});
   RULESETS=(v=>Array.isArray(v)?v.filter(rulesetValid):[])(ls.get('rulesets',[]));
   CUR_MKT=(v=>typeof v==='string'&&v?v:'ALL')(ls.get('market','ALL'));
   UNIT=ls.get('unit','auto')==='M'?'M':'auto';
@@ -695,6 +728,10 @@ async function init(){
   }
   syncWelcome();
   if(typeof syncTabIndicator==='function') requestAnimationFrame(()=>syncTabIndicator(true));
+  if(typeof loadModelPhotos==='function'){
+    if(typeof curActiveTab==='function'&&curActiveTab()==='lineup') loadModelPhotos().catch(()=>{});
+    else setTimeout(()=>{ try{ loadModelPhotos().catch(()=>{}); }catch{} },120);
+  }
   warmupDuringIntro();
 }
 window.GFK4={get chart(){return chart;},get DS(){return DS;},get STATE(){return STATE;},set STATE(v){ STATE=normCfg(v); schedule(); },get market(){return CUR_MKT;},set market(v){ setMarket(v); },
@@ -830,10 +867,26 @@ function openFormulaRuleEditor(rs,isNew,opt={}){
 
 
 function readTypedSheet(ws){
+ const data=Array.isArray(ws)?ws:(ws&&Array.isArray(ws['!data'])?ws['!data']:null);
+ if(data){
+  const rg=ws['!ref']?XLSX.utils.decode_range(ws['!ref']):{e:{r:data.length-1,c:0}};
+  const maxR=Math.max(rg.e.r,data.length-1),rows=new Array(maxR+1);
+  let maxC=rg.e.c;
+  for(let i=0;i<=maxR;i++){const dr=data[i];if(dr&&dr.length-1>maxC)maxC=dr.length-1;}
+  for(let i=0;i<=maxR;i++){
+   const dr=data[i],row=new Array(maxC+1);
+   for(let j=0;j<=maxC;j++){
+    const c=dr&&dr[j];
+    row[j]=!c||c.t==='z'?null:c.t==='e'?{error:c.w||String(c.v)}:c.f&&c.v===undefined?{error:'公式缺少缓存结果'}:c.v===undefined?null:c.v;
+   }
+   rows[i]=row;
+  }
+  return rows;
+ }
  const rg=XLSX.utils.decode_range(ws['!ref']||'A1'),rows=[];
  for(let i=0;i<=rg.e.r;i++){const row=[];for(let j=0;j<=rg.e.c;j++){const c=ws[XLSX.utils.encode_cell({r:i,c:j})];row.push(!c||c.t==='z'?null:c.t==='e'?{error:c.w||String(c.v)}:c.f&&c.v===undefined?{error:'公式缺少缓存结果'}:c.v===undefined?null:c.v);}rows.push(row);}return rows;
 }
-function decodeRaw(ds,meta,view){for(const[k,c]of Object.entries(meta.cols))if(c.raw)ds.cols[k].raw={labels:c.raw.labels,codes:Int32Array.from(view('i32',c.raw.off))};}
+function decodeRaw(ds,meta,view){for(const[k,c]of Object.entries(meta.cols))if(c.raw){const codes=new Int32Array(ds.n);codes.set(view('i32',c.raw.off));ds.cols[k].raw={labels:c.raw.labels,codes};}}
 /* 4.2：来源识别、逐行核对、解释以及协同草稿。 */
 function sourceLayout(wb,sheet){
  if(!wb.Sheets[sheet])throw Error('找不到来源工作表 '+sheet);const ws=wb.Sheets[sheet],rows=readTypedSheet(ws);

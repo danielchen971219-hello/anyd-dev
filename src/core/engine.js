@@ -248,38 +248,156 @@ function gfkRawTable(rows,fileName){
   if(!cc||!ym) return {error:`认不出${!cc?'国家':''}${!cc&&!ym?'和':''}${!ym?'月份':''}（标题：「${title}」）；请检查第一行标题或把文件名改成含国家和年月，如「GfK-Report 202610 France.xlsx」`};
   const header=rows[hr].map(h=>String(h==null?'':h).trim()), key=header.map(h=>{ const d=ALIAS.get(canon(h)); return d?d.k:null; });
   const iNo=canon(header[0])==='NO'?0:-1, iC=key.indexOf('CONSTR'), iU=key.indexOf('UNITS'), iE=key.indexOf('EUR'), hasFB=key.includes('FB'), hasASP=key.includes('ASP');
-  const keepC=header.map((_,i)=>i!==iNo);   // 「NO.」是 GfK 表里的行号，不带进数据
-  const out=[['国家','month',...header.filter((_,i)=>keepC[i]),...(hasFB?[]:['F/B']),...(hasASP?[]:['ASP'])]]; let dropped=0;
-  for(let r=hr+1;r<rows.length;r++){ const row=rows[r]||[]; if(row.every(x=>String(x==null?'':x).trim()==='')) continue;
+  const keepIdxs=[]; for(let i=0;i<header.length;i++) if(i!==iNo) keepIdxs.push(i);   // 「NO.」是 GfK 表里的行号，不带进数据
+  const kLen=keepIdxs.length, cLabel=GFK_CC[cc]||cc, outLen=2+kLen+(hasFB?0:1)+(hasASP?0:1);
+  const hdrOut=new Array(outLen); hdrOut[0]='国家'; hdrOut[1]='month';
+  for(let j=0;j<kLen;j++) hdrOut[2+j]=header[keepIdxs[j]];
+  let hPos=2+kLen; if(!hasFB) hdrOut[hPos++]='F/B'; if(!hasASP) hdrOut[hPos++]='ASP';
+  const out=[hdrOut]; let dropped=0;
+  for(let r=hr+1;r<rows.length;r++){
+    const row=rows[r]; if(!row||rowIsBlank(row)) continue;
     if(iNo>=0&&!Number.isFinite(pnum(row[iNo]))){ dropped++; continue; }   // 合计行
-    const vals=header.map((_,i)=>row[i]==null?null:row[i]), ex=[];
-    if(!hasFB){ const c=String(iC>=0?vals[iC]:'').trim().toUpperCase(); ex.push(/^FREE\s*STANDING/.test(c)?'FS':/^BUILT/.test(c)?'BI':''); }
-    if(!hasASP){ const u=pnum(vals[iU]), e=pnum(vals[iE]); ex.push(u>0&&Number.isFinite(e)?e/u:''); }
-    out.push([GFK_CC[cc]||cc,ym,...vals.filter((_,i)=>keepC[i]),...ex]); }
-  return {rows:out,country:cc,label:GFK_CC[cc]||cc,ym,dropped,title,derivedFB:!hasFB};
+    const rec=new Array(outLen); rec[0]=cLabel; rec[1]=ym;
+    for(let j=0;j<kLen;j++){ const v=row[keepIdxs[j]]; rec[2+j]=v==null?null:v; }
+    let p=2+kLen;
+    if(!hasFB){ const cv=iC>=0?row[iC]:''; const c=cv==null?'':String(cv).trim().toUpperCase(); rec[p++]=/^FREE\s*STANDING/.test(c)?'FS':/^BUILT/.test(c)?'BI':''; }
+    if(!hasASP){ const u=iU>=0?pnum(row[iU]):NaN, e=iE>=0?pnum(row[iE]):NaN; rec[p++]=u>0&&Number.isFinite(e)?e/u:''; }
+    out.push(rec);
+  }
+  return {rows:out,country:cc,label:cLabel,ym,dropped,title,derivedFB:!hasFB};
 }
 const MSEP='\u0001';
 const mktKeyOf=v=>{ const s=v==null?'':String(v).trim(); return s?s:EMPTY; };
 const dedupKey=(ym,mk)=>ym+MSEP+(mk==null?'':mk);
 const baseKeyOf=base=>{ const MC=base.cols.COUNTRY; return i=>dedupKey(base.ym[i],MC?mktKeyOf(MC.labels[MC.codes[i]]):null); };
+function rowIsBlank(row){
+  if(!row) return true;
+  for(let i=0;i<row.length;i++){
+    const x=row[i];
+    if(x!=null&&x!==''&&(typeof x!=='string'||x.trim()!=='')) return false;
+  }
+  return true;
+}
+function makeYmParser(){
+  const cache=new Map();
+  return v=>{
+    if(v==null) return 0;
+    const hit=cache.get(v);
+    if(hit!==undefined) return hit;
+    const ym=parseYM(v);
+    if(cache.size<20000) cache.set(v,ym);
+    return ym;
+  };
+}
 /* drop：4.0.0 累积导入时要被新文件替换的「月份 + 国家」，这些旧行不带进新数据 */
 function newBuilder(base,drop){
   const st={n:0,ym:[],cols:new Map(),months:new Set()};
   if(base){
-    const kOf=baseKeyOf(base), keep=[];
-    for(let i=0;i<base.n;i++){ const k=kOf(i); if(drop&&drop.has(k)) continue; keep.push(i); st.months.add(k); }
-    st.n=keep.length; st.ym=keep.map(i=>base.ym[i]);
-    for(const [k,c] of Object.entries(base.cols)){
-      if(c.kind==='cat') st.cols.set(k,{kind:'cat',header:c.header,labels:c.labels.slice(),dict:new Map(c.labels.map((l,i)=>[l,i])),codes:keep.map(i=>c.codes[i])});
-      else st.cols.set(k,{kind:'num',header:c.header,vals:keep.map(i=>c.vals[i])});
-      st.cols.get(k).raw={labels:c.raw?c.raw.labels.slice():[],codes:keep.map(i=>c.raw?c.raw.codes[i]:-2)};
+    const hasDrop=!!(drop&&drop.size), kOf=baseKeyOf(base), keep=[];
+    if(hasDrop){
+      for(let i=0;i<base.n;i++){ const k=kOf(i); if(drop.has(k)) continue; keep.push(i); st.months.add(k); }
+    }else{
+      for(let i=0;i<base.n;i++) st.months.add(kOf(i));
+    }
+    const copyAll=!hasDrop||keep.length===base.n;
+    if(copyAll){
+      st.n=base.n; st.ym=Array.from(base.ym);
+      for(const [k,c] of Object.entries(base.cols)){
+        if(c.kind==='cat') st.cols.set(k,{kind:'cat',header:c.header,labels:c.labels.slice(),dict:new Map(c.labels.map((l,i)=>[l,i])),codes:Array.from(c.codes)});
+        else st.cols.set(k,{kind:'num',header:c.header,vals:Array.from(c.vals)});
+        const colObj=st.cols.get(k);
+        if(c.raw) colObj.raw={labels:c.raw.labels.slice(),codes:Array.from(c.raw.codes)};
+        else { const rc=new Array(base.n); rc.fill(-2); colObj.raw={labels:[],codes:rc}; }
+      }
+    }else{
+      const kn=keep.length; st.n=kn;
+      const ym=new Array(kn); for(let j=0;j<kn;j++) ym[j]=base.ym[keep[j]]; st.ym=ym;
+      for(const [k,c] of Object.entries(base.cols)){
+        if(c.kind==='cat'){
+          const codes=new Array(kn), src=c.codes; for(let j=0;j<kn;j++) codes[j]=src[keep[j]];
+          st.cols.set(k,{kind:'cat',header:c.header,labels:c.labels.slice(),dict:new Map(c.labels.map((l,i)=>[l,i])),codes});
+        }else{
+          const vals=new Array(kn), src=c.vals; for(let j=0;j<kn;j++) vals[j]=src[keep[j]];
+          st.cols.set(k,{kind:'num',header:c.header,vals});
+        }
+        const rcodes=new Array(kn);
+        if(c.raw){ const rsrc=c.raw.codes; for(let j=0;j<kn;j++) rcodes[j]=rsrc[keep[j]]; st.cols.get(k).raw={labels:c.raw.labels.slice(),codes:rcodes}; }
+        else { rcodes.fill(-2); st.cols.get(k).raw={labels:[],codes:rcodes}; }
+      }
     }
   }
   return st;
 }
+/* 5.3.1+：列式表辅助（原生流式 OOXML Worker 零拷贝回传结构，避免 1,350 万个 JS cell 对象） */
+function colSheetCell(cs,cIdx,r){
+  const col=cs.cols[cIdx]; if(!col) return null;
+  const t=col.tags[r];
+  if(t===-1) return null;
+  if(t===-2) return col.nums?col.nums[r]:null;
+  if(t===-3) return true;
+  if(t===-4) return false;
+  if(t<=-10) return {error:(cs.errs&&cs.errs[-10-t])||'#ERR'};
+  return t<cs.sst.length?cs.sst[t]:cs.extraStrs[t-cs.sst.length];
+}
+function colSheetToRows(cs){
+  const nr=cs.nRows, nc=cs.nCols, out=new Array(nr);
+  for(let r=0;r<nr;r++){
+    const row=new Array(nc);
+    for(let c=0;c<nc;c++) row[c]=colSheetCell(cs,c,r);
+    out[r]=row;
+  }
+  return out;
+}
+function rowIsBlankCol(cs,r){
+  const cols=cs.cols;
+  for(let c=0;c<cols.length;c++){
+    const col=cols[c]; if(!col) continue;
+    const t=col.tags[r];
+    if(t===-1) continue;
+    if(t>=0){
+      const s=t<cs.sst.length?cs.sst[t]:cs.extraStrs[t-cs.sst.length];
+      if(s&&s.trim()!=='') return false;
+      continue;
+    }
+    return false;
+  }
+  return true;
+}
+function detectTableHeader(t){
+  if(!t) return {ok:false,reason:'空表'};
+  if(t.colSheet){
+    if(t.colMap){
+      const pv=t.colSheet.previewRows||[];
+      const hr=t.colMap.hr;
+      const baseRow=pv[hr]||[];
+      const header=baseRow.map((h,i)=>t.colMap.map[i]!=null?t.colMap.map[i]:String(h==null?'':h).trim());
+      const keys=header.map(h=>{ const d=ALIAS.get(canon(h)); return d?d.k:(h?'X:'+h:null); });
+      const seen=new Set(); keys.forEach((k,i)=>{ if(!k) return; if(seen.has(k)) keys[i]=null; else seen.add(k); });
+      const miss=[!keys.includes('MONTH')&&'月份（month）',!keys.includes('UNITS')&&'销量（SALES UNITS）'].filter(Boolean);
+      if(miss.length) return {ok:false,reason:`缺少必需的列：${miss.join('、')}`,need:'required',hr,header,keys};
+      return {ok:true,hr,header,keys};
+    }
+    return detectHeader(t.colSheet.previewRows);
+  }
+  return detectHeader(t.rows);
+}
 /* 4.0.0：累积导入前先看：每个文件会新增哪些「国家 × 月份」、哪些已有（会被新文件替换） */
-function tableKeys(t){ const det=detectHeader(t.rows); if(!det.ok) return null; const mi=det.keys.indexOf('MONTH'), ci=det.keys.indexOf('COUNTRY'), ks=new Set();
-  for(let r=det.hr+1;r<t.rows.length;r++){ const row=t.rows[r]; if(!row) continue; const ym=parseYM(row[mi]); if(ym) ks.add(dedupKey(ym,ci>=0?mktKeyOf(row[ci]):null)); } return ks; }
+function tableKeys(t){
+  const det=detectTableHeader(t); if(!det.ok) return null;
+  const mi=det.keys.indexOf('MONTH'), ci=det.keys.indexOf('COUNTRY'), ks=new Set(), ymP=makeYmParser();
+  if(t.colSheet){
+    const cs=t.colSheet, nR=cs.nRows, mCol=cs.cols[mi], cCol=ci>=0?cs.cols[ci]:null;
+    const sst=cs.sst, sstLen=sst.length, extra=cs.extraStrs;
+    const strAt=(col,r)=>{ const tag=col.tags[r]; return tag>=0?(tag<sstLen?sst[tag]:extra[tag-sstLen]):(tag===-2?col.nums[r]:null); };
+    for(let r=det.hr+1;r<nR;r++){
+      if(!mCol) continue;
+      const ym=ymP(strAt(mCol,r));
+      if(ym) ks.add(dedupKey(ym,cCol?mktKeyOf(strAt(cCol,r)):null));
+    }
+    return ks;
+  }
+  for(let r=det.hr+1;r<t.rows.length;r++){ const row=t.rows[r]; if(!row) continue; const ym=ymP(row[mi]); if(ym) ks.add(dedupKey(ym,ci>=0?mktKeyOf(row[ci]):null)); } return ks;
+}
 function previewImport(tables,base){
   const have=new Set(); if(base){ const kOf=baseKeyOf(base); for(let i=0;i<base.n;i++) have.add(kOf(i)); }
   const add=new Map(), repl=new Map(), bad=[], seen=new Set(), put=(m,k)=>{ const [ym,mk]=k.split(MSEP); const key=mk||'（无国家列）'; if(!m.has(key)) m.set(key,new Set()); m.get(key).add(+ym); };
@@ -290,13 +408,19 @@ function previewImport(tables,base){
 function pushV(c,v){
   AnyDRaw.push(c,v);
   if(c.kind==='num'){ c.vals.push(typeof v==='object'&&v!==null?NaN:AnyDRaw.numeric(v)); return; }
-  let s=v==null?'':String(v).trim(); if(!s) s=EMPTY;
+  let s=v==null?'':typeof v==='string'?v.trim():String(v).trim(); if(!s) s=EMPTY;
   let code=c.dict.get(s); if(code===undefined){ code=c.labels.length; c.labels.push(s); c.dict.set(s,code); }
   c.codes.push(code);
 }
 function addCol(st,k,kind,header){
-  const c=kind==='cat'?{kind,header,labels:[],dict:new Map(),codes:[]}:{kind,header,vals:[]};
-  for(let i=0;i<st.n;i++) pushV(c,null); st.cols.set(k,c); return c;
+  const n=st.n;
+  const r={labels:n?[null]:[],codes:n?new Array(n).fill(0):[],dict:n?new Map([[null,0]]):new Map()};
+  if(kind==='num'){
+    const c={kind,header,vals:n?new Array(n).fill(NaN):[],raw:r};
+    st.cols.set(k,c); return c;
+  }
+  const c={kind,header,labels:n?[EMPTY]:[],dict:n?new Map([[EMPTY,0]]):new Map(),codes:n?new Array(n).fill(0):[],raw:r};
+  st.cols.set(k,c); return c;
 }
 /* 在前 30 行里找表头：命中 ≥3 个已知列名的第一行；并检查必须有的「月份」「销量」 */
 function detectHeader(rows){
@@ -311,14 +435,248 @@ function detectHeader(rows){
   if(miss.length) return {ok:false,reason:`缺少必需的列：${miss.join('、')}`,need:'required',hr,header,keys};
   return {ok:true,hr,header,keys};
 }
-function buildDataset(tables,base,source,opt){
+function prepBuildState(tables,base,opt){
   let drop=null;   // 4.0.0：opt.replace —— 新文件里的「国家 + 月份」替换旧数据
   if(opt&&opt.replace&&base){ drop=new Set(); for(const t of tables){ const ks=tableKeys(t); if(ks) ks.forEach(k=>drop.add(k)); } }
   const st=newBuilder(base,drop);
   const report=base?clone(base.report):{files:[],skipped:[]};
   if(drop&&base){ const kOf=baseKeyOf(base), had=new Set(); for(let i=0;i<base.n;i++){ const k=kOf(i); if(drop.has(k)) had.add(k); }
     if(had.size) (report.replaced=report.replaced||[]).push({at:new Date().toISOString(),keys:[...had].map(k=>{ const [ym,mk]=k.split(MSEP); return {market:mk||'',ym:+ym}; }),rows:base.n-st.n}); }
+  return {st,report};
+}
+function finalizeBuildState(st,source,report){
+  if(!st.n) throw new Error(report.skipped.join('\n')||'没有读到有效的数据行');
+  const out={n:st.n,ym:st.ym instanceof Int32Array?st.ym:new Int32Array(st.ym),cols:{},source,report};
+  for(const [k,c] of st.cols){
+    out.cols[k]=c.kind==='cat'?{kind:'cat',header:c.header,labels:c.labels,codes:c.codes instanceof Int32Array?c.codes:new Int32Array(c.codes)}:{kind:'num',header:c.header,vals:c.vals instanceof Float64Array?c.vals:new Float64Array(c.vals)};
+    if(c.raw)out.cols[k].raw={labels:c.raw.labels,codes:c.raw.codes instanceof Int32Array?c.raw.codes:new Int32Array(c.raw.codes)};
+  }
+  return out;
+}
+function prepTableCols(st,header,keys,data){
+  const pCols=[], pIdxs=[], unknown=[], presentSet=new Set();
+  for(let i=0;i<keys.length;i++){
+    const k=keys[i]; if(!k||k==='MONTH') continue;
+    let c=st.cols.get(k);
+    if(!c){
+      let kind;
+      const def=ALIAS.get(canon(header[i]));
+      if(def) kind=def.t==='num'?'num':'cat';
+      else{
+        const sample=[]; for(let r=0;r<data.length&&sample.length<400;r++){ const v=data[r][1][i]; if(v!=null&&String(v).trim()!=='') sample.push(v); }
+        const ok=sample.filter(v=>Number.isFinite(pnum(v))).length;
+        kind=sample.length&&ok/sample.length>=0.9?'num':'cat'; unknown.push(header[i]);
+      }
+      c=addCol(st,k,kind,header[i]);
+    }
+    pCols.push(c); pIdxs.push(i); presentSet.add(c);
+  }
+  const aCols=[]; for(const c of st.cols.values()) if(!presentSet.has(c)) aCols.push(c);
+  return {pCols,pIdxs,aCols,unknown};
+}
+function ensureRawDict(c){
+  const r=c.raw||(c.raw={labels:[],codes:[]});
+  if(!r.dict){r.dict=new Map();for(let i=0;i<r.labels.length;i++){const x=r.labels[i];if(x===null||typeof x!=='object')r.dict.set(x,i);}}
+  return r;
+}
+function internRawPrim(r,v){
+  let code=r.dict.get(v);
+  if(code===undefined){code=r.labels.length;r.labels.push(v);r.dict.set(v,code);}
+  return code;
+}
+function prepTableColsCol(st,header,keys,cs,keepRows){
+  const pCols=[], pIdxs=[], unknown=[], presentSet=new Set();
+  for(let i=0;i<keys.length;i++){
+    const k=keys[i]; if(!k||k==='MONTH') continue;
+    let c=st.cols.get(k);
+    if(!c){
+      let kind;
+      const def=ALIAS.get(canon(header[i]));
+      if(def) kind=def.t==='num'?'num':'cat';
+      else{
+        const sample=[];
+        for(let j=0;j<keepRows.length&&sample.length<400;j++){
+          const v=colSheetCell(cs,i,keepRows[j]);
+          if(v!=null&&String(v).trim()!=='') sample.push(v);
+        }
+        const ok=sample.filter(v=>Number.isFinite(pnum(v))).length;
+        kind=sample.length&&ok/sample.length>=0.9?'num':'cat'; unknown.push(header[i]);
+      }
+      c=addCol(st,k,kind,header[i]);
+    }
+    pCols.push(c); pIdxs.push(i); presentSet.add(c);
+  }
+  const aCols=[]; for(const c of st.cols.values()) if(!presentSet.has(c)) aCols.push(c);
+  return {pCols,pIdxs,aCols,unknown};
+}
+function ingestColColumn(c,cs,srcIdx,keepRows,added,baseN){
+  const sc=cs.cols[srcIdx], tags=sc?sc.tags:null, nums=sc?sc.nums:null;
+  const sst=cs.sst, sstLen=sst.length, extra=cs.extraStrs, errs=cs.errs, dictLen=sstLen+extra.length;
+  const rObj=ensureRawDict(c), nullRawCode=internRawPrim(rObj,null);
+  const rCodes=rObj.codes;
+  if(rCodes.length<baseN+added) rCodes.length=baseN+added;
+  if(c.kind==='cat'){
+    const codes=c.codes;
+    if(codes.length<baseN+added) codes.length=baseN+added;
+    let nullCatCode=c.dict.get(EMPTY);
+    if(nullCatCode===undefined){nullCatCode=c.labels.length;c.labels.push(EMPTY);c.dict.set(EMPTY,nullCatCode);}
+    if(!tags){
+      for(let k=0;k<added;k++){codes[baseN+k]=nullCatCode;rCodes[baseN+k]=nullRawCode;}
+      return;
+    }
+    const catMap=new Int32Array(dictLen); catMap.fill(-1);
+    const rawMap=new Int32Array(dictLen); rawMap.fill(-1);
+    const cDict=c.dict, cLabels=c.labels;
+    for(let k=0;k<added;k++){
+      const r=keepRows[k], tag=tags[r];
+      if(tag===-1){codes[baseN+k]=nullCatCode;rCodes[baseN+k]=nullRawCode;}
+      else if(tag>=0){
+        let cc=catMap[tag];
+        if(cc===-1){
+          const sv=tag<sstLen?sst[tag]:extra[tag-sstLen];
+          let tr=sv.trim(); if(!tr) tr=EMPTY;
+          cc=cDict.get(tr);
+          if(cc===undefined){cc=cLabels.length;cLabels.push(tr);cDict.set(tr,cc);}
+          catMap[tag]=cc;
+          rawMap[tag]=internRawPrim(rObj,sv);
+        }
+        codes[baseN+k]=cc; rCodes[baseN+k]=rawMap[tag];
+      }else{
+        const v=tag===-2?(nums?nums[r]:null):(tag===-3?true:(tag===-4?false:{error:(errs&&errs[-10-tag])||'#ERR'}));
+        let rc;
+        if(v===null||typeof v==='number'&&v!==v) rc=nullRawCode;
+        else if(typeof v==='object'){
+          if(!rObj.objDict){rObj.objDict=new Map();for(let q=0;q<rObj.labels.length;q++){const x=rObj.labels[q];if(x!==null&&typeof x==='object')rObj.objDict.set(JSON.stringify(x),q);}}
+          const ok=JSON.stringify(v); rc=rObj.objDict.get(ok);
+          if(rc===undefined){rc=rObj.labels.length;rObj.labels.push(v);rObj.objDict.set(ok,rc);}
+        }else rc=internRawPrim(rObj,v);
+        let s=v==null?'':String(v).trim(); if(!s) s=EMPTY;
+        let cc=cDict.get(s); if(cc===undefined){cc=cLabels.length;cLabels.push(s);cDict.set(s,cc);}
+        codes[baseN+k]=cc; rCodes[baseN+k]=rc;
+      }
+    }
+    return;
+  }
+  // Numeric column fast path
+  const vals=c.vals;
+  if(vals.length<baseN+added) vals.length=baseN+added;
+  if(!tags){
+    for(let k=0;k<added;k++){vals[baseN+k]=NaN;rCodes[baseN+k]=nullRawCode;}
+    return;
+  }
+  const strSeen=new Uint8Array(dictLen), strNum=new Float64Array(dictLen), strRaw=new Int32Array(dictLen);
+  for(let k=0;k<added;k++){
+    const r=keepRows[k], tag=tags[r];
+    if(tag===-2){
+      const v=nums?nums[r]:NaN;
+      if(v===v){vals[baseN+k]=v;rCodes[baseN+k]=-1;}
+      else{vals[baseN+k]=NaN;rCodes[baseN+k]=nullRawCode;}
+    }else if(tag===-1){
+      vals[baseN+k]=NaN;rCodes[baseN+k]=nullRawCode;
+    }else if(tag>=0){
+      if(!strSeen[tag]){
+        const sv=tag<sstLen?sst[tag]:extra[tag-sstLen];
+        strNum[tag]=AnyDRaw.numeric(sv);
+        strRaw[tag]=internRawPrim(rObj,sv);
+        strSeen[tag]=1;
+      }
+      vals[baseN+k]=strNum[tag];rCodes[baseN+k]=strRaw[tag];
+    }else if(tag===-3||tag===-4){
+      const b=tag===-3;
+      vals[baseN+k]=AnyDRaw.numeric(b);
+      rCodes[baseN+k]=internRawPrim(rObj,b);
+    }else{
+      const ev={error:(errs&&errs[-10-tag])||'#ERR'};
+      if(!rObj.objDict){rObj.objDict=new Map();for(let q=0;q<rObj.labels.length;q++){const x=rObj.labels[q];if(x!==null&&typeof x==='object')rObj.objDict.set(JSON.stringify(x),q);}}
+      const ok=JSON.stringify(ev); let rc=rObj.objDict.get(ok);
+      if(rc===undefined){rc=rObj.labels.length;rObj.labels.push(ev);rObj.objDict.set(ok,rc);}
+      vals[baseN+k]=NaN;rCodes[baseN+k]=rc;
+    }
+  }
+}
+function fillAbsentCol(c,added,baseN){
+  const rObj=ensureRawDict(c), nullRawCode=internRawPrim(rObj,null);
+  const rCodes=rObj.codes;
+  if(rCodes.length<baseN+added) rCodes.length=baseN+added;
+  if(c.kind==='cat'){
+    let nullCatCode=c.dict.get(EMPTY);
+    if(nullCatCode===undefined){nullCatCode=c.labels.length;c.labels.push(EMPTY);c.dict.set(EMPTY,nullCatCode);}
+    const codes=c.codes; if(codes.length<baseN+added) codes.length=baseN+added;
+    for(let k=0;k<added;k++){codes[baseN+k]=nullCatCode;rCodes[baseN+k]=nullRawCode;}
+  }else{
+    const vals=c.vals; if(vals.length<baseN+added) vals.length=baseN+added;
+    for(let k=0;k<added;k++){vals[baseN+k]=NaN;rCodes[baseN+k]=nullRawCode;}
+  }
+}
+function scanColSheetRows(cs,hr,mi,ci,ymP){
+  const nR=cs.nRows, mCol=cs.cols[mi], cCol=ci>=0?cs.cols[ci]:null;
+  const sst=cs.sst, sstLen=sst.length, extra=cs.extraStrs;
+  const validRows=[], validYms=[], rkeys=[];
+  let badMonth=0, badSample=null;
+  for(let r=hr+1;r<nR;r++){
+    let mv=null;
+    if(mCol){
+      const mt=mCol.tags[r];
+      if(mt===-2) mv=mCol.nums?mCol.nums[r]:null;
+      else if(mt>=0) mv=mt<sstLen?sst[mt]:extra[mt-sstLen];
+      else if(mt===-1){ if(rowIsBlankCol(cs,r)) continue; badMonth++; continue; }
+      else mv=colSheetCell(cs,mi,r);
+    }else if(rowIsBlankCol(cs,r)) continue;
+    const ym=ymP(mv);
+    if(ym){
+      validRows.push(r); validYms.push(ym);
+      let cv=null;
+      if(cCol){
+        const ct=cCol.tags[r];
+        if(ct>=0) cv=ct<sstLen?sst[ct]:extra[ct-sstLen];
+        else if(ct===-2) cv=cCol.nums?cCol.nums[r]:null;
+      }
+      rkeys.push(dedupKey(ym,cCol?mktKeyOf(cv):null));
+    }else{
+      if(rowIsBlankCol(cs,r)) continue;
+      badMonth++;
+      if(badSample==null&&mv!=null){ const s=String(mv).trim(); if(s) badSample=s; }
+    }
+  }
+  return {validRows,validYms,rkeys,badMonth,badSample};
+}
+function buildDataset(tables,base,source,opt){
+  const {st,report}=prepBuildState(tables,base,opt), ymP=makeYmParser();
   for(const t of tables){
+    if(t.colSheet){
+      const cs=t.colSheet;
+      if(!cs.nRows){ report.skipped.push(`${t.name}：空表`); continue; }
+      const det=detectTableHeader(t);
+      if(!det.ok){ report.skipped.push(`${t.name}：${det.reason}`); continue; }
+      const {hr,header,keys}=det;
+      const mi=keys.indexOf('MONTH'), ci=keys.indexOf('COUNTRY');
+      const {validRows,validYms,rkeys,badMonth,badSample}=scanColSheetRows(cs,hr,mi,ci,ymP);
+      if(!validRows.length){ report.skipped.push(`${t.name}：月份那一列的值认不出来${badSample?`（例：「${badSample}」）`:''}，应为 202501、2025-01 这类年月`); continue; }
+      const fresh=new Set();
+      for(let j=0;j<rkeys.length;j++) if(!st.months.has(rkeys[j])) fresh.add(rkeys[j]);
+      if(!fresh.size){
+        const mkts=[...new Set(validRows.map(r=>ci>=0?mktKeyOf(colSheetCell(cs,ci,r)):'（无国家列）'))];
+        const tM=[...new Set(validYms)].sort((a,b)=>a-b);
+        report.skipped.push(`${t.name}：市场 ${mkts.join('、')} 的 ${tM.length?ymText(tM[0])+'–'+ymText(tM[tM.length-1]):'全部'} 数据已载入过，已跳过（同市场同月不重复计算）`);
+        continue;
+      }
+      const keepRows=[]; const mktSet=new Set();
+      for(let j=0;j<validRows.length;j++){
+        if(!fresh.has(rkeys[j])) continue;
+        keepRows.push(validRows[j]); st.ym.push(validYms[j]);
+        mktSet.add(ci>=0?mktKeyOf(colSheetCell(cs,ci,validRows[j])):'（无国家列）');
+      }
+      const added=keepRows.length, baseN=st.n;
+      const {pCols,pIdxs,aCols,unknown}=prepTableColsCol(st,header,keys,cs,keepRows);
+      for(let p=0;p<pCols.length;p++) ingestColColumn(pCols[p],cs,pIdxs[p],keepRows,added,baseN);
+      for(let a=0;a<aCols.length;a++) fillAbsentCol(aCols[a],added,baseN);
+      st.n+=added;
+      fresh.forEach(k=>st.months.add(k));
+      const missing=DEFS.filter(d=>d.t!=='month'&&!keys.includes(d.k)).map(d=>d.a[0]);
+      const fms=[...new Set([...fresh].map(k=>+k.slice(0,k.indexOf(MSEP))))].sort((a,b)=>a-b);
+      report.files.push({name:t.name,rows:added,from:fms[0],to:fms[fms.length-1],months:fms.length,cols:header.filter(Boolean).length,unknown,missing,dropped:validRows.length-added,markets:[...mktSet],badMonth,badSample});
+      continue;
+    }
     const rows=t.rows;
     if(!rows||!rows.length){ report.skipped.push(`${t.name}：空表`); continue; }
     const det=detectHeader(rows);
@@ -326,57 +684,135 @@ function buildDataset(tables,base,source,opt){
     const {hr,header,keys}=det;
     const mi=keys.indexOf('MONTH'), ci=keys.indexOf('COUNTRY');
     const data=[]; let badMonth=0, badSample=null;
-    for(let r=hr+1;r<rows.length;r++){ const row=rows[r]; if(!row||row.length<3||row.every(x=>String(x==null?'':x).trim()==='')) continue; const ym=parseYM(row[mi]); if(ym) data.push([ym,row]); else { badMonth++; if(badSample==null&&String(row[mi]==null?'':row[mi]).trim()) badSample=String(row[mi]).trim(); } }
+    for(let r=hr+1;r<rows.length;r++){ const row=rows[r]; if(!row||row.length<3||rowIsBlank(row)) continue; const ym=ymP(row[mi]); if(ym) data.push([ym,row]); else { badMonth++; if(badSample==null&&String(row[mi]==null?'':row[mi]).trim()) badSample=String(row[mi]).trim(); } }
     if(!data.length){ report.skipped.push(`${t.name}：月份那一列的值认不出来${badSample?`（例：「${badSample}」）`:''}，应为 202501、2025-01 这类年月`); continue; }
-    const rkeys=data.map(d=>dedupKey(d[0],ci>=0?mktKeyOf(d[1][ci]):null));
-    const fresh=new Set(rkeys.filter(k=>!st.months.has(k)));
+    const rkeys=new Array(data.length), fresh=new Set();
+    for(let j=0;j<data.length;j++){ const rk=dedupKey(data[j][0],ci>=0?mktKeyOf(data[j][1][ci]):null); rkeys[j]=rk; if(!st.months.has(rk)) fresh.add(rk); }
     if(!fresh.size){
       const mkts=[...new Set(data.map(d=>ci>=0?mktKeyOf(d[1][ci]):'（无国家列）'))];
       const tM=[...new Set(data.map(d=>d[0]))].sort((a,b)=>a-b);
       report.skipped.push(`${t.name}：市场 ${mkts.join('、')} 的 ${tM.length?ymText(tM[0])+'–'+ymText(tM[tM.length-1]):'全部'} 数据已载入过，已跳过（同市场同月不重复计算）`);
       continue;
     }
-    const present=[], unknown=[];
-    keys.forEach((k,i)=>{
-      if(!k||k==='MONTH') return;
-      let c=st.cols.get(k);
-      if(!c){
-        let kind;
-        const def=ALIAS.get(canon(header[i]));
-        if(def) kind=def.t==='num'?'num':'cat';
-        else{
-          const sample=[]; for(let r=0;r<data.length&&sample.length<400;r++){ const v=data[r][1][i]; if(v!=null&&String(v).trim()!=='') sample.push(v); }
-          const ok=sample.filter(v=>Number.isFinite(pnum(v))).length;
-          kind=sample.length&&ok/sample.length>=0.9?'num':'cat'; unknown.push(header[i]);
-        }
-        c=addCol(st,k,kind,header[i]);
-      }
-      present.push([c,i]);
-    });
-    const presentSet=new Set(present.map(p=>p[0]));
-    const absent=[...st.cols.values()].filter(c=>!presentSet.has(c));
+    const {pCols,pIdxs,aCols,unknown}=prepTableCols(st,header,keys,data);
+    const pLen=pCols.length, aLen=aCols.length, ymArr=st.ym;
     let added=0;
     for(let j=0;j<data.length;j++){
       if(!fresh.has(rkeys[j])) continue;
-      const [ym,row]=data[j];
-      st.ym.push(ym);
-      for(const [c,i] of present) pushV(c,row[i]);
-      for(const c of absent) pushV(c,null);
-      st.n++; added++;
+      const item=data[j], row=item[1];
+      ymArr.push(item[0]);
+      for(let p=0;p<pLen;p++) pushV(pCols[p],row[pIdxs[p]]);
+      for(let a=0;a<aLen;a++) pushV(aCols[a],null);
+      added++;
     }
+    st.n+=added;
     fresh.forEach(k=>st.months.add(k));
     const missing=DEFS.filter(d=>d.t!=='month'&&!keys.includes(d.k)).map(d=>d.a[0]);
     const fms=[...new Set([...fresh].map(k=>+k.slice(0,k.indexOf(MSEP))))].sort((a,b)=>a-b);
-    const mkts=[...new Set(data.filter((d,j)=>fresh.has(rkeys[j])).map(d=>ci>=0?mktKeyOf(d[1][ci]):'（无国家列）'))];
-    report.files.push({name:t.name,rows:added,from:fms[0],to:fms[fms.length-1],months:fms.length,cols:header.filter(Boolean).length,unknown,missing,dropped:data.length-added,markets:mkts,badMonth,badSample});
+    const mktSet=new Set(); for(let j=0;j<data.length;j++) if(fresh.has(rkeys[j])) mktSet.add(ci>=0?mktKeyOf(data[j][1][ci]):'（无国家列）');
+    report.files.push({name:t.name,rows:added,from:fms[0],to:fms[fms.length-1],months:fms.length,cols:header.filter(Boolean).length,unknown,missing,dropped:data.length-added,markets:[...mktSet],badMonth,badSample});
   }
-  if(!st.n) throw new Error(report.skipped.join('\n')||'没有读到有效的数据行');
-  const out={n:st.n,ym:Int32Array.from(st.ym),cols:{},source,report};
-  for(const [k,c] of st.cols){
-    out.cols[k]=c.kind==='cat'?{kind:'cat',header:c.header,labels:c.labels,codes:Int32Array.from(c.codes)}:{kind:'num',header:c.header,vals:Float64Array.from(c.vals)};
-    if(c.raw)out.cols[k].raw={labels:c.raw.labels,codes:Int32Array.from(c.raw.codes)};
+  return finalizeBuildState(st,source,report);
+}
+async function buildDatasetAsync(tables,base,source,opt,onProgress){
+  const {st,report}=prepBuildState(tables,base,opt), ymP=makeYmParser();
+  const totalEst=tables.reduce((s,t)=>s+Math.max(0,(t&&t.colSheet?t.colSheet.nRows:(t&&t.rows?t.rows.length:1))-1),0);
+  let doneEst=0, sliceT0=performance.now();
+  const maybeYield=async force=>{
+    if(force||performance.now()-sliceT0>16){
+      if(onProgress) onProgress(Math.min(doneEst,totalEst),totalEst);
+      await new Promise(r=>setTimeout(r,0));
+      sliceT0=performance.now();
+    }
+  };
+  for(const t of tables){
+    if(t.colSheet){
+      const cs=t.colSheet;
+      if(!cs.nRows){ report.skipped.push(`${t.name}：空表`); continue; }
+      const det=detectTableHeader(t);
+      if(!det.ok){ report.skipped.push(`${t.name}：${det.reason}`); doneEst+=Math.max(0,cs.nRows-1); continue; }
+      const {hr,header,keys}=det;
+      const mi=keys.indexOf('MONTH'), ci=keys.indexOf('COUNTRY');
+      const {validRows,validYms,rkeys,badMonth,badSample}=scanColSheetRows(cs,hr,mi,ci,ymP);
+      if(!validRows.length){ report.skipped.push(`${t.name}：月份那一列的值认不出来${badSample?`（例：「${badSample}」）`:''}，应为 202501、2025-01 这类年月`); doneEst+=Math.max(0,cs.nRows-1); t.colSheet=null; continue; }
+      const fresh=new Set();
+      for(let j=0;j<rkeys.length;j++) if(!st.months.has(rkeys[j])) fresh.add(rkeys[j]);
+      if(!fresh.size){
+        const mkts=[...new Set(validRows.map(r=>ci>=0?mktKeyOf(colSheetCell(cs,ci,r)):'（无国家列）'))];
+        const tM=[...new Set(validYms)].sort((a,b)=>a-b);
+        report.skipped.push(`${t.name}：市场 ${mkts.join('、')} 的 ${tM.length?ymText(tM[0])+'–'+ymText(tM[tM.length-1]):'全部'} 数据已载入过，已跳过（同市场同月不重复计算）`);
+        doneEst+=Math.max(0,cs.nRows-1); t.colSheet=null; continue;
+      }
+      const keepRows=[]; const mktSet=new Set();
+      for(let j=0;j<validRows.length;j++){
+        if(!fresh.has(rkeys[j])) continue;
+        keepRows.push(validRows[j]); st.ym.push(validYms[j]);
+        mktSet.add(ci>=0?mktKeyOf(colSheetCell(cs,ci,validRows[j])):'（无国家列）');
+      }
+      const added=keepRows.length, baseN=st.n;
+      const {pCols,pIdxs,aCols,unknown}=prepTableColsCol(st,header,keys,cs,keepRows);
+      const colStep=Math.max(0,cs.nRows-1)/Math.max(1,pCols.length);
+      for(let p=0;p<pCols.length;p++){
+        ingestColColumn(pCols[p],cs,pIdxs[p],keepRows,added,baseN);
+        doneEst+=colStep;
+        await maybeYield(false);
+      }
+      for(let a=0;a<aCols.length;a++) fillAbsentCol(aCols[a],added,baseN);
+      st.n+=added;
+      fresh.forEach(k=>st.months.add(k));
+      const missing=DEFS.filter(d=>d.t!=='month'&&!keys.includes(d.k)).map(d=>d.a[0]);
+      const fms=[...new Set([...fresh].map(k=>+k.slice(0,k.indexOf(MSEP))))].sort((a,b)=>a-b);
+      report.files.push({name:t.name,rows:added,from:fms[0],to:fms[fms.length-1],months:fms.length,cols:header.filter(Boolean).length,unknown,missing,dropped:validRows.length-added,markets:[...mktSet],badMonth,badSample});
+      t.colSheet=null;
+      await maybeYield(true);
+      continue;
+    }
+    const rows=t.rows;
+    if(!rows||!rows.length){ report.skipped.push(`${t.name}：空表`); continue; }
+    const det=detectHeader(rows);
+    if(!det.ok){ report.skipped.push(`${t.name}：${det.reason}`); doneEst+=Math.max(0,rows.length-1); continue; }
+    const {hr,header,keys}=det;
+    const mi=keys.indexOf('MONTH'), ci=keys.indexOf('COUNTRY');
+    const data=[]; let badMonth=0, badSample=null;
+    for(let r=hr+1;r<rows.length;r++){
+      const row=rows[r];
+      if(!row||row.length<3||rowIsBlank(row)) continue;
+      const ym=ymP(row[mi]);
+      if(ym) data.push([ym,row]); else { badMonth++; if(badSample==null&&String(row[mi]==null?'':row[mi]).trim()) badSample=String(row[mi]).trim(); }
+      if((r&2047)===0) await maybeYield(false);
+    }
+    if(!data.length){ report.skipped.push(`${t.name}：月份那一列的值认不出来${badSample?`（例：「${badSample}」）`:''}，应为 202501、2025-01 这类年月`); doneEst+=Math.max(0,rows.length-1); continue; }
+    const rkeys=new Array(data.length), fresh=new Set();
+    for(let j=0;j<data.length;j++){ const rk=dedupKey(data[j][0],ci>=0?mktKeyOf(data[j][1][ci]):null); rkeys[j]=rk; if(!st.months.has(rk)) fresh.add(rk); }
+    if(!fresh.size){
+      const mkts=[...new Set(data.map(d=>ci>=0?mktKeyOf(d[1][ci]):'（无国家列）'))];
+      const tM=[...new Set(data.map(d=>d[0]))].sort((a,b)=>a-b);
+      report.skipped.push(`${t.name}：市场 ${mkts.join('、')} 的 ${tM.length?ymText(tM[0])+'–'+ymText(tM[tM.length-1]):'全部'} 数据已载入过，已跳过（同市场同月不重复计算）`);
+      doneEst+=Math.max(0,rows.length-1); continue;
+    }
+    const {pCols,pIdxs,aCols,unknown}=prepTableCols(st,header,keys,data);
+    const pLen=pCols.length, aLen=aCols.length, ymArr=st.ym;
+    let added=0;
+    for(let j=0;j<data.length;j++){
+      if(fresh.has(rkeys[j])){
+        const item=data[j], row=item[1];
+        ymArr.push(item[0]);
+        for(let p=0;p<pLen;p++) pushV(pCols[p],row[pIdxs[p]]);
+        for(let a=0;a<aLen;a++) pushV(aCols[a],null);
+        added++;
+      }
+      doneEst++;
+      if((j&1023)===0) await maybeYield(false);
+    }
+    st.n+=added;
+    fresh.forEach(k=>st.months.add(k));
+    const missing=DEFS.filter(d=>d.t!=='month'&&!keys.includes(d.k)).map(d=>d.a[0]);
+    const fms=[...new Set([...fresh].map(k=>+k.slice(0,k.indexOf(MSEP))))].sort((a,b)=>a-b);
+    const mktSet=new Set(); for(let j=0;j<data.length;j++) if(fresh.has(rkeys[j])) mktSet.add(ci>=0?mktKeyOf(data[j][1][ci]):'（无国家列）');
+    report.files.push({name:t.name,rows:added,from:fms[0],to:fms[fms.length-1],months:fms.length,cols:header.filter(Boolean).length,unknown,missing,dropped:data.length-added,markets:[...mktSet],badMonth,badSample});
+    await maybeYield(true);
   }
-  return out;
+  return finalizeBuildState(st,source,report);
 }
 
 function prepare(ds){
@@ -421,7 +857,11 @@ function prepare(ds){
   for(const [k,c] of Object.entries(C)){ if(k.startsWith('X:')) add(k,{l:c.header,sl:c.header,g:'其他字段',kind:c.kind,ord:false,bins:'auto',x:1}); }
   for(const [k,o] of Object.entries(DERIVED)){ if(o.kind==='time'||ds.dcols[k]) add(k,Object.assign({ord:!!o.ord||o.kind!=='cat',pct:0},o,ds.dcols[k]&&ds.dcols[k].order?{order:ds.dcols[k].order}:{})); }
   CACHE.clear(); RANKS.clear(); DOMAIN.clear();
-  ds.quality=qualityOf(ds);
+  // 质量报告仅在「导入检查」「数据说明」按需读取，启动期改为懒计算自缓存
+  Object.defineProperty(ds,'quality',{
+    configurable:true,enumerable:true,
+    get(){ const q=qualityOf(ds); Object.defineProperty(ds,'quality',{value:q,configurable:true,writable:true,enumerable:true}); return q; }
+  });
 }
 /* 分类规则引擎：按当前口径（RULESET）给每行算 SEG（分类）/ SEGG（大类）。缺 5 个原始字段时返回 false（退回显示导入的分类1） */
 let RULESET=null;
@@ -452,30 +892,80 @@ function qualityOf(ds){
   if(C.ASP&&C.EUR){ let m=0; const U=C.UNITS.vals,E=C.EUR.vals,P=C.ASP.vals; for(let i=0;i<n;i++){ if(U[i]>0&&Number.isFinite(P[i])&&Math.abs(E[i]/U[i]-P[i])>1.5) m++; } q.aspMismatch=m; }
   let zero=0; const U=C.UNITS.vals; for(let i=0;i<n;i++) if(!(U[i]>0)) zero++; q.zeroUnits=zero;
   /* 3.11.0 数据质量补充：负值单列；高度 / 宽度为 0 或空（按市场看集中在哪）；同一字段的取值只在部分年份出现（疑似换了写法）；集团为空按年份 + 按品牌补全了什么 */
-  const E=C.EUR?C.EUR.vals:null, CC=C.COUNTRY||null, yr=i=>Math.floor(ymOfA(ds.baseA+ds.mIdx[i])/100), lab=(c,i)=>String(c.labels[c.codes[i]]);
-  let uT=0; for(let i=0;i<n;i++) if(U[i]>0) uT+=U[i];
-  { let nu=0,su=0,ne=0,se=0; for(let i=0;i<n;i++){ if(U[i]<0){ nu++; su+=U[i]; } if(E&&E[i]<0){ ne++; se+=E[i]; } } q.neg={rows:nu,units:su,eurRows:E?ne:null,eur:E?se:null}; }
+  const E=C.EUR?C.EUR.vals:null, CC=C.COUNTRY||null, mIdx=ds.mIdx, span=ds.span, mYr=new Int16Array(span), lab=(c,i)=>String(c.labels[c.codes[i]]);
+  for(let m=0;m<span;m++) mYr[m]=Math.floor(ymOfA(ds.baseA+m)/100);
+  const yr=i=>mYr[mIdx[i]];
+  let uT=0, nu=0, su=0, ne=0, se=0;
+  for(let i=0;i<n;i++){
+    const u=U[i]; if(u>0) uT+=u; else if(u<0){ nu++; su+=u; }
+    if(E&&E[i]<0){ ne++; se+=E[i]; }
+  }
+  q.neg={rows:nu,units:su,eurRows:E?ne:null,eur:E?se:null};
   q.size=['HEIGHT','WIDTH'].filter(k=>C[k]&&C[k].kind==='num').map(k=>{ const V=C[k].vals; let rows=0,u=0; const by=new Map();
     for(let i=0;i<n;i++){ const v=V[i]; if(Number.isFinite(v)&&v>0) continue; rows++; const w=U[i]>0?U[i]:0; u+=w; if(CC){ const l=lab(CC,i); by.set(l,(by.get(l)||0)+w); } }
     return {key:k,rows,units:u,share:uT?u/uT:0,top:[...by].filter(x=>x[1]>0).sort((p,q2)=>q2[1]-p[1]).slice(0,3).map(([m,w])=>({market:m,share:u?w/u:0}))}; }).filter(x=>x.rows);
-  const allYears=[...new Set(Array.from({length:n},(_,i)=>yr(i)))].sort();
+  const yrSeen=new Set(); for(let m=0;m<span;m++) if(ds.rowsPerMonth&&ds.rowsPerMonth[m]>0) yrSeen.add(mYr[m]);
+  if(!yrSeen.size) for(let i=0;i<n;i++) yrSeen.add(mYr[mIdx[i]]);
+  const allYears=[...yrSeen].sort((a,b)=>a-b);
   q.yearLabels=[];
-  if(allYears.length>=2) for(const k of ['PBAND','CAT1','CAT2','FB','FREEZPOS','CONSTR','EEC','DOORS']){ const c=C[k]; if(!c||c.kind!=='cat') continue;
-    const ys=new Map(); for(let i=0;i<n;i++){ if(!(U[i]>0)) continue; const cd=c.codes[i]; let st=ys.get(cd); if(!st){ st=new Set(); ys.set(cd,st); } st.add(yr(i)); }
-    const part=[...ys].filter(([cd,st])=>{ const l=String(c.labels[cd]); return st.size<allYears.length&&l!==EMPTY&&!/DIV|#/.test(l); });
-    const last=allYears[allYears.length-1], gone=part.filter(([,st])=>!st.has(last)), fresh=part.filter(([,st])=>st.has(last)&&!st.has(allYears[0]));
-    if(!gone.length||!fresh.length) continue;   // 只有「旧年份有、新年份没有」和「新年份有、旧年份没有」同时出现，才像是换了写法
-    const grp=list=>{ const m=new Map(); list.forEach(([cd,st])=>{ const key=[...st].sort().join('、'); if(!m.has(key)) m.set(key,[]); m.get(key).push(String(c.labels[cd])); }); return [...m].map(([years,labels])=>({years,labels:labels.sort(natCmp)})); };
-    q.yearLabels.push({key:k,groups:grp(gone).concat(grp(fresh))}); }
+  if(allYears.length>=2){
+    const useBit=allYears.length<=30;
+    const yrPos=new Map(allYears.map((y,idx)=>[y,idx]));
+    const yrBit=useBit?new Uint32Array(span):null;
+    if(useBit) for(let m=0;m<span;m++){ const p=yrPos.get(mYr[m]); if(p!==undefined) yrBit[m]=1<<p; }
+    const lastBit=useBit?(1<<(allYears.length-1)):0, firstBit=1;
+    const last=allYears[allYears.length-1];
+    for(const k of ['PBAND','CAT1','CAT2','FB','FREEZPOS','CONSTR','EEC','DOORS']){ const c=C[k]; if(!c||c.kind!=='cat') continue;
+      let gone=[], fresh=[];
+      if(useBit){
+        const L=c.labels.length, masks=new Uint32Array(L), fullMask=(1<<allYears.length)-1;
+        for(let i=0;i<n;i++) if(U[i]>0) masks[c.codes[i]]|=yrBit[mIdx[i]];
+        for(let cd=0;cd<L;cd++){
+          const mk=masks[cd]; if(!mk||mk===fullMask) continue;
+          const l=String(c.labels[cd]); if(l===EMPTY||/DIV|#/.test(l)) continue;
+          if(!(mk&lastBit)) gone.push([cd,mk]);
+          else if(!(mk&firstBit)) fresh.push([cd,mk]);
+        }
+        if(!gone.length||!fresh.length) continue;
+        const grp=list=>{ const m=new Map(); list.forEach(([cd,mk])=>{ const ys=[]; for(let yi=0;yi<allYears.length;yi++) if(mk&(1<<yi)) ys.push(allYears[yi]); const key=ys.join('、'); if(!m.has(key)) m.set(key,[]); m.get(key).push(String(c.labels[cd])); }); return [...m].map(([years,labels])=>({years,labels:labels.sort(natCmp)})); };
+        q.yearLabels.push({key:k,groups:grp(gone).concat(grp(fresh))});
+      }else{
+        const ys=new Map(); for(let i=0;i<n;i++){ if(!(U[i]>0)) continue; const cd=c.codes[i]; let st=ys.get(cd); if(!st){ st=new Set(); ys.set(cd,st); } st.add(yr(i)); }
+        const part=[...ys].filter(([cd,st])=>{ const l=String(c.labels[cd]); return st.size<allYears.length&&l!==EMPTY&&!/DIV|#/.test(l); });
+        gone=part.filter(([,st])=>!st.has(last)); fresh=part.filter(([,st])=>st.has(last)&&!st.has(allYears[0]));
+        if(!gone.length||!fresh.length) continue;
+        const grp=list=>{ const m=new Map(); list.forEach(([cd,st])=>{ const key=[...st].sort().join('、'); if(!m.has(key)) m.set(key,[]); m.get(key).push(String(c.labels[cd])); }); return [...m].map(([years,labels])=>({years,labels:labels.sort(natCmp)})); };
+        q.yearLabels.push({key:k,groups:grp(gone).concat(grp(fresh))});
+      }
+    }
+  }
   if(C.GROUP&&ds.dcols&&ds.dcols.GROUPF&&C.BRAND){ const e=C.GROUP.labels.indexOf(EMPTY);
     if(e>=0){ const byY=new Map(), byB=new Map(), G=ds.dcols.GROUPF; for(let i=0;i<n;i++){ if(C.GROUP.codes[i]!==e) continue; const y=yr(i), w=U[i]>0?U[i]:0; const a=byY.get(y)||{rows:0,units:0}; a.rows++; a.units+=w; byY.set(y,a);
         const b=lab(C.BRAND,i); const x=byB.get(b)||{units:0,group:String(G.labels[G.codes[i]])}; x.units+=w; byB.set(b,x); }
       if(byY.size) q.groupFill={byYear:allYears.map(y=>({year:y,rows:(byY.get(y)||{}).rows||0,units:(byY.get(y)||{}).units||0})),brands:byB.size,top:[...byB].sort((p,q2)=>q2[1].units-p[1].units).slice(0,5).map(([brand,x])=>({brand,group:x.group}))}; } }
   /* 同一型号、同月、同市场的几行属性互相矛盾（门数 / 冷冻位置 / 宽度 / 高度不同）；汇总型号占多少 */
-  if(C.MODEL){ const MC=C.MODEL, MK=CC, attr=['DOORS','FREEZPOS','WIDTH','HEIGHT'].filter(k=>C[k]), sig=i=>attr.map(k=>C[k].kind==='num'?C[k].vals[i]:C[k].codes[i]).join('|'), first=new Map(), by=new Map(); let rows=0;
-    for(let i=0;i<n;i++){ const key=MC.codes[i]+'|'+ds.mIdx[i]+'|'+(MK?MK.codes[i]:0), sg=sig(i), f=first.get(key); if(f==null){ first.set(key,sg); continue; } if(f!==sg){ rows++; by.set(MC.codes[i],(by.get(MC.codes[i])||0)+1); } }
+  if(C.MODEL){
+    const MC=C.MODEL, MK=CC, attr=['DOORS','FREEZPOS','WIDTH','HEIGHT'].filter(k=>C[k]);
+    const attrCols=attr.map(k=>C[k].kind==='num'?C[k].vals:C[k].codes), aLen=attrCols.length;
+    const mktLen=MK?Math.max(1,MK.labels.length):1;
+    const useIntKey=(MC.labels.length*span*mktLen)<9e15;
+    const mcCodes=MC.codes, mkCodes=MK?MK.codes:null;
+    const first=new Map(), by=new Map(); let rows=0;
+    for(let i=0;i<n;i++){
+      const mc=mcCodes[i], mi=mIdx[i], mk=mkCodes?mkCodes[i]:0;
+      const key=useIntKey?((mc*span+mi)*mktLen+mk):(mc+'|'+mi+'|'+mk);
+      const fi=first.get(key);
+      if(fi===undefined){ first.set(key,i); continue; }
+      let diff=false;
+      for(let a=0;a<aLen;a++){
+        const arr=attrCols[a], v1=arr[fi], v2=arr[i];
+        if(v1!==v2&&!(v1!==v1&&v2!==v2)){ diff=true; break; }
+      }
+      if(diff){ rows++; by.set(mc,(by.get(mc)||0)+1); }
+    }
     if(rows){ const AGF=Uint8Array.from(MC.labels,l=>{ const t=String(l==null?'':l).trim(); return !t||t===EMPTY||AGG_MODEL.test(t)?1:0; }); let ag=0; by.forEach((r,c)=>{ if(AGF[c]) ag+=r; });
-      q.conflict={rows,models:by.size,aggShare:ag/rows,top:[...by].sort((p,q2)=>q2[1]-p[1]).slice(0,3).map(([c])=>String(MC.labels[c]))}; } }
+      q.conflict={rows,models:by.size,aggShare:ag/rows,top:[...by].sort((p,q2)=>q2[1]-p[1]).slice(0,3).map(([c])=>String(MC.labels[c]))}; }
+  }
   /* 疑似同一品牌的不同写法：去掉大小写、空格、连字符、重音后相同，或一个是另一个的第一个词（如 A / A FAM） */
   if(C.BRAND){ const norm=t=>String(t).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toUpperCase().replace(/[^A-Z0-9]/g,''), labs=C.BRAND.labels.map(String).filter(l=>l!==EMPTY&&l.trim()), g=new Map();
     labs.forEach(l=>{ const k=norm(l); if(k.length<3) return; if(!g.has(k)) g.set(k,new Set()); g.get(k).add(l); });
@@ -1225,7 +1715,21 @@ function computeTimeSeriesInsights(labels,vals,opt){
 /* 4.2：原始类型字典，-1 复用数值列，-2 表示旧项目原始类型不可知。 */
 const AnyDRaw=(()=>{
  function numeric(v){if(typeof v==='string'&&/^[-+]?\d+,\d{1,2}$/.test(v.trim()))return Number(v.replace(',','.'));return pnum(v);}
- function push(c,v){const r=c.raw||(c.raw={labels:[],codes:[]});if(typeof v==='number'&&c.kind==='num'){r.codes.push(-1);return;}if(!r.dict)r.dict=new Map(r.labels.map((v,i)=>[JSON.stringify(v),i]));v=v===undefined?null:v;const k=JSON.stringify(v);let code=r.dict.get(k);if(code===undefined){code=r.labels.length;r.labels.push(v);r.dict.set(k,code);}r.codes.push(code);}
+ function push(c,v){
+  const r=c.raw||(c.raw={labels:[],codes:[]});
+  if(typeof v==='number'&&c.kind==='num'&&v===v){r.codes.push(-1);return;}
+  if(v===undefined||(typeof v==='number'&&v!==v)) v=null;
+  if(v!==null&&typeof v==='object'){
+   if(!r.objDict){r.objDict=new Map();for(let i=0;i<r.labels.length;i++){const x=r.labels[i];if(x!==null&&typeof x==='object')r.objDict.set(JSON.stringify(x),i);}}
+   const k=JSON.stringify(v);let code=r.objDict.get(k);
+   if(code===undefined){code=r.labels.length;r.labels.push(v);r.objDict.set(k,code);}
+   r.codes.push(code);return;
+  }
+  if(!r.dict){r.dict=new Map();for(let i=0;i<r.labels.length;i++){const x=r.labels[i];if(x===null||typeof x!=='object')r.dict.set(x,i);}}
+  let code=r.dict.get(v);
+  if(code===undefined){code=r.labels.length;r.labels.push(v);r.dict.set(v,code);}
+  r.codes.push(code);
+ }
  function get(c,i){if(c.raw){const k=c.raw.codes[i];if(k>=0)return c.raw.labels[k];if(k===-1)return c.vals[i];}if(c.kind==='num')return Number.isFinite(c.vals[i])?c.vals[i]:null;const v=c.labels[c.codes[i]];return v===EMPTY?null:v;}
  function state(c,i){if(!c.raw||c.raw.codes[i]===-2)return '旧数据：原始类型未知';const v=get(c,i);return v===null?'空白':v===''?'空字符串':v&&typeof v==='object'?'Excel 错误':typeof v==='number'?(v===0?'数值 0':'数值'):typeof v==='string'&&v.toUpperCase()==='UNKNOWN'?'UNKNOWN':typeof v==='string'&&v.trim()!==''&&Number.isFinite(Number(v))?'数字文本':typeof v==='boolean'?'逻辑值':'文本';}
  return {numeric,push,get,state};

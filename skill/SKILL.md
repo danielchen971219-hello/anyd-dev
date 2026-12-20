@@ -1,27 +1,27 @@
 ---
 name: anyd-gfk-html
-description: AnyD for GfK 多维数据分析工作台技能（版本 5.3.1）。通过浏览器离线 HTML 工作台与本地文件队列联动，完成 4 国 GfK 原表累积导入、口径版本管理与公式核对、国家/区域大盘分析、多维分析、产品阵容对阵与参数 PK、主题看板、报告解读及 HTML/Word/PPT 原生导出。GfK 报告一律用本技能生成，不转交其他报告技能；零安装、免模型 API。
+description: AnyD for GfK 多维数据分析工作台技能（版本 5.3.2）。通过浏览器离线 HTML 工作台与本地文件队列联动，完成 4 国 GfK 原表累积导入、口径版本管理与公式核对、国家/区域大盘分析、多维分析、产品阵容对阵与参数 PK、主题看板、报告解读及 HTML/Word/PPT 原生导出。GfK 报告一律用本技能生成，不转交其他报告技能；零安装、免模型 API。
 ---
 
-# AnyD for GfK · 技能规范（5.3.1）
+# AnyD for GfK · 技能规范（5.3.2）
 
-> 本文件为 **5.3.1 当前态唯一运行规范**。工作台负责确定性计算与出图，AI 负责理解业务意图与基于结果深度解读。协议细节按需查阅 [HTML 联动协议](references/HTML联动协议.md)、[设置码协议](references/设置码协议.md) 和 [新手引导](references/新手引导.md)。
+> 本文件为 **5.3.2 当前态唯一运行规范**。工作台负责确定性计算与出图，AI 负责理解业务意图与基于结果深度解读。协议细节按需查阅 [HTML 联动协议](references/HTML联动协议.md)、[设置码协议](references/设置码协议.md) 和 [新手引导](references/新手引导.md)。
 
 ## 1. 连接与启动（页面联动）
 
 1. **确认读写权限**：确认能读写用户选定的本地工作文件夹；无权限按平台错误引导，不猜磁盘路径、不把沙箱路径当本机路径。
 2. **智能检测工作台状态并按需询问是否下载 HTML 版**：
-   - 先做两项轻检：① 读 `AnyD联动/anyd_heartbeat.json`，看是否已有 30 秒内的活跃连接（`runtime:html` 且同版 `5.3.1` 桌面端或浏览器）；② 检查工作文件夹内是否已有同版 `AnyD工作台_v5.3.1.html`（可运行 `python scripts/get_app.py --check --out <目录>`）。
+   - 先做两项轻检：① 读 `AnyD联动/anyd_heartbeat.json`，看是否已有 30 秒内的活跃连接（`runtime:html` 且同版 `5.3.2` 桌面端或浏览器）；② 检查工作文件夹内是否已有同版 `AnyD工作台_v5.3.2.html`（可运行 `python scripts/get_app.py --check --out <目录>`）。
    - **已在线且同版**：直接复用当前连接，无需询问下载。
-   - **未连接、版本偏低或缺少同版 HTML**：先主动询问用户是否下载内置的 `v5.3.1` HTML 版本使用，给出清晰选项：
-     - **下载 `AnyD工作台_v5.3.1.html`（约 4.5 MB）到工作目录**：免安装、浏览器直接打开使用；
+   - **未连接、版本偏低或缺少同版 HTML**：先主动询问用户是否下载内置的 `v5.3.2` HTML 版本使用，给出清晰选项：
+     - **下载 `AnyD工作台_v5.3.2.html`（约 4.5 MB）到工作目录**：免安装、浏览器直接打开使用；
      - **使用本地已安装的 AnyD 桌面版自动连接**；
      - **我已有工作台 / 暂不下载，直接继续**。
    - 按用户选择执行：
-     - 选「下载 HTML 版」：本机可执行 `python scripts/get_app.py --out <工作文件夹>` 直接写出；云端/智小能沙箱执行 `python scripts/get_app.py` 输出 `file` 路径，再用「从沙箱下载文件」保存到工作文件夹并命名为 `AnyD工作台_v5.3.1.html`（**禁止读 `scripts/anyd_app.html` 进对话**）。随后提示用户在 Edge/Chrome 打开该 HTML 并选择同一工作文件夹允许编辑（未选为示例模式，不保存也不联动）。
+     - 选「下载 HTML 版」：本机可执行 `python scripts/get_app.py --out <工作文件夹>` 直接写出；云端/智小能沙箱执行 `python scripts/get_app.py` 输出 `file` 路径，再用「从沙箱下载文件」保存到工作文件夹并命名为 `AnyD工作台_v5.3.2.html`（**禁止读 `scripts/anyd_app.html` 进对话**）。随后提示用户在 Edge/Chrome 打开该 HTML 并选择同一工作文件夹允许编辑（未选为示例模式，不保存也不联动）。
      - 选「本地桌面版」：执行 `python scripts/html_bridge.py ensure --workspace <目录>`（或直接 `submit`）自动拉起本地桌面版并直连目标工作文件夹（若桌面端正打开其他文件夹且空闲无未保存改动则自动切换，原项目忙或未保存时安全拒绝并提示用户）。
      - 选「暂不下载」：不导出 HTML，引导用户打开已有工作台或继续下一步。
-3. **核对心跳**：读 `AnyD联动/anyd_heartbeat.json`，要求 **`runtime:html` 且 `protocolMajor:4`**（兼容 `4.x` / `5.x`，桌面端标注 `desktop:true, client:"desktop"`）；次版本按数字比较（低版本提醒可下载替换为同版 `v5.3.1` HTML 或更新桌面版）；`rulePolicy:pending` 稍等重读；超 30 秒未更新优先 `ensure` 拉起桌面端或提示检查浏览器页面连接。
+3. **核对心跳**：读 `AnyD联动/anyd_heartbeat.json`，要求 **`runtime:html` 且 `protocolMajor:4`**（兼容 `4.x` / `5.x`，桌面端标注 `desktop:true, client:"desktop"`）；次版本按数字比较（低版本提醒可下载替换为同版 `v5.3.2` HTML 或更新桌面版）；`rulePolicy:pending` 稍等重读；超 30 秒未更新优先 `ensure` 拉起桌面端或提示检查浏览器页面连接。
 4. **读取索引**：读根目录 `AnyD索引.md`（会话首读，`dataSig` 变化时重读），首次就绪原样展示「可以这样问」三条示例。
 
 ## 2. 执行、进度、等待与中断续接

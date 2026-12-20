@@ -77,6 +77,10 @@
 /* 图表容器 */
 .npd-charts-col{display:flex;flex-direction:column;gap:14px;min-width:0}
 .npd-chart-box{width:100%;height:245px}
+.npd-adv-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-items:start}
+.npd-adv-chart{width:100%;height:300px}
+.npd-adv-ctrls{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
+.npd-adv-ctrls select{height:26px;padding:0 7px;border-radius:var(--r-sm);border:1px solid var(--border-2);background:var(--surface-2);color:var(--ink);font-size:var(--fs-xs)}
 .npd-radar-box{width:100%;height:265px}
 
 /* 未上盘新品池 */
@@ -218,7 +222,7 @@
 
 @media (max-width:1180px){
   .npd-kpis{grid-template-columns:repeat(3,minmax(0,1fr))}
-  .npd-radar-grid,.npd-def-grid,.npd-eval-split,.npd-rivals{grid-template-columns:1fr}
+  .npd-radar-grid,.npd-adv-grid,.npd-def-grid,.npd-eval-split,.npd-rivals{grid-template-columns:1fr}
 }
 @media (max-width:780px){
   .npd-kpis,.npd-imp-summary{grid-template-columns:repeat(2,minmax(0,1fr))}

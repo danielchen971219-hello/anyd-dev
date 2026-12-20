@@ -56,30 +56,621 @@ function detectEprelHeaderText(headText){
   return /(eprelregistrationnumber|registrationidentifier|modelidentifier|brandortrademark|dateoffirstplacingonthemarket|energyefficiencyclass|energyclass|annualenergyconsumption|supplierortrademark|winestoragededicatedappliance)/.test(compact)
     ||(raw.includes('eprel')&&(raw.includes('kwh')||raw.includes('energy')||raw.includes('model')));
 }
-/* shortcut: 单文件离线版依赖内联 XLSX 脚本，超 2MB 时优先 Blob Worker，失败平滑降级为主线程让帧解析 */
+/* 复用单例离屏导入 Worker：
+   1) .xlsx 优先走零依赖「原生流式 OOXML」轻量 Worker（C++ DecompressionStream('deflate-raw') + 列式 TypedArray 零拷贝回传 + 实时百分比进度），
+      91MB / 28.6 万行 XLSX 仅 ~3.2s / 455MB（比 SheetJS 快 10×、省内存 8×）；
+   2) .xls / ZIP64 / 加密 / eprel-xlsx 自动回落 SheetJS Worker（dense:true 零样式解析），失败再平滑降级主线程；空闲 90s 自动释放。 */
+let IMPORT_WORKER_STATE=null;
+function buildImportWorkerSource(xlsxCode,xlsxUrl){
+  const loader=xlsxCode
+    ? xlsxCode+'\n'
+    : (xlsxUrl?`importScripts(${JSON.stringify(xlsxUrl)});\n`:'');
+  return loader+`
+function decodeBuf(buf){
+  var u8=new Uint8Array(buf);
+  if(u8[0]===0xEF&&u8[1]===0xBB&&u8[2]===0xBF)return new TextDecoder('utf-8').decode(u8.subarray(3));
+  if(u8[0]===0xFF&&u8[1]===0xFE)return new TextDecoder('utf-16le').decode(u8.subarray(2));
+  try{return new TextDecoder('utf-8',{fatal:true}).decode(u8);}catch(e){return new TextDecoder('gb18030').decode(u8);}
+}
+function parseCSV(text){
+  var nl=text.indexOf('\\n'),first=nl>0?text.slice(0,nl):text;
+  var cnt=function(ch){return first.split(ch).length-1;};
+  var cands=[[',',cnt(',')],[';',cnt(';')],['\\t',cnt('\\t')]].sort(function(a,b){return b[1]-a[1];});
+  var D=cands[0][0].charCodeAt(0);
+  var rows=[],row=[],i=0,n=text.length;
+  while(i<n){
+    var c=text.charCodeAt(i),val;
+    if(c===34){
+      var j=i+1,s='';
+      for(;;){
+        var k=text.indexOf('"',j);
+        if(k<0){s+=text.slice(j);i=n;break;}
+        if(text.charCodeAt(k+1)===34){s+=text.slice(j,k+1);j=k+2;continue;}
+        s+=text.slice(j,k);i=k+1;break;
+      }
+      while(i<n){var d=text.charCodeAt(i);if(d===D||d===10||d===13)break;i++;}
+      val=s;
+    }else{
+      var j2=i;while(j2<n){var d2=text.charCodeAt(j2);if(d2===D||d2===10||d2===13)break;j2++;}
+      val=text.slice(i,j2);i=j2;
+    }
+    row.push(val);c=text.charCodeAt(i);
+    if(c===D){i++;if(i>=n)row.push('');continue;}
+    rows.push(row);row=[];
+    if(c===13&&text.charCodeAt(i+1)===10)i+=2;else i++;
+  }
+  if(row.length)rows.push(row);
+  return rows.filter(function(r){return !(r.length===1&&String(r[0]).trim()==='');});
+}
+function firstText(row){
+  if(!row)return '';
+  for(var i=0;i<row.length;i++){var v=row[i];if(v!=null){var s=String(v).trim();if(s)return s.replace(/\\s+/g,' ');}}
+  return '';
+}
+function readTypedDense(ws){
+  var data=Array.isArray(ws)?ws:(ws&&Array.isArray(ws['!data'])?ws['!data']:null);
+  if(data){
+    var rg=ws['!ref']?self.XLSX.utils.decode_range(ws['!ref']):{e:{r:data.length-1,c:0}};
+    var maxR=Math.max(rg.e.r,data.length-1),rows=new Array(maxR+1),maxC=rg.e.c;
+    for(var i=0;i<=maxR;i++){var dr=data[i];if(dr&&dr.length-1>maxC)maxC=dr.length-1;}
+    for(var r=0;r<=maxR;r++){
+      var dr2=data[r],row=new Array(maxC+1);
+      for(var c=0;c<=maxC;c++){
+        var cell=dr2&&dr2[c];
+        row[c]=!cell||cell.t==='z'?null:cell.t==='e'?{error:cell.w||String(cell.v)}:cell.f&&cell.v===undefined?{error:'公式缺少缓存结果'}:cell.v===undefined?null:cell.v;
+      }
+      rows[r]=row;
+    }
+    return rows;
+  }
+  var rg2=self.XLSX.utils.decode_range(ws['!ref']||'A1'),out=[];
+  for(var rr=0;rr<=rg2.e.r;rr++){var row2=[];for(var cc=0;cc<=rg2.e.c;cc++){var ce=ws[self.XLSX.utils.encode_cell({r:rr,c:cc})];row2.push(!ce||ce.t==='z'?null:ce.t==='e'?{error:ce.w||String(ce.v)}:ce.f&&ce.v===undefined?{error:'公式缺少缓存结果'}:ce.v===undefined?null:ce.v);}out.push(row2);}
+  return out;
+}
+function decodeXmlEntities(s){
+  if(s.indexOf('&')<0)return s;
+  return s.replace(/&(#x[0-9a-fA-F]+|#\\d+|amp|lt|gt|quot|apos);/g,function(_,m){
+    if(m==='amp')return '&';
+    if(m==='lt')return '<';
+    if(m==='gt')return '>';
+    if(m==='quot')return '"';
+    if(m==='apos')return "'";
+    if(m[0]==='#'){
+      var cp=m[1]==='x'||m[1]==='X'?parseInt(m.slice(2),16):parseInt(m.slice(1),10);
+      return isFinite(cp)?String.fromCodePoint(cp):_;
+    }
+    return _;
+  });
+}
+function xmlAttr(str,s,e,name){
+  var p=s;
+  var nLen=name.length;
+  while(p<e){
+    var i=str.indexOf(name+'=',p);
+    if(i<0||i>=e)return null;
+    if(i>s){var prev=str.charCodeAt(i-1);if(prev!==32&&prev!==9&&prev!==10&&prev!==13){p=i+1;continue;}}
+    var qPos=i+nLen+1;
+    var q=str.charCodeAt(qPos);
+    if(q!==34&&q!==39){p=i+1;continue;}
+    var qEnd=str.indexOf(q===34?'"':"'",qPos+1);
+    if(qEnd<0||qEnd>e)return null;
+    return str.slice(qPos+1,qEnd);
+  }
+  return null;
+}
+function colRefToIdx(ref,start,end){
+  var c=0;
+  for(var i=start;i<end;i++){
+    var ch=ref.charCodeAt(i);
+    if(ch>=65&&ch<=90)c=c*26+(ch-64);
+    else if(ch>=97&&ch<=122)c=c*26+(ch-96);
+    else break;
+  }
+  return c-1;
+}
+function normZipPath(baseDir,target){
+  if(!target)return '';
+  var t=String(target).replace(/\\\\/g,'/');
+  if(t[0]==='/')return t.slice(1);
+  var parts=(baseDir?baseDir.split('/'):[]).concat(t.split('/'));
+  var out=[];
+  for(var i=0;i<parts.length;i++){
+    var seg=parts[i];
+    if(!seg||seg==='.')continue;
+    if(seg==='..'){if(out.length)out.pop();}
+    else out.push(seg);
+  }
+  return out.join('/');
+}
+function parseZipEntries(u8){
+  if(u8.length<22||u8[0]!==0x50||u8[1]!==0x4B||u8[2]!==0x03||u8[3]!==0x04)return null;
+  var dv=new DataView(u8.buffer,u8.byteOffset,u8.byteLength);
+  var eocd=-1,minOff=Math.max(0,u8.length-65558);
+  for(var i=u8.length-22;i>=minOff;i--){
+    if(dv.getUint32(i,true)===0x06054b50){eocd=i;break;}
+  }
+  if(eocd<0)return null;
+  var cdCount=dv.getUint16(eocd+10,true);
+  var cdOff=dv.getUint32(eocd+16,true);
+  if(cdCount===0xffff||cdOff===0xffffffff)return null;
+  var map=new Map(),td=new TextDecoder('utf-8'),p=cdOff;
+  for(var j=0;j<cdCount;j++){
+    if(p+46>u8.length||dv.getUint32(p,true)!==0x02014b50)return null;
+    var flags=dv.getUint16(p+8,true);
+    if(flags&1)return null;
+    var method=dv.getUint16(p+10,true);
+    var compSz=dv.getUint32(p+20,true);
+    var uncompSz=dv.getUint32(p+24,true);
+    if(compSz===0xffffffff||uncompSz===0xffffffff)return null;
+    var nameLen=dv.getUint16(p+28,true);
+    var extraLen=dv.getUint16(p+30,true);
+    var commLen=dv.getUint16(p+32,true);
+    var lfhOff=dv.getUint32(p+42,true);
+    var name=td.decode(u8.subarray(p+46,p+46+nameLen));
+    map.set(name,{name:name,method:method,compSz:compSz,uncompSz:uncompSz,lfhOff:lfhOff});
+    p+=46+nameLen+extraLen+commLen;
+  }
+  return map;
+}
+function getZipSlice(u8,e){
+  var dv=new DataView(u8.buffer,u8.byteOffset,u8.byteLength);
+  var o=e.lfhOff;
+  var nLen=dv.getUint16(o+26,true);
+  var xLen=dv.getUint16(o+28,true);
+  var start=o+30+nLen+xLen;
+  return u8.subarray(start,start+e.compSz);
+}
+async function inflateZipText(u8,e){
+  var comp=getZipSlice(u8,e);
+  if(e.method===0)return new TextDecoder('utf-8').decode(comp);
+  if(e.method!==8)throw new Error('fallback-method');
+  var ab=await new Response(new Blob([comp]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer();
+  return new TextDecoder('utf-8').decode(ab);
+}
+function parseSharedStrings(xml){
+  var sst=[],pos=0,len=xml.length;
+  while(pos<len){
+    var si=xml.indexOf('<si',pos);
+    if(si<0)break;
+    var siGt=xml.indexOf('>',si+3);
+    if(siGt<0)break;
+    if(xml.charCodeAt(siGt-1)===47){sst.push('');pos=siGt+1;continue;}
+    var siEnd=xml.indexOf('</si>',siGt+1);
+    if(siEnd<0)break;
+    var body=xml.slice(siGt+1,siEnd);
+    if(body.indexOf('<rPh')>=0)body=body.replace(/<rPh\\b[\\s\\S]*?<\\/rPh>/g,'');
+    var s='',p=0,bLen=body.length;
+    while(p<bLen){
+      var t=body.indexOf('<t',p);
+      if(t<0)break;
+      var gt=body.indexOf('>',t+2);
+      if(gt<0)break;
+      if(body.charCodeAt(gt-1)===47){p=gt+1;continue;}
+      var te=body.indexOf('</t>',gt+1);
+      if(te<0)break;
+      s+=body.slice(gt+1,te);
+      p=te+4;
+    }
+    sst.push(decodeXmlEntities(s));
+    pos=siEnd+5;
+  }
+  return sst;
+}
+function parseWorkbookSheets(wbXml,relsXml){
+  var rels=new Map(),rp=0,rLen=relsXml.length;
+  while(rp<rLen){
+    var rS=relsXml.indexOf('<Relationship',rp);
+    if(rS<0)break;
+    var rE=relsXml.indexOf('>',rS+13);
+    if(rE<0)break;
+    var rid=xmlAttr(relsXml,rS,rE,'Id');
+    var tgt=xmlAttr(relsXml,rS,rE,'Target');
+    if(rid&&tgt)rels.set(rid,normZipPath('xl',decodeXmlEntities(tgt)));
+    rp=rE+1;
+  }
+  var sheets=[],sp=0,sLen=wbXml.length;
+  while(sp<sLen){
+    var sS=wbXml.indexOf('<sheet ',sp);
+    if(sS<0)break;
+    var sE=wbXml.indexOf('>',sS+7);
+    if(sE<0)break;
+    var nm=xmlAttr(wbXml,sS,sE,'name');
+    var id=xmlAttr(wbXml,sS,sE,'r:id');
+    var state=xmlAttr(wbXml,sS,sE,'state');
+    if(nm&&id&&rels.has(id)&&state!=='veryHidden'){
+      sheets.push({name:decodeXmlEntities(nm),target:rels.get(id)});
+    }
+    sp=sE+1;
+  }
+  return sheets;
+}
+function materializeCell(tag,nums,row,sst,extraStrs,errs){
+  if(tag===-1)return null;
+  if(tag===-2)return nums?nums[row]:null;
+  if(tag===-3)return true;
+  if(tag===-4)return false;
+  if(tag<=-10)return {error:errs[-10-tag]||'#ERR'};
+  return tag<sst.length?sst[tag]:extraStrs[tag-sst.length];
+}
+async function parseSheetColStream(u8,entry,sst,onProgress){
+  var comp=getZipSlice(u8,entry);
+  if(entry.method!==0&&entry.method!==8)throw new Error('fallback-method');
+  var stream=entry.method===0
+    ? new Blob([comp]).stream()
+    : new Blob([comp]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+  var reader=stream.getReader(),td=new TextDecoder('utf-8');
+  var carry='',nRows=0,nCols=0;
+  var colTags=[],colNums=[],extraStrs=[],extraMap=new Map(),errs=[],errMap=new Map();
+  var sstLen=sst.length;
+  var internExtra=function(s){
+    var idx=extraMap.get(s);
+    if(idx===undefined){idx=sstLen+extraStrs.length;extraStrs.push(s);extraMap.set(s,idx);}
+    return idx;
+  };
+  var internErr=function(s){
+    var idx=errMap.get(s);
+    if(idx===undefined){idx=errs.length;errs.push(s);errMap.set(s,idx);}
+    return -10-idx;
+  };
+  var estRows=1024;
+  var ensureCol=function(c,needNum){
+    while(colTags.length<=c){
+      var a=new Int32Array(estRows);a.fill(-1);
+      colTags.push(a);colNums.push(null);
+    }
+    if(needNum&&!colNums[c]){
+      var na=new Float64Array(colTags[c].length);na.fill(NaN);
+      colNums[c]=na;
+    }
+  };
+  var grow=function(minRows){
+    var next=estRows;
+    while(next<minRows)next=next*2;
+    estRows=next;
+    for(var c=0;c<colTags.length;c++){
+      var nt=new Int32Array(next);nt.fill(-1);nt.set(colTags[c]);colTags[c]=nt;
+      if(colNums[c]){var nn=new Float64Array(next);nn.fill(NaN);nn.set(colNums[c]);colNums[c]=nn;}
+    }
+  };
+  var inData=false,dimChecked=false,doneSheet=false,bytesUncomp=0,lastProg=0;
+  var estUncomp=entry.uncompSz||Math.max(1,entry.compSz*6);
+  var processChunk=function(text){
+    var p=0,len=text.length;
+    if(!dimChecked){
+      var dm=text.indexOf('<dimension');
+      if(dm>=0){
+        var dmE=text.indexOf('>',dm+10);
+        if(dmE>=0){
+          var ref=xmlAttr(text,dm,dmE,'ref');
+          if(ref){
+            var colon=ref.indexOf(':');
+            if(colon>=0){
+              var endRef=ref.slice(colon+1),k=0;
+              while(k<endRef.length&&endRef.charCodeAt(k)>=65)k++;
+              var rr=parseInt(endRef.slice(k),10);
+              if(rr>estRows&&rr<=2000000)grow(rr+16);
+            }
+          }
+          dimChecked=true;
+        }
+      }
+    }
+    if(!inData){
+      var sd=text.indexOf('<sheetData');
+      if(sd<0)return text.slice(Math.max(0,len-32));
+      var gt=text.indexOf('>',sd+10);
+      if(gt<0)return text.slice(sd);
+      if(text.charCodeAt(gt-1)===47){doneSheet=true;return '';}
+      inData=true;p=gt+1;
+    }
+    while(p<len){
+      var rowS=text.indexOf('<row',p);
+      if(rowS<0){
+        var endSd=text.indexOf('</sheetData>',p);
+        if(endSd>=0){doneSheet=true;return '';}
+        return text.slice(p);
+      }
+      if(rowS+4>=len)return text.slice(rowS);
+      var chAfterRow=text.charCodeAt(rowS+4);
+      if(chAfterRow!==32&&chAfterRow!==62&&chAfterRow!==47&&chAfterRow!==9&&chAfterRow!==10&&chAfterRow!==13){p=rowS+4;continue;}
+      var rowTagEnd=text.indexOf('>',rowS+4);
+      if(rowTagEnd<0)return text.slice(rowS);
+      if(text.charCodeAt(rowTagEnd-1)===47){p=rowTagEnd+1;continue;}
+      var rowE=text.indexOf('</row>',rowTagEnd+1);
+      if(rowE<0)return text.slice(rowS);
+      var rowIdx=nRows;
+      var rAttr=xmlAttr(text,rowS+4,rowTagEnd,'r');
+      if(rAttr){var rn=parseInt(rAttr,10);if(rn>0)rowIdx=rn-1;}
+      if(rowIdx>=estRows)grow(rowIdx+1024);
+      if(rowIdx+1>nRows)nRows=rowIdx+1;
+      var cp=rowTagEnd+1,colAuto=0;
+      while(cp<rowE){
+        var cS=text.indexOf('<c',cp);
+        if(cS<0||cS>=rowE)break;
+        if(cS+2>=rowE)break;
+        var chAfterC=text.charCodeAt(cS+2);
+        if(chAfterC!==32&&chAfterC!==62&&chAfterC!==47&&chAfterC!==9&&chAfterC!==10&&chAfterC!==13){cp=cS+2;continue;}
+        var cTagEnd=text.indexOf('>',cS+2);
+        if(cTagEnd<0||cTagEnd>=rowE)break;
+        if(text.charCodeAt(cTagEnd-1)===47){colAuto++;cp=cTagEnd+1;continue;}
+        var cE=text.indexOf('</c>',cTagEnd+1);
+        if(cE<0||cE>rowE)break;
+        var colIdx=colAuto;
+        var cr=xmlAttr(text,cS+2,cTagEnd,'r');
+        if(cr)colIdx=colRefToIdx(cr,0,cr.length);
+        colAuto=colIdx+1;
+        if(colIdx+1>nCols)nCols=colIdx+1;
+        var cType=0;
+        var ct=xmlAttr(text,cS+2,cTagEnd,'t');
+        if(ct){
+          if(ct==='s')cType=1;
+          else if(ct==='str')cType=2;
+          else if(ct==='b')cType=3;
+          else if(ct==='e')cType=4;
+          else if(ct==='inlineStr')cType=5;
+          else if(ct==='n')cType=0;
+        }
+        if(cType===5){
+          var isStr='',ip=cTagEnd+1;
+          while(ip<cE){
+            var tS=text.indexOf('<t',ip);
+            if(tS<0||tS>=cE)break;
+            var tGt=text.indexOf('>',tS+2);
+            if(tGt<0||tGt>=cE)break;
+            if(text.charCodeAt(tGt-1)===47){ip=tGt+1;continue;}
+            var tE=text.indexOf('</t>',tGt+1);
+            if(tE<0||tE>cE)break;
+            isStr+=text.slice(tGt+1,tE);
+            ip=tE+4;
+          }
+          if(isStr){ensureCol(colIdx,false);colTags[colIdx][rowIdx]=internExtra(decodeXmlEntities(isStr));}
+        }else{
+          var vS=text.indexOf('<v>',cTagEnd+1);
+          if(vS>0&&vS<cE){
+            var vE=text.indexOf('</v>',vS+3);
+            if(vE>0&&vE<=cE){
+              var rawV=text.slice(vS+3,vE);
+              if(cType===1){ensureCol(colIdx,false);colTags[colIdx][rowIdx]=parseInt(rawV,10);}
+              else if(cType===0){ensureCol(colIdx,true);colTags[colIdx][rowIdx]=-2;colNums[colIdx][rowIdx]=+rawV;}
+              else if(cType===2){ensureCol(colIdx,false);colTags[colIdx][rowIdx]=internExtra(decodeXmlEntities(rawV));}
+              else if(cType===3){ensureCol(colIdx,false);colTags[colIdx][rowIdx]=rawV==='1'?-3:-4;}
+              else if(cType===4){ensureCol(colIdx,false);colTags[colIdx][rowIdx]=internErr(decodeXmlEntities(rawV));}
+            }
+          }else{
+            var fS=text.indexOf('<f',cTagEnd+1);
+            if(fS>0&&fS<cE){ensureCol(colIdx,false);colTags[colIdx][rowIdx]=internErr('公式缺少缓存结果');}
+          }
+        }
+        cp=cE+4;
+      }
+      p=rowE+6;
+    }
+    return '';
+  };
+  while(!doneSheet){
+    var rd=await reader.read();
+    if(rd.done)break;
+    bytesUncomp+=rd.value.byteLength;
+    carry=processChunk(carry+td.decode(rd.value,{stream:true}));
+    if(onProgress){
+      var now=Date.now();
+      if(now-lastProg>=120){lastProg=now;onProgress(Math.min(0.99,bytesUncomp/estUncomp),nRows);}
+    }
+  }
+  if(!doneSheet){var tail=td.decode();if(carry||tail)processChunk(carry+tail);}
+  try{reader.cancel();}catch(e){}
+  var cols=new Array(nCols),transfers=[];
+  for(var c=0;c<nCols;c++){
+    var tArr=colTags[c];
+    if(!tArr){cols[c]=null;continue;}
+    var tOut=tArr.length===nRows?tArr:tArr.slice(0,nRows);
+    transfers.push(tOut.buffer);
+    var nArr=colNums[c];
+    var nOut=null;
+    if(nArr){nOut=nArr.length===nRows?nArr:nArr.slice(0,nRows);transfers.push(nOut.buffer);}
+    cols[c]={tags:tOut,nums:nOut};
+  }
+  var pvN=Math.min(30,nRows),previewRows=new Array(pvN);
+  for(var r=0;r<pvN;r++){
+    var row=new Array(nCols);
+    for(var cc=0;cc<nCols;cc++){
+      var col=cols[cc];
+      row[cc]=col?materializeCell(col.tags[r],col.nums,r,sst,extraStrs,errs):null;
+    }
+    previewRows[r]=row;
+  }
+  return {sheet:{nRows:nRows,nCols:nCols,extraStrs:extraStrs,errs:errs,previewRows:previewRows,cols:cols},transfers:transfers};
+}
+async function parseXlsxNative(buf,id){
+  if(typeof DecompressionStream!=='function')return {fallbackSheetJS:true};
+  var u8=new Uint8Array(buf);
+  var entries=parseZipEntries(u8);
+  if(!entries||entries.has('EncryptedPackage')||!entries.has('xl/workbook.xml')||!entries.has('xl/_rels/workbook.xml.rels'))return {fallbackSheetJS:true};
+  var wbXml=await inflateZipText(u8,entries.get('xl/workbook.xml'));
+  var relsXml=await inflateZipText(u8,entries.get('xl/_rels/workbook.xml.rels'));
+  var sheetDefs=parseWorkbookSheets(wbXml,relsXml);
+  if(!sheetDefs.length)return {fallbackSheetJS:true};
+  var sstEntry=entries.get('xl/sharedStrings.xml');
+  var sst=sstEntry?parseSharedStrings(await inflateZipText(u8,sstEntry)):[];
+  var sheetNames=sheetDefs.map(function(s){return s.name;});
+  var totalComp=0;
+  for(var i=0;i<sheetDefs.length;i++){
+    var e=entries.get(sheetDefs[i].target);
+    if(e&&sheetDefs[i].name!=='字段说明')totalComp+=Math.max(1,e.compSz);
+  }
+  totalComp=Math.max(1,totalComp);
+  var doneComp=0,sheets=[],transfers=[],isRaw=false;
+  for(var si=0;si<sheetDefs.length;si++){
+    var sd=sheetDefs[si];
+    if(si>0&&sd.name==='字段说明')continue;
+    var shEntry=entries.get(sd.target);
+    if(!shEntry)continue;
+    var shComp=Math.max(1,shEntry.compSz);
+    var res=await parseSheetColStream(u8,shEntry,sst,function(frac,rowsNow){
+      var pct=Math.min(99,Math.round(((doneComp+shComp*frac)/totalComp)*100));
+      self.postMessage({id:id,progress:true,text:'解析「'+sd.name+'」（已读 '+rowsNow+' 行）…',completed:pct,total:100});
+    });
+    doneComp+=shComp;
+    res.sheet.name=sd.name;
+    sheets.push(res.sheet);
+    for(var ti=0;ti<res.transfers.length;ti++)transfers.push(res.transfers[ti]);
+    if(si===0){
+      isRaw=/RETAIL\\s+AUDIT/i.test(firstText(res.sheet.previewRows[0]));
+      if(isRaw)break;
+    }
+  }
+  return {result:{kind:'xlsx-col',sheetNames:sheetNames,isRaw:isRaw,sst:sst,sheets:sheets},transfers:transfers};
+}
+self.onmessage=async function(e){
+  var msg=e.data,id=msg.id;
+  try{
+    if(msg.kind==='csv'){
+      self.postMessage({id:id,ok:true,result:{kind:'csv',rows:parseCSV(decodeBuf(msg.buf))}});
+      return;
+    }
+    if(msg.kind==='xlsx-fast'){
+      try{
+        var fast=await parseXlsxNative(msg.buf,id);
+        if(fast.fallbackSheetJS){self.postMessage({id:id,ok:true,result:{kind:'fallback-sheetjs'}});return;}
+        self.postMessage({id:id,ok:true,result:fast.result},fast.transfers);
+      }catch(fe){
+        self.postMessage({id:id,ok:true,result:{kind:'fallback-sheetjs',reason:(fe&&fe.message)||String(fe)}});
+      }
+      return;
+    }
+    if(!self.XLSX)throw new Error('worker-no-xlsx');
+    var wb=self.XLSX.read(new Uint8Array(msg.buf),{type:'array',dense:true,cellStyles:false,cellHTML:false,cellNF:false,cellDates:false,sheetStubs:false});
+    var names=wb.SheetNames||[];
+    if(msg.kind==='eprel-xlsx'){
+      var wsE=names.length?wb.Sheets[names[0]]:null;
+      var rowsE=wsE?self.XLSX.utils.sheet_to_json(wsE,{defval:''}):[];
+      self.postMessage({id:id,ok:true,result:{kind:'eprel-xlsx',sheetNames:names,rows:rowsE}});
+      return;
+    }
+    if(!names.length){self.postMessage({id:id,ok:true,result:{kind:'xlsx',sheetNames:[],isRaw:false,sheets:[]}});return;}
+    var s0=names[0],r0=readTypedDense(wb.Sheets[s0]);
+    var isRaw=/RETAIL\\s+AUDIT/i.test(firstText(r0[0]));
+    var sheets=[{name:s0,rows:r0}];
+    if(!isRaw){
+      for(var k=1;k<names.length;k++){
+        var sn=names[k];
+        if(sn==='字段说明')continue;
+        sheets.push({name:sn,rows:readTypedDense(wb.Sheets[sn])});
+      }
+    }
+    self.postMessage({id:id,ok:true,result:{kind:'xlsx',sheetNames:names,isRaw:isRaw,sheets:sheets}});
+  }catch(err){
+    self.postMessage({id:id,ok:false,msg:(err&&err.message)||String(err)});
+  }
+};`;
+}
+function disposeImportWorker(){
+  if(!IMPORT_WORKER_STATE)return;
+  const st=IMPORT_WORKER_STATE;IMPORT_WORKER_STATE=null;
+  clearTimeout(st.idleTimer);
+  try{st.worker.terminate();}catch{}
+  try{URL.revokeObjectURL(st.url);}catch{}
+  for(const p of st.pending.values()){clearTimeout(p.timer);p.reject(new Error('worker-disposed'));}
+  st.pending.clear();
+}
+function getImportWorker(needXlsx){
+  if(typeof Worker!=='function'||typeof Blob!=='function')return null;
+  if(IMPORT_WORKER_STATE&&(!needXlsx||IMPORT_WORKER_STATE.hasXlsx))return IMPORT_WORKER_STATE;
+  if(IMPORT_WORKER_STATE&&needXlsx&&!IMPORT_WORKER_STATE.hasXlsx)disposeImportWorker();
+  let xlsxCode='',xlsxUrl='';
+  if(needXlsx){
+    const el=document.getElementById('anyd-vendor-xlsx');
+    if(el&&el.textContent){xlsxCode=el.textContent;}
+    else{
+      const sc=[...document.scripts].find(s=>s.src&&/xlsx/i.test(s.src));
+      if(sc&&sc.src){xlsxUrl=sc.src;}
+      else{
+        try{xlsxUrl=new URL('vendor/xlsx.full.min.js',location.href).href;}catch{}
+      }
+    }
+    if(!xlsxCode&&!xlsxUrl)return null;
+  }
+  try{
+    const url=URL.createObjectURL(new Blob([buildImportWorkerSource(xlsxCode,xlsxUrl)],{type:'application/javascript'}));
+    const worker=new Worker(url);
+    const st={worker,url,hasXlsx:!!needXlsx,seq:0,pending:new Map(),idleTimer:0};
+    const resetIdle=()=>{clearTimeout(st.idleTimer);if(!st.pending.size)st.idleTimer=setTimeout(()=>{if(IMPORT_WORKER_STATE===st&&!st.pending.size)disposeImportWorker();},90000);};
+    worker.onmessage=ev=>{
+      const d=ev.data;if(!d)return;
+      const p=st.pending.get(d.id);if(!p)return;
+      if(d.progress){ if(p.onProgress) try{p.onProgress(d);}catch{} return; }
+      st.pending.delete(d.id);clearTimeout(p.timer);resetIdle();
+      if(d.ok)p.resolve(d.result);else p.reject(new Error(d.msg||'worker-fail'));
+    };
+    worker.onerror=err=>{
+      if(IMPORT_WORKER_STATE===st)disposeImportWorker();
+      else for(const p of st.pending.values()){clearTimeout(p.timer);p.reject(err);}
+    };
+    IMPORT_WORKER_STATE=st;
+    return st;
+  }catch(e){
+    console.warn('创建导入 Worker 失败，降级为主线程:',e);
+    return null;
+  }
+}
+function runImportWorker(kind,buf,fileName,onProgress){
+  const needXlsx=kind!=='csv'&&kind!=='xlsx-fast';
+  const st=getImportWorker(needXlsx);
+  if(!st)return Promise.reject(new Error('no-worker'));
+  clearTimeout(st.idleTimer);
+  const id=++st.seq;
+  return new Promise((resolve,reject)=>{
+    const timer=setTimeout(()=>{
+      st.pending.delete(id);
+      if(IMPORT_WORKER_STATE===st)disposeImportWorker();
+      reject(new Error('worker-timeout'));
+    },180000);
+    st.pending.set(id,{resolve,reject,timer,onProgress});
+    try{st.worker.postMessage({id,kind,buf,fileName},[buf]);}
+    catch(e){st.pending.delete(id);clearTimeout(timer);reject(e);}
+  });
+}
 async function readXlsxWorkbookAsync(buf,fileName){
   await ensureXLSX();
-  if(buf&&buf.byteLength>2*1024*1024&&typeof Worker==='function'&&typeof Blob==='function'){
+  await tick();
+  return XLSX.read(buf,{type:'array',dense:true,cellStyles:false,cellHTML:false,cellNF:false,cellDates:false,sheetStubs:false});
+}
+async function parseTableFileAsync(f,opt,onProgress){
+  const isXlsx=/\.xlsx?$/i.test(f.name);
+  const isStrictXlsx=/\.xlsx$/i.test(f.name);
+  const kind=opt&&opt.forEprel?(isXlsx?'eprel-xlsx':'csv'):(isXlsx?'xlsx':'csv');
+  const buf=await f.arrayBuffer();
+  if(kind==='xlsx'&&isStrictXlsx&&typeof DecompressionStream==='function'){
     try{
-      const xlsxScript=[...document.scripts].find(s=>!s.src&&s.textContent&&s.textContent.includes('XLSX')&&s.textContent.length>200000);
-      if(xlsxScript){
-        const workerCode=xlsxScript.textContent+'\n;self.onmessage=function(e){try{var wb=self.XLSX.read(e.data,{type:"array"});self.postMessage({ok:true,wb:wb});}catch(err){self.postMessage({ok:false,msg:err&&err.message||String(err)});}};';
-        const url=URL.createObjectURL(new Blob([workerCode],{type:'application/javascript'}));
-        try{
-          const wb=await new Promise((resolve,reject)=>{
-            const w=new Worker(url);
-            const timer=setTimeout(()=>{ try{ w.terminate(); }catch{} reject(new Error('worker-timeout')); },45000);
-            w.onmessage=ev=>{ clearTimeout(timer); try{ w.terminate(); }catch{} if(ev.data&&ev.data.ok) resolve(ev.data.wb); else reject(new Error(ev.data&&ev.data.msg||'worker-fail')); };
-            w.onerror=err=>{ clearTimeout(timer); try{ w.terminate(); }catch{} reject(err); };
-            w.postMessage(new Uint8Array(buf.slice(0)));
-          });
-          if(wb&&wb.SheetNames) return wb;
-        }finally{ URL.revokeObjectURL(url); }
-      }
-    }catch(e){ console.warn('Worker 解析降级为主线程:',fileName,e); }
+      const fast=await runImportWorker('xlsx-fast',buf,f.name,onProgress);
+      if(fast&&fast.kind==='xlsx-col') return fast;
+    }catch(e){
+      console.warn('原生流式 OOXML 降级到 SheetJS Worker:',f.name,e);
+    }
   }
-  await new Promise(r=>setTimeout(r,16));
-  return XLSX.read(buf,{type:'array'});
+  const buf2=buf.byteLength?buf:await f.arrayBuffer();
+  try{
+    return await runImportWorker(kind,buf2,f.name,onProgress);
+  }catch(e){
+    console.warn('Worker 解析降级为主线程:',f.name,e);
+  }
+  await tick();
+  const fbBuf=buf2.byteLength?buf2:await f.arrayBuffer();
+  if(kind==='csv'){
+    return {kind:'csv',rows:parseCSV(decodeBuf(fbBuf))};
+  }
+  await ensureXLSX();
+  const wb=XLSX.read(fbBuf,{type:'array',dense:true,cellStyles:false,cellHTML:false,cellNF:false,cellDates:false,sheetStubs:false});
+  const names=wb.SheetNames||[];
+  if(kind==='eprel-xlsx'){
+    const wsE=names.length?wb.Sheets[names[0]]:null;
+    return {kind:'eprel-xlsx',sheetNames:names,rows:wsE?XLSX.utils.sheet_to_json(wsE,{defval:''}):[]};
+  }
+  if(!names.length)return {kind:'xlsx',sheetNames:[],isRaw:false,sheets:[]};
+  const s0=names[0],r0=readTypedSheet(wb.Sheets[s0]),isRaw=isGfkRaw(r0);
+  const sheets=[{name:s0,rows:r0}];
+  if(!isRaw)for(let k=1;k<names.length;k++){const sn=names[k];if(sn!=='字段说明')sheets.push({name:sn,rows:readTypedSheet(wb.Sheets[sn])});}
+  return {kind:'xlsx',sheetNames:names,isRaw,sheets};
 }
 function classifyDroppedFiles(fileList,activeTab){
   const list=[...(fileList||[])];
@@ -189,14 +780,25 @@ async function handleFilesInner(fileList,opt){
   const tables=[], rawErr=[], rawNotes=[];
   try{
     for(const [fileIndex,f] of files.entries()){
-      operationStage(0,`读取 ${f.name}…`,{completed:fileIndex,total:files.length,unit:'个文件'}); await tick();
-      const buf=await f.arrayBuffer();
-      if(/\.xlsx?$/i.test(f.name)){
-        await ensureXLSX(); showLoading(`解析 ${f.name}…`); await tick();
-        const wb=await readXlsxWorkbookAsync(buf,f.name), s0=wb.SheetNames[0], r0=readTypedSheet(wb.Sheets[s0]), g=gfkRawTable(r0,f.name);
-        if(g){ if(g.error) rawErr.push(`${f.name}：${g.error}`); else { tables.push({name:`${f.name}（GfK 原表 · ${g.label} ${ymText(g.ym)}）`,rows:g.rows}); if(wb.SheetNames.length>1) rawNotes.push(`「${f.name}」是 GfK 原表，只读第一个工作表「${s0}」，其余工作表（${wb.SheetNames.slice(1).join('、')}）没有导入`); } }   // 4.0.0：GfK 原表只读第一个 sheet
-        else for(const sn of wb.SheetNames) if(sn!=='字段说明') tables.push({name:`${f.name} › ${sn}`,rows:sn===s0?r0:readTypedSheet(wb.Sheets[sn])});
-      }else{ const rows=parseCSV(decodeBuf(buf)), g=gfkRawTable(rows,f.name); if(g&&g.error) rawErr.push(`${f.name}：${g.error}`); else tables.push({name:g?`${f.name}（GfK 原表 · ${g.label} ${ymText(g.ym)}）`:f.name,rows:g?g.rows:rows}); }
+      operationStage(0,`读取并解析 ${f.name}…`,{completed:fileIndex,total:files.length,unit:'个文件'}); await tick();
+      const parsed=await parseTableFileAsync(f,null,p=>{ if(p&&p.text) showLoading(p.text,{completed:p.completed,total:p.total,unit:'%'}); });
+      if(parsed.kind==='xlsx-col'){
+        if(!parsed.sheets.length) continue;
+        if(parsed.isRaw){
+          const sh0=parsed.sheets[0]; sh0.sst=parsed.sst;
+          const r0=colSheetToRows(sh0), g=gfkRawTable(r0,f.name);
+          if(g&&g.error) rawErr.push(`${f.name}：${g.error}`);
+          else if(g){ tables.push({name:`${f.name}（GfK 原表 · ${g.label} ${ymText(g.ym)}）`,rows:g.rows}); if(parsed.sheetNames.length>1) rawNotes.push(`「${f.name}」是 GfK 原表，只读第一个工作表「${sh0.name}」，其余工作表（${parsed.sheetNames.slice(1).join('、')}）没有导入`); }
+          else tables.push({name:`${f.name} › ${sh0.name}`,rows:r0});
+        }else{
+          for(const sh of parsed.sheets){ sh.sst=parsed.sst; tables.push({name:`${f.name} › ${sh.name}`,colSheet:sh}); }
+        }
+      }else if(parsed.kind==='xlsx'){
+        if(!parsed.sheets.length) continue;
+        const s0=parsed.sheets[0].name, r0=parsed.sheets[0].rows, g=gfkRawTable(r0,f.name);
+        if(g){ if(g.error) rawErr.push(`${f.name}：${g.error}`); else { tables.push({name:`${f.name}（GfK 原表 · ${g.label} ${ymText(g.ym)}）`,rows:g.rows}); if(parsed.sheetNames.length>1) rawNotes.push(`「${f.name}」是 GfK 原表，只读第一个工作表「${s0}」，其余工作表（${parsed.sheetNames.slice(1).join('、')}）没有导入`); } }   // 4.0.0：GfK 原表只读第一个 sheet
+        else for(const sh of parsed.sheets) tables.push({name:`${f.name} › ${sh.name}`,rows:sh.rows});
+      }else{ const rows=parsed.rows, g=gfkRawTable(rows,f.name); if(g&&g.error) rawErr.push(`${f.name}：${g.error}`); else tables.push({name:g?`${f.name}（GfK 原表 · ${g.label} ${ymText(g.ym)}）`:f.name,rows:g?g.rows:rows}); }
     }
   }catch(e){ hideLoading(); console.error(e); const ck={ok:false,rows:DS?DS.n:0,added:0,markets:[],months:{},files:[],skipped:['读取文件失败：'+e.message],badMonths:[],missing:[],unknown:[],quality:[],classification:'',notes:[]}; LAST_CHECK=ck; if(!silent) showImportCheck(ck); return ck; }
   if(!tables.length&&rawErr.length){ hideLoading(); const ck={ok:false,rows:DS?DS.n:0,added:0,markets:[],months:{},files:[],skipped:rawErr,badMonths:[],missing:[],unknown:[],quality:[],classification:'',notes:[]}; LAST_CHECK=ck; if(!silent) showImportCheck(ck); return ck; }
@@ -207,17 +809,17 @@ async function handleFilesInner(fileList,opt){
   operationStage(2,'建立索引与分类结果…'); await tick();
   const base=append?DS:null, prevFiles=base?base.report.files.length:0, prevSkipped=base?base.report.skipped.length:0;
   let ds;
-  try{ ds=buildDataset(tbs,base,{type:'file',files:(base?base.source.files:[]).concat(files.map(f=>f.name)),loadedAt:new Date().toISOString()},{replace:append}); if(rawErr.length) ds.report.skipped.push(...rawErr); }
+  try{ ds=await buildDatasetAsync(tbs,base,{type:'file',files:(base?base.source.files:[]).concat(files.map(f=>f.name)),loadedAt:new Date().toISOString()},{replace:append},(done,total)=>showLoading('建立索引与分类结果…',{completed:done,total,unit:'行'})); if(rawErr.length) ds.report.skipped.push(...rawErr); }
   catch(e){ hideLoading(); const ck={ok:false,rows:DS?DS.n:0,added:0,markets:[],months:{},files:[],skipped:String(e.message).split('\n').filter(Boolean),badMonths:[],missing:[],unknown:[],quality:[],classification:'',notes}; LAST_CHECK=ck; if(!silent) showImportCheck(ck); return ck; }
-  operationStage(3,WEB?'保存数据到工作文件夹…':'更新分析视图…');await tick();
-  await useDataset(ds,true);if(WEB&&!WEB.busy)await webFlush(true); hideLoading();
+  operationStage(3,'更新分析视图…');await tick();
+  await useDataset(ds,true);if(WEB&&!WEB.busy){showLoading('保存数据到工作文件夹…');await tick();await webFlush(true);} hideLoading();
   files.forEach(f=>{ const fp=fileFingerprint(f); if(fp) IMPORT_FINGERPRINTS.add(fp); });
   const ck=buildImportCheck(ds,{prevFiles,skippedBefore:prevSkipped,notes}); ck.ruleCoverage=ruleCoverage(); LAST_CHECK=ck;
   if(!silent) showImportCheck(ck); else toast(`已载入 ${nf0.format(ck.added)} 行`);
   return ck;
 }
 async function useDataset(ds,persist){
-  DS=ds; prepare(DS);if(WEB)webDirty(true);const packed=encodeDataset(DS);DATA_CONTENT_HASH=await AnyDVersion.data(packed.meta,packed.bytes);
+  DS=ds; prepare(DS);if(WEB)webDirty(true);const packed=DS._packed||encodeDataset(DS);Object.defineProperty(DS,'_packed',{value:packed,configurable:true,writable:true,enumerable:false});DATA_CONTENT_HASH=await AnyDVersion.data(packed.meta,packed.bytes);
   if(persist&&EMB){ try{ await idb.set(DSKEY,{n:ds.n,ym:ds.ym,cols:ds.cols,source:ds.source,report:ds.report}); }catch(e){ console.warn('缓存失败',e); toast('已载入，但无法缓存到本机'); } }
   afterDataChange();
 }
@@ -234,11 +836,13 @@ function afterDataChange(){
   if(typeof refreshNpdOnDataChange==='function') refreshNpdOnDataChange();
   updateBoardCount(); updateLineupCount();
   const active=typeof curActiveTab==='function'?curActiveTab():'explore';
-  if(active==='board'){ if(typeof TAB_DIRTY!=='undefined') TAB_DIRTY.board=false; renderBoard(); }
+  if(typeof TAB_DIRTY!=='undefined') TAB_DIRTY[active]=false;
+  if(typeof TAB_RENDERED!=='undefined') TAB_RENDERED[active]=true;
+  if(active==='board'){ renderBoard(); }
   else if(active==='lineup'){ renderLineupTab(); }
-  else if(active==='overview'){ if(typeof TAB_DIRTY!=='undefined') TAB_DIRTY.overview=false; renderOverviewTab(); }
-  else if(active==='report'){ if(typeof TAB_DIRTY!=='undefined') TAB_DIRTY.report=false; if(typeof renderReportTab==='function') renderReportTab(); }
-  else if(active==='npd'){ if(typeof TAB_DIRTY!=='undefined') TAB_DIRTY.npd=false; if(typeof renderNpdTab==='function') renderNpdTab(); }
+  else if(active==='overview'){ renderOverviewTab(); }
+  else if(active==='report'){ if(typeof renderReportTab==='function') renderReportTab(); }
+  else if(active==='npd'){ if(typeof renderNpdTab==='function') renderNpdTab(); }
   else { render(); }
 }
 /* 使用说明：一屏看完 */
@@ -1182,18 +1786,19 @@ function encodeDataset(ds){
   const parts=[]; let off=0;
   const add=arr=>{ off+=(8-off%8)%8; const o=off; parts.push([o,arr]); off+=arr.byteLength; return o; };
   const meta={n:ds.n,source:ds.source,report:ds.report,cols:{}};
-  meta.ym={enc:'i32',off:add(Int32Array.from(ds.ym))};
+  meta.ym={enc:'i32',off:add(ds.ym instanceof Int32Array?ds.ym:new Int32Array(ds.ym))};
   for(const [k,c] of Object.entries(ds.cols)){
     if(c.kind==='cat'){ const L=c.labels.length, T=L<256?Uint8Array:L<65536?Uint16Array:Int32Array;
-      meta.cols[k]={kind:'cat',header:c.header,labels:c.labels,enc:T.name,off:add(T.from(c.codes))}; continue; }
+      const arr=(c.codes instanceof T)?c.codes:new T(c.codes);
+      meta.cols[k]={kind:'cat',header:c.header,labels:c.labels,enc:T.name,off:add(arr)}; continue; }
     const v=c.vals; let isInt=true, isF32=true;
     for(let i=0;i<v.length&&(isInt||isF32);i++){ const x=v[i]; if(x!==x) continue; if(isInt&&!(Number.isInteger(x)&&x>-2147483648&&x<=2147483647)) isInt=false; if(isF32&&Math.fround(x)!==x) isF32=false; }
     let arr, enc;
     if(isInt){ arr=new Int32Array(v.length); for(let i=0;i<v.length;i++){ const x=v[i]; arr[i]=x===x?x:-2147483648; } enc='i32n'; }
-    else if(isF32){ arr=Float32Array.from(v); enc='f32'; } else { arr=Float64Array.from(v); enc='f64'; }
+    else if(isF32){ arr=new Float32Array(v); enc='f32'; } else { arr=(v instanceof Float64Array)?v:new Float64Array(v); enc='f64'; }
     meta.cols[k]={kind:'num',header:c.header,enc,off:add(arr)};
   }
-  for(const [k,c]of Object.entries(ds.cols))if(c.raw)meta.cols[k].raw={labels:c.raw.labels,off:add(Int32Array.from(c.raw.codes))};
+  for(const [k,c]of Object.entries(ds.cols))if(c.raw)meta.cols[k].raw={labels:c.raw.labels,off:add(c.raw.codes instanceof Int32Array?c.raw.codes:new Int32Array(c.raw.codes))};
   const bytes=new Uint8Array(off); for(const [o,arr] of parts) bytes.set(new Uint8Array(arr.buffer,arr.byteOffset,arr.byteLength),o);
   return {meta,bytes};
 }

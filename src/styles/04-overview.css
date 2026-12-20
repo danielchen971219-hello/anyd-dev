@@ -118,6 +118,18 @@ body.ov-present .ov-toolbar{display:none}
 .ov-ctbl tbody tr:hover .ov-ctbl-go{opacity:1}
 .ov-ctbl td.up{color:var(--up);font-weight:600}
 .ov-ctbl td.down{color:var(--down);font-weight:600}
+.ov-ctbl th.nosort{cursor:default}
+.ov-ctbl th.nosort:hover{color:var(--ink-2)}
+.ov-spk{display:inline-flex;align-items:center;justify-content:flex-end;vertical-align:middle}
+.ov-spk svg.spark{display:block;overflow:visible}
+.ov-sbar-cell{display:inline-flex;align-items:center;justify-content:flex-end;gap:7px;min-width:132px}
+.ov-sbar{display:inline-block;width:54px;height:6px;border-radius:999px;background:color-mix(in srgb,var(--border-2) 55%,var(--surface-2));overflow:hidden;flex-shrink:0}
+.ov-sbar>i{display:block;height:100%;border-radius:999px;background:linear-gradient(90deg,var(--accent),var(--cyan))}
+.ov-quad-chart{width:100%;height:340px}
+.ov-quad-empty{padding:36px 16px;text-align:center;color:var(--muted);font-size:var(--fs-sm)}
+.ov-quad-leg{display:inline-flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:var(--fs-xs);color:var(--muted)}
+.ov-quad-dot{display:inline-flex;align-items:center;gap:4px}
+.ov-quad-dot::before{content:'';width:8px;height:8px;border-radius:50%;background:var(--qd-c,var(--accent))}
 @media (prefers-reduced-motion:reduce){
   *,*::before,*::after{transition-duration:.01ms!important;animation-duration:.01ms!important;scroll-behavior:auto!important}
 }
