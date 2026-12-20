@@ -1,12 +1,50 @@
-# AnyD 多维数据分析工作台 · GfK（v5.3.0）
+# AnyD 多维数据分析工作台 · GfK（v5.3.2）
 
 **AnyD for GfK** 是一套面向家电 GfK 零售监测数据的**零安装、纯离线、全链路多维数据分析工作台**（支持浏览器单文件 HTML 版与 Windows / macOS Electron 桌面端，并可与智小能 AI 技能及 `agent-browser` 双向联动）。
 
-> 维护人：**陈贇豪**（工号：`20022510`） · 当前版本：**v5.3.0** · 架构详解见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+> 维护人：**陈贇豪**（工号：`20022510`） · 当前版本：**v5.3.2** · 架构详解见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 
 ---
 
-## 一、v5.3.0 核心特性
+## 一、v5.3.2 更新记录（最新）
+
+### 1. 超大表导入与初始启动架构重构（消除导入卡死 / 无响应）
+
+- **轻量零依赖流式原生 OOXML Worker**：`.xlsx` 导入优先走零 SheetJS 依赖的轻量 Worker（启动 `0.3 ms`），调用浏览器 C++ 原生 `DecompressionStream('deflate-raw')` 流式解压 XML，每 `120 ms` 推送实时百分比进度，并通过 `Transferable ArrayBuffer` **零拷贝**回传列式 TypedArray（`.xls` / ZIP64 / 加密文件自动无感回落至 SheetJS Worker）；修复流式切块恰好落在 `<row` / `<c` 末尾时的边界漏行问题。
+- **列式直建引擎（`colSheet`）与异步分片 `buildDatasetAsync`**：跳过二维 JS 行数组物化，直接按列映射字典与数值写入 `Int32Array` / `Float64Array`，每 `16 ms` 分片让帧（以 `setTimeout(r, 0)` 取代原先人工 `20 ms` 睡眠）；消除 `AnyDRaw.push` 逐格 `JSON.stringify` 并缓存 `parseYM`；`gfkRawTable` 官网原表转换改用预计算下标与预分配数组（1 万行原表仅 **`5.9 ms`**）。
+- **启动与存储全链路提速**：
+  - `AnyDVersion.digest` 接入 Web Crypto 硬件加速异步 SHA-256（2 MB 哈希 `32.9 ms → 1.28 ms`，**25.7× 提速**）。
+  - `Project.loadData` 缓存 `.gz` 解压结果避免启动期二次读盘/解压，`Project.settings` 与 `Queue.init` 改为 `Promise.all` 并发读取。
+  - `ds.quality` 改为自缓存懒计算 getter，并使用 32 位年份位掩码与整数复合键加速冲突检测；`legacyClassifyRows` 预编译数值精度，`ruleCoverage()` 调用 `diagnoseRules(ds, rs, {light: true})` 跳过未展示的边界与 3D 空档分析。
+  - 移除启动期 `warmupDuringIntro()` 对 1 MB `xlsx.full.min.js` 的同步 `eval`，非首屏预热改走 `requestIdleCallback`，`loadModelPhotos()` 延后到首屏后按需加载；`webRestore` 先切换目标 Tab DOM 再 `afterDataChange()` 消除双倍渲染。
+  - **重要卡死隐患修复**：新增 `npdPersistState()`，大体积 EPREL 库连同 `prevStatuses`（全量 5.75 万行约 48 MB JSON）一并剥离至 IndexedDB，项目 JSON 仅留 **127 字节**元数据；修复 `evaluateAlerts` 循环内重复 `percentile()` 排序的 $O(P \cdot R \log R)$ 卡顿，新增 `indexOf('\n')` 原地扫描与异步分片 `parseEprelCsvFastAsync`；修复单文件版点击「下载标准模板」时 `XLSX.write(await templateWorkbook(), ...)` 求值顺序导致的 `"XLSX is not defined"` 报错。
+
+**实测基准**（[desktop/test/perf-load.test.mjs](desktop/test/perf-load.test.mjs) 与真实 `24-26四国数据 (1~9).xlsx`）：
+
+| 场景 / 指标 | 优化前 | 优化后 | 提升 / 校验 |
+| :--- | :---: | :---: | :--- |
+| 真实 **91.24 MB** `.xlsx` 解析（3 表 / 286,529 行 × 47 列） | `36.75 s`（零进度） | **`5.27 s`**（45 次进度推送） | **7.0× 提速**；**13,467,004 格 0 差异** |
+| 91.24 MB 文件建索引 `buildDatasetAsync` | `2.64 s` | **`1.04 s`**（17 帧，最大单帧 `44 ms`） | **2.5× 提速** |
+| 导入 JS 堆内存峰值 / RSS 峰值 | `715 MB` / `3.49 GB` | **`22 MB`** / **`1.06 GB`** | 堆内存 **↓ 32×**，RSS **↓ 3.3×** |
+| 已落盘工作文件夹下次重开（13 MB `.gz`） | — | **`~0.25 s`**（`gunzip 207 ms + decode 42 ms`） | 近似秒开 |
+| 真实 **57,548 行**官方 EPREL CSV 解析 / 预警 | 多秒卡顿 | 异步 **`684 ms`**（36 帧）/ 预警 **`13.3 ms`** | 全量对撞 5 万行 GfK：`diff 420 ms` |
+| SHA-256 校验（2 MB） | `32.9 ms` | **`1.28 ms`** | **25.7× 提速** |
+
+### 2. 前端可视化四项升级（保持原 `#0150ff` 风格，对阵卡片 `.lu-card` 零改动）
+
+- **大盘 — 各国核心指标一览对比表**：新增 **近 12 月走势微折线**（Sparkline）与行内 **关注集团份额微型进度条**。
+- **大盘 — 集团竞争格局四象限气泡图**：核心诊断看板顶部新增宽卡（X 份额 × Y 同比增速 × 气泡体量），内置均值/大盘同比参考线、四象限标签、防重叠标签偏移布局（`labelLayout: { moveOverlap: 'shiftY' }`），支持点击气泡下钻分析页。
+- **新品雷达 — 容积 × 耗电 / 噪音帕累托前沿散点图**：支持 Y 轴指标切换、宽度段筛选与范围切换（仅未上盘 / 全量备案），绘制帕累托前沿虚线、我方集团菱形高亮，点击点位跳转新品定义，联动全局「上市年份」筛选。
+- **新品雷达 — 月度 / 季度 EPREL 备案脉冲趋势图**：支持按月/按季与按集团/按能效堆叠切换、总量趋势线与峰值标注，点击柱子联动筛选未上盘新品池，同步响应全局「上市年份」筛选。
+
+### 3. 工程与质量
+
+- 新增全链路性能与一致性基准测试 [desktop/test/perf-load.test.mjs](desktop/test/perf-load.test.mjs)（`fs-bridge`、`local-rpc`、`npd-eprel-official` 与 `perf-load` 全绿）。
+- 同步更新 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) 样式规范与避坑要点；保留 **对阵卡片 `.lu-card` 版式零改动**。
+
+---
+
+## 二、v5.3.0 核心特性（既有底座）
 
 - **专业 BI 四大核心能力（纯 GfK 零外部数据依赖）**
   - **看板跨图交叉联动 + 层级下钻**：看板任一 ECharts 卡片点击柱子/扇区即可对同页其余卡片交叉筛选并弹出顶部「🔗 跨图联动筛选」胶囊条；分析页支持 `集团→品牌→型号` / `大类→分类→价位带` / `年→季→月` 一键下钻与面包屑上卷。
@@ -22,18 +60,18 @@
 
 ---
 
-## 二、快速开始（三种使用方式）
+## 三、快速开始（三种使用方式）
 
 ### 方式 1：Windows / macOS 桌面版（推荐高频使用）
 
 无需配置浏览器权限，适合日常本地分析与多文件夹管理：
 
 1. **Windows 安装或解压运行**
-   - **安装版**（`AnyD-Setup-5.3.0-x64.exe`）：免管理员权限安装至当前用户目录，自动创建桌面快捷方式。
-   - **绿色便携版**（`AnyD-Portable-5.3.0-win-x64.zip`）：解压后直接双击 `AnyD.exe` 运行；如需把配置存在程序目录而非 `%APPDATA%`，在 `AnyD.exe` 同级目录新建空文件 `portable.flag` 或空文件夹 `data` 即可。
+   - **安装版**（`AnyD-Setup-5.3.2-x64.exe`）：免管理员权限安装至当前用户目录，自动创建桌面快捷方式。
+   - **绿色便携版**（`AnyD-Portable-5.3.2-win-x64.zip`）：解压后直接双击 `AnyD.exe` 运行；如需把配置存在程序目录而非 `%APPDATA%`，在 `AnyD.exe` 同级目录新建空文件 `portable.flag` 或空文件夹 `data` 即可。
    - 若首次启动触发 Windows SmartScreen 提示「Windows 已保护你的电脑」，点击 **更多信息 → 仍要运行**。
 2. **macOS 安装与运行（Apple Silicon / Intel）**
-   - 打开对应的镜像文件（Apple Silicon M 芯片选 `AnyD-5.3.0-mac-arm64.dmg`，Intel 芯片选 `AnyD-5.3.0-mac-x64.dmg`），将 `AnyD.app` 拖入「应用程序（Applications）」。
+   - 打开对应的镜像文件（Apple Silicon M 芯片选 `AnyD-5.3.2-mac-arm64.dmg`，Intel 芯片选 `AnyD-5.3.2-mac-x64.dmg`），将 `AnyD.app` 拖入「应用程序（Applications）」。
    - 若因未配置 Apple Developer 公证证书首次打开弹出「无法验证开发者 / 已损坏」提示：可在访达右键点击 `AnyD.app` 选择 **打开**，或在终端执行 `xattr -cr /Applications/AnyD.app` 后正常双击启动。
    - 本地源码运行/自打包（需 Node.js 20+ 与 Python 3）：进入 `desktop/` 执行 `npm install && npm start` 即可直接以原生 Mac 应用启动测试，或运行 `bash desktop/scripts/build-mac.sh` 打出 `.dmg`。
 3. **自动恢复工作文件夹**
@@ -41,7 +79,7 @@
 
 ### 方式 2：浏览器离线单文件 HTML 版
 
-1. 使用新版 **Microsoft Edge** 或 **Google Chrome** 直接双击打开单文件产物 `AnyD工作台_v5.3.0.html`（或构建包内的 `scripts/anyd_app.html`）。
+1. 使用新版 **Microsoft Edge** 或 **Google Chrome** 直接双击打开单文件产物 `AnyD工作台_v5.3.2.html`（或构建包内的 `scripts/anyd_app.html`）。
 2. **工作文件夹模式 vs 示例模式**
    - 点击 **「选择工作文件夹…」**：绑定本地工作目录，所有数据、分类口径、看板、报告与产品图库均自动落盘保存；并开启 **智小能 AI 联动**。
    - 点击 **「先看示例数据」**：进入内置虚构数据集直接预览全部图表与功能（改动仅留存内存，关闭页面不保存）。
@@ -60,7 +98,7 @@
 
 ---
 
-## 三、五大核心板块功能说明
+## 四、核心板块功能说明
 
 | 板块 | 核心定位 | 关键能力 |
 | :--- | :--- | :--- |
@@ -78,7 +116,7 @@
 
 ---
 
-## 四、常用快捷键与高效手势
+## 五、常用快捷键与高效手势
 
 | 操作 | 快捷键 / 手势 | 说明 |
 | :--- | :--- | :--- |
@@ -90,7 +128,7 @@
 
 ---
 
-## 五、工作文件夹目录结构
+## 六、工作文件夹目录结构
 
 ```text
 你的工作文件夹/
@@ -102,7 +140,7 @@
 
 ---
 
-## 六、二次开发与工程结构（`anyd-dev/`）
+## 七、二次开发与工程结构（`anyd-dev/`）
 
 本工程纯依赖 **Python 3 标准库** 完成模块化源码拼装、校验与打包（开发前端源码零 Node/npm 依赖；仅打包 Windows / macOS Electron 安装包时需 Node 20+）。
 
@@ -110,19 +148,20 @@
 
 ```text
 anyd-dev/
-├─ VERSION                     唯一版本源（当前 5.3.0），通过 bump 同步全仓
+├─ VERSION                     唯一版本源（当前 5.3.2），通过 bump 同步全仓
 ├─ README.md                   使用说明与开发手册（本文件）
 ├─ docs/ARCHITECTURE.md        核心引擎与数据流架构说明
 ├─ src/
 │  ├─ template/                head.html · body.html · layout.html
-│  ├─ styles/                  7 个模块化样式分片（00-tokens .. 06-strategy-report）
+│  ├─ styles/                  8 个模块化样式分片（00-tokens .. 07-npd）
 │  ├─ vendor/                  echarts.min.js · xlsx.full.min.js（第三方库，按需延迟激活）
-│  ├─ core/                    11 个纯逻辑引擎（内联独立 <script>）
+│  ├─ core/                    12 个纯逻辑引擎（内联独立 <script>）
 │  │    binning · engine · classify · geo-map · chart · sample
-│  │    versioning · desktop-bridge · browser-runtime · lineup · ppt
-│  └─ app/                     15 个 UI 与交互切片（IIFE 闭包组装）
-│       01-core .. 07b-strategy-report · 08a..08e(对阵/图库/导出) · 09-workspace-boot · 10-overview
+│  │    versioning · desktop-bridge · browser-runtime · lineup · npd · ppt
+│  └─ app/                     16 个 UI 与交互切片（IIFE 闭包组装）
+│       01-core .. 07b-strategy-report · 08a..08e(对阵/图库/导出) · 09-workspace-boot · 10-overview · 11-npd
 ├─ desktop/                    Electron 跨平台桌面壳（Windows / macOS · anyd:// 安全协议 + 原生文件桥）
+│  └─ test/                    fs-bridge · local-rpc · npd-eprel-official · perf-load · smoke
 ├─ skill/                      AI 联动技能包（SKILL.md · references/*.md · scripts/）
 ├─ tools/build.py              构建 / 校验 / 监听 / 本地开发服 / 打包 / 部署 / 升版 / 桌面端同步
 └─ dist/                       构建输出目录（已 gitignore）
@@ -139,12 +178,12 @@ python3 tools/build.py verify                    # 构建 + CSS 规范（禁 bod
 python3 tools/build.py desktop-sync              # 同步构建单文件 HTML 到 desktop/app/anyd_app.html
 python3 tools/build.py deploy                    # 备份并部署到 ../.agents/skills/anyd-gfk-html
 python3 tools/build.py pack                      # 生成发布压缩包 dist/anyd-gfk-skill_html_v<VERSION>.zip
-python3 tools/build.py bump 5.3.0                # 同步版本号到 VERSION / versioning.js / get_app.py / SKILL.md / desktop
+python3 tools/build.py bump 5.3.2                # 同步版本号到 VERSION / versioning.js / get_app.py / SKILL.md / desktop
 ```
 
-### Windows & macOS 桌面端自动构建
+### Windows 桌面端与技能包自动构建
 
-- **GitHub Actions 云端构建（推荐）**：向仓库推送 `vX.Y.Z` 标签或在 Actions 手动触发 `Build Desktop App (Windows & macOS)`，自动并在 Windows 与 macOS 上并行执行校验、单测、Electron 冒烟测试，并产出 `AnyD-Setup-<VERSION>-x64.exe`、`AnyD-Portable-<VERSION>-win-x64.zip`、`AnyD-<VERSION>-mac-arm64.dmg` 与 `AnyD-<VERSION>-mac-x64.dmg`。
+- **GitHub Actions 云端构建（推荐）**：向仓库推送 `vX.Y.Z` 标签或在 Actions 手动触发 `Build Desktop App (Windows) & Skill`，自动在 Windows runner 上执行校验、单测、Electron 冒烟测试，产出 `AnyD-Setup-<VERSION>-x64.exe`、`AnyD-Portable-<VERSION>-win-x64.zip` 与 `anyd-gfk-skill_html_v<VERSION>.zip` 并发布至 Release（带 `SHA256SUMS.txt`）。
 - **本地 Windows 构建**：在安装有 Node.js 20+ 与 Python 3 的环境中运行 `desktop\scripts\build-win.bat`。
 - **本地 macOS 构建 / 运行**：在安装有 Node.js 20+ 与 Python 3 的 Mac 上运行 `bash desktop/scripts/build-mac.sh`（支持传参 `arm64` / `x64`），或 `cd desktop && npm install && npm start` 直接启动开发测试。
 
