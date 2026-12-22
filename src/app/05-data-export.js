@@ -481,8 +481,9 @@ async function parseSheetColStream(u8,entry,sst,onProgress){
   }
   return {sheet:{nRows:nRows,nCols:nCols,extraStrs:extraStrs,errs:errs,previewRows:previewRows,cols:cols},transfers:transfers};
 }
-async function parseXlsxNative(buf,id){
+async function parseXlsxNative(buf,id,opt){
   if(typeof DecompressionStream!=='function')return {fallbackSheetJS:true};
+  var firstOnly=!!(opt&&opt.firstSheetOnly);
   var u8=new Uint8Array(buf);
   var entries=parseZipEntries(u8);
   if(!entries||entries.has('EncryptedPackage')||!entries.has('xl/workbook.xml')||!entries.has('xl/_rels/workbook.xml.rels'))return {fallbackSheetJS:true};
@@ -494,13 +495,14 @@ async function parseXlsxNative(buf,id){
   var sst=sstEntry?parseSharedStrings(await inflateZipText(u8,sstEntry)):[];
   var sheetNames=sheetDefs.map(function(s){return s.name;});
   var totalComp=0;
-  for(var i=0;i<sheetDefs.length;i++){
+  var limitDefs=firstOnly?1:sheetDefs.length;
+  for(var i=0;i<limitDefs;i++){
     var e=entries.get(sheetDefs[i].target);
-    if(e&&sheetDefs[i].name!=='字段说明')totalComp+=Math.max(1,e.compSz);
+    if(e&&(firstOnly||sheetDefs[i].name!=='字段说明'))totalComp+=Math.max(1,e.compSz);
   }
   totalComp=Math.max(1,totalComp);
   var doneComp=0,sheets=[],transfers=[],isRaw=false;
-  for(var si=0;si<sheetDefs.length;si++){
+  for(var si=0;si<limitDefs;si++){
     var sd=sheetDefs[si];
     if(si>0&&sd.name==='字段说明')continue;
     var shEntry=entries.get(sd.target);
@@ -514,6 +516,7 @@ async function parseXlsxNative(buf,id){
     res.sheet.name=sd.name;
     sheets.push(res.sheet);
     for(var ti=0;ti<res.transfers.length;ti++)transfers.push(res.transfers[ti]);
+    if(firstOnly)break;
     if(si===0){
       isRaw=/RETAIL\\s+AUDIT/i.test(firstText(res.sheet.previewRows[0]));
       if(isRaw)break;
@@ -530,7 +533,7 @@ self.onmessage=async function(e){
     }
     if(msg.kind==='xlsx-fast'){
       try{
-        var fast=await parseXlsxNative(msg.buf,id);
+        var fast=await parseXlsxNative(msg.buf,id,{firstSheetOnly:!!msg.firstSheetOnly});
         if(fast.fallbackSheetJS){self.postMessage({id:id,ok:true,result:{kind:'fallback-sheetjs'}});return;}
         self.postMessage({id:id,ok:true,result:fast.result},fast.transfers);
       }catch(fe){
@@ -613,7 +616,7 @@ function getImportWorker(needXlsx){
     return null;
   }
 }
-function runImportWorker(kind,buf,fileName,onProgress){
+function runImportWorker(kind,buf,fileName,onProgress,extra){
   const needXlsx=kind!=='csv'&&kind!=='xlsx-fast';
   const st=getImportWorker(needXlsx);
   if(!st)return Promise.reject(new Error('no-worker'));
@@ -626,7 +629,7 @@ function runImportWorker(kind,buf,fileName,onProgress){
       reject(new Error('worker-timeout'));
     },180000);
     st.pending.set(id,{resolve,reject,timer,onProgress});
-    try{st.worker.postMessage({id,kind,buf,fileName},[buf]);}
+    try{st.worker.postMessage({id,kind,buf,fileName,firstSheetOnly:!!(extra&&extra.firstSheetOnly)},[buf]);}
     catch(e){st.pending.delete(id);clearTimeout(timer);reject(e);}
   });
 }
@@ -640,9 +643,9 @@ async function parseTableFileAsync(f,opt,onProgress){
   const isStrictXlsx=/\.xlsx$/i.test(f.name);
   const kind=opt&&opt.forEprel?(isXlsx?'eprel-xlsx':'csv'):(isXlsx?'xlsx':'csv');
   const buf=await f.arrayBuffer();
-  if(kind==='xlsx'&&isStrictXlsx&&typeof DecompressionStream==='function'){
+  if((kind==='xlsx'||kind==='eprel-xlsx')&&isStrictXlsx&&typeof DecompressionStream==='function'){
     try{
-      const fast=await runImportWorker('xlsx-fast',buf,f.name,onProgress);
+      const fast=await runImportWorker('xlsx-fast',buf,f.name,onProgress,{firstSheetOnly:kind==='eprel-xlsx'});
       if(fast&&fast.kind==='xlsx-col') return fast;
     }catch(e){
       console.warn('原生流式 OOXML 降级到 SheetJS Worker:',f.name,e);
@@ -808,13 +811,16 @@ async function handleFilesInner(fileList,opt){
   if(append&&interactive&&!opt.confirmed){ const pv=previewImport(tbs,DS); const go=await pauseOperation(()=>confirmImportPreview(pv)); if(!go){ hideLoading(); toast('已取消导入'); return null; } }   // 4.0.0：先看新增 / 替换哪些「国家 × 月份」
   operationStage(2,'建立索引与分类结果…'); await tick();
   const base=append?DS:null, prevFiles=base?base.report.files.length:0, prevSkipped=base?base.report.skipped.length:0;
+  const deltaSnap=typeof captureGfkDeltaSnapshot==='function'?captureGfkDeltaSnapshot(DS):null;
   let ds;
   try{ ds=await buildDatasetAsync(tbs,base,{type:'file',files:(base?base.source.files:[]).concat(files.map(f=>f.name)),loadedAt:new Date().toISOString()},{replace:append},(done,total)=>showLoading('建立索引与分类结果…',{completed:done,total,unit:'行'})); if(rawErr.length) ds.report.skipped.push(...rawErr); }
   catch(e){ hideLoading(); const ck={ok:false,rows:DS?DS.n:0,added:0,markets:[],months:{},files:[],skipped:String(e.message).split('\n').filter(Boolean),badMonths:[],missing:[],unknown:[],quality:[],classification:'',notes}; LAST_CHECK=ck; if(!silent) showImportCheck(ck); return ck; }
   operationStage(3,'更新分析视图…');await tick();
   await useDataset(ds,true);if(WEB&&!WEB.busy){showLoading('保存数据到工作文件夹…');await tick();await webFlush(true);} hideLoading();
   files.forEach(f=>{ const fp=fileFingerprint(f); if(fp) IMPORT_FINGERPRINTS.add(fp); });
-  const ck=buildImportCheck(ds,{prevFiles,skippedBefore:prevSkipped,notes}); ck.ruleCoverage=ruleCoverage(); LAST_CHECK=ck;
+  const ck=buildImportCheck(ds,{prevFiles,skippedBefore:prevSkipped,notes}); ck.ruleCoverage=ruleCoverage();
+  if(typeof computeGfkDeltaBrief==='function') ck.deltaBrief=computeGfkDeltaBrief(ds,deltaSnap);
+  LAST_CHECK=ck;
   if(!silent) showImportCheck(ck); else toast(`已载入 ${nf0.format(ck.added)} 行`);
   return ck;
 }
@@ -1486,6 +1492,305 @@ function openWorkspaceMenu(anchor,toggleFsFn,isFsFn){
     {label:'使用说明与联系…',fn:openHelp},
   ],{rebuild});
 }
+/* ============================== GfK 导入「本期增量快报」 ============================== */
+function captureGfkDeltaSnapshot(ds){
+  const snap={ prevYms:new Set(), prevMarkets:new Set(), prevN:0, prevUnlaunchedKeys:new Set(), prevType:ds&&ds.source?ds.source.type:'' };
+  if(ds&&ds.n&&ds.ym&&ds.source&&ds.source.type==='file'){
+    snap.prevN=ds.n;
+    for(let i=0;i<ds.n;i++) if(ds.ym[i]>0) snap.prevYms.add(ds.ym[i]);
+    if(ds.cols&&ds.cols.COUNTRY){
+      for(const lb of ds.cols.COUNTRY.labels) if(lb&&lb!==EMPTY) snap.prevMarkets.add(lb);
+    }
+  }
+  const cache=typeof NPD_CACHE!=='undefined'?NPD_CACHE:null;
+  if(cache&&cache.diff&&Array.isArray(cache.diff.records)){
+    for(const r of cache.diff.records) if(r.status==='unlaunched'&&r.modelKey) snap.prevUnlaunchedKeys.add(r.modelKey);
+  }
+  return snap;
+}
+function computeGfkDeltaBrief(ds,snap){
+  if(!ds||!ds.n||!ds.ym||!ds.cols||!ds.cols.UNITS) return null;
+  const s=snap||{ prevYms:new Set(), prevMarkets:new Set(), prevN:0, prevUnlaunchedKeys:new Set(), prevType:'' };
+  const ymSet=new Set();
+  for(let i=0;i<ds.n;i++) if(ds.ym[i]>0) ymSet.add(ds.ym[i]);
+  const allYms=[...ymSet].sort((a,b)=>a-b);
+  if(!allYms.length) return null;
+  const addedMonths=s.prevYms.size?allYms.filter(y=>!s.prevYms.has(y)):[];
+  const mkts=ds.cols.COUNTRY?ds.cols.COUNTRY.labels.filter(l=>l&&l!==EMPTY):[];
+  const addedMarkets=s.prevMarkets.size?mkts.filter(m=>!s.prevMarkets.has(m)):[];
+  const latestYm=allYms[allYms.length-1];
+  const prevMonthYm=allYms.length>=2?allYms[allYms.length-2]:0;
+  const G=(ds.dcols&&(ds.dcols.GROUPF||ds.dcols.GROUP))||(ds.cols&&(ds.cols.GROUPF||ds.cols.GROUP))||ds.cols.BRAND||null;
+  const U=ds.cols.UNITS.vals, ymArr=ds.ym;
+  let latestUnits=0, prevUnits=0;
+  const grpCur=new Map(), grpPrev=new Map();
+  for(let i=0;i<ds.n;i++){
+    const ym=ymArr[i], u=U[i];
+    if(!Number.isFinite(u)||u<=0) continue;
+    if(ym===latestYm){
+      latestUnits+=u;
+      if(G){ const g=G.labels[G.codes[i]]; if(g&&g!==EMPTY) grpCur.set(g,(grpCur.get(g)||0)+u); }
+    }else if(prevMonthYm&&ym===prevMonthYm){
+      prevUnits+=u;
+      if(G){ const g=G.labels[G.codes[i]]; if(g&&g!==EMPTY) grpPrev.set(g,(grpPrev.get(g)||0)+u); }
+    }
+  }
+  let topRiser=null, topFaller=null;
+  if(prevMonthYm&&G){
+    const allG=new Set([...grpCur.keys(),...grpPrev.keys()]);
+    for(const g of allG){
+      const d=(grpCur.get(g)||0)-(grpPrev.get(g)||0);
+      if(d>0&&(!topRiser||d>topRiser.delta)) topRiser={ group:g, delta:Math.round(d) };
+      if(d<0&&(!topFaller||d<topFaller.delta)) topFaller={ group:g, delta:Math.round(d) };
+    }
+  }
+  const newlyLanded=[];
+  if(s.prevUnlaunchedKeys.size&&ds.cols.MODEL&&typeof AnyDNpd!=='undefined'){
+    const seen=new Set();
+    for(const lb of ds.cols.MODEL.labels){
+      if(!lb||lb===EMPTY) continue;
+      const mk=AnyDNpd.normModelKey(lb);
+      if(mk&&s.prevUnlaunchedKeys.has(mk)&&!seen.has(mk)){ seen.add(mk); newlyLanded.push(lb); }
+    }
+  }
+  return {
+    addedMonths, addedMarkets, latestYm, latestUnits:Math.round(latestUnits),
+    prevMonthYm, prevUnits:Math.round(prevUnits),
+    momPct:prevUnits>0?((latestUnits-prevUnits)/prevUnits):null,
+    topRiser, topFaller, newlyLanded,
+    isAppend:s.prevType==='file'&&s.prevN>0,
+  };
+}
+
+/* ============================== 全局型号全息侧抽屉 ============================== */
+const MODEL_DRAWER_STATE={ el:null, chart:null, escHandler:null };
+function closeModelDrawer(){
+  if(MODEL_DRAWER_STATE.chart){ try{ MODEL_DRAWER_STATE.chart.dispose(); }catch{} MODEL_DRAWER_STATE.chart=null; }
+  if(MODEL_DRAWER_STATE.escHandler){ document.removeEventListener('keydown',MODEL_DRAWER_STATE.escHandler,true); MODEL_DRAWER_STATE.escHandler=null; }
+  if(MODEL_DRAWER_STATE.el){ try{ MODEL_DRAWER_STATE.el.remove(); }catch{} MODEL_DRAWER_STATE.el=null; }
+}
+function openModelDrawer(modelName,opt){
+  opt=opt||{};
+  const rawName=String(modelName||'').trim();
+  if(!rawName) return;
+  closeModelDrawer();
+  closePop();
+  const mk=typeof AnyDNpd!=='undefined'&&AnyDNpd.normModelKey?AnyDNpd.normModelKey(rawName):rawName.toUpperCase().replace(/[^A-Z0-9]/g,'');
+
+  // 1. 解析 GfK 型号档案
+  let gfkModel=null, gfkInfo=null;
+  if(DS&&DS.cols&&DS.cols.MODEL&&typeof modelInfo==='function'){
+    const labels=DS.cols.MODEL.labels||[];
+    if(labels.includes(rawName)) gfkModel=rawName;
+    else if(mk){
+      for(let i=0;i<labels.length;i++){
+        const lb=labels[i]; if(!lb||lb===EMPTY) continue;
+        const lmk=typeof AnyDNpd!=='undefined'&&AnyDNpd.normModelKey?AnyDNpd.normModelKey(lb):lb.toUpperCase().replace(/[^A-Z0-9]/g,'');
+        if(lmk===mk){ gfkModel=lb; break; }
+      }
+    }
+    if(gfkModel) gfkInfo=modelInfo(gfkModel);
+  }
+
+  // 2. 解析 EPREL 备案档案 + 同平台衍生型号
+  let ep=opt.eprelRec||null;
+  const epPool=(typeof NPD_CACHE!=='undefined'&&NPD_CACHE&&NPD_CACHE.diff&&Array.isArray(NPD_CACHE.diff.records))
+    ?NPD_CACHE.diff.records
+    :((typeof NPD!=='undefined'&&Array.isArray(NPD.records))?NPD.records:[]);
+  if(!ep&&epPool.length){
+    if(opt.eprelId) ep=epPool.find(r=>r.eprelId===String(opt.eprelId))||null;
+    if(!ep&&mk) ep=epPool.find(r=>(r.modelKey||(typeof AnyDNpd!=='undefined'?AnyDNpd.normModelKey(r.model):''))===mk)||null;
+  }
+  let siblings=[];
+  if(ep&&typeof NPD_CACHE!=='undefined'&&NPD_CACHE&&Array.isArray(NPD_CACHE.platforms)){
+    const pf=NPD_CACHE.platforms.find(p=>p.members&&p.members.some(m=>m.id===ep.id||(ep.modelKey&&m.modelKey===ep.modelKey)));
+    if(pf&&pf.members.length>1) siblings=pf.members.filter(m=>m.model!==(ep.model||rawName)).slice(0,12);
+  }
+
+  // 3. 汇总 GfK 月度销量/均价/国家分布
+  let totalU=0, totalE=0, firstYm=0, lastYm=0;
+  const months=[], uSeries=[], aspSeries=[];
+  const mktShares=[];
+  if(gfkInfo&&DS){
+    const span=DS.span||0;
+    for(let i=0;i<span;i++){
+      const u=gfkInfo.mu[i]||0, e=gfkInfo.me[i]||0;
+      if(u<=0&&e<=0) continue;
+      const ym=ymOfA(DS.baseA+i);
+      if(!firstYm) firstYm=ym; lastYm=ym;
+      totalU+=u; totalE+=e;
+      months.push(ymText(ym));
+      uSeries.push(Math.round(u));
+      aspSeries.push(u>0&&e>0?Math.round(e/u):null);
+    }
+    if(DS.cols.COUNTRY&&DS.cols.MODEL){
+      const code=DS.cols.MODEL.labels.indexOf(gfkModel);
+      const MC=DS.cols.MODEL.codes, CC=DS.cols.COUNTRY.codes, CL=DS.cols.COUNTRY.labels, UV=DS.cols.UNITS.vals;
+      const mMap=new Map();
+      for(let i=0;i<DS.n;i++){
+        if(MC[i]!==code) continue;
+        const u=UV[i]>0?UV[i]:0; if(!u) continue;
+        const cn=CL[CC[i]]; if(!cn||cn===EMPTY) continue;
+        mMap.set(cn,(mMap.get(cn)||0)+u);
+      }
+      [...mMap.entries()].sort((a,b)=>b[1]-a[1]).forEach(([cn,u])=>mktShares.push({cn,u:Math.round(u),pct:totalU>0?Math.round(u/totalU*1000)/10:0}));
+    }
+  }
+  const attr=(gfkInfo&&gfkInfo.attr)||{};
+  const displayModel=gfkModel||(ep&&ep.model)||rawName;
+  const brand=attr.BRAND||(ep&&ep.brand)||'';
+  const group=attr.GROUPF||attr.GROUP||(ep&&ep.group)||'';
+  const seg=attr.SEG||(ep&&ep.seg)||'';
+  const fb=attr.FB||(ep&&ep.fb)||'';
+  const eec=attr.EEC||(ep&&ep.eec)||'';
+  const asp=totalU>0&&totalE>0?Math.round(totalE/totalU):(ep&&ep.estAsp?ep.estAsp:null);
+
+  const badges=[];
+  if(group&&group!=='other') badges.push(h('span',{class:'npd-tag'},group));
+  if(brand) badges.push(h('span',{class:'npd-tag'},brand));
+  if(seg) badges.push(h('span',{class:'npd-tag'},seg));
+  if(fb) badges.push(h('span',{class:'npd-tag'},fb==='BI'?'BI 嵌入':'FS 独立'));
+  if(eec) badges.push(h('span',{class:'npd-eec '+eec.charAt(0)},eec.charAt(0)));
+  if(ep&&ep.status) badges.push(h('span',{class:'npd-st '+ep.status},ep.status==='unlaunched'?'EPREL 未上盘':ep.status==='variant'?'系列变体':'已在售'));
+  else if(gfkInfo) badges.push(h('span',{class:'npd-st landed'},'GfK 在售'));
+
+  const kwh=ep&&ep.kwh!=null?ep.kwh:(attr.KWH!=null&&Number.isFinite(+attr.KWH)?Math.round(+attr.KWH):null);
+  const vol=ep&&ep.vol!=null?ep.vol:(attr.VOL!=null&&Number.isFinite(+attr.VOL)?Math.round(+attr.VOL):null);
+  const noise=ep&&ep.noise!=null?ep.noise:(attr.NOISEDB!=null&&Number.isFinite(+attr.NOISEDB)?Math.round(+attr.NOISEDB):null);
+
+  const bodyNodes=[];
+  const photoBox=h('div',{class:'mdrawer-photo',hidden:true});
+  const syncPhoto=url=>{
+    if(!url) return;
+    photoBox.hidden=false;
+    photoBox.replaceChildren(h('img',{src:url,alt:displayModel}));
+  };
+  const syncP=typeof luGetModelPhoto==='function'?luGetModelPhoto(displayModel):null;
+  if(syncP) syncPhoto(syncP);
+  else if(typeof luGetPhotoViewUrl==='function'){
+    luGetPhotoViewUrl(displayModel).then(u=>{ if(u&&MODEL_DRAWER_STATE.el) syncPhoto(u); }).catch(()=>{});
+  }
+  bodyNodes.push(photoBox);
+
+  bodyNodes.push(h('div',{class:'mdrawer-kpis'},
+    h('div',{class:'mdrawer-kpi'},h('span',null,'GfK 累计销量'),h('b',null,gfkInfo?nf0.format(Math.round(totalU))+' 台':'—')),
+    h('div',{class:'mdrawer-kpi'},h('span',null,'均价 / 标价'),h('b',null,asp?'€'+nf0.format(asp):'—')),
+    h('div',{class:'mdrawer-kpi'},h('span',null,'能效 / 耗电'),h('b',null,(eec||'—')+(kwh!=null?` · ${kwh}kWh`:''))),
+    h('div',{class:'mdrawer-kpi'},h('span',null,'容积 / 噪音'),h('b',null,(vol!=null?vol+'L':'—')+(noise!=null?` · ${noise}dB`:'')))));
+
+  let chartBox=null;
+  if(gfkInfo&&months.length){
+    chartBox=h('div',{class:'mdrawer-chart'});
+    bodyNodes.push(h('section',{class:'mdrawer-sec'},
+      h('h4',null,'GfK 月度销量与均价走势',h('span',{class:'note'},`${ymText(firstYm)} – ${ymText(lastYm)}`)),
+      chartBox,
+      mktShares.length?h('div',{class:'mdrawer-chips'},...mktShares.map(ms=>h('span',{class:'npd-tag'},`${ms.cn} ${ms.pct}% (${nf0.format(ms.u)})`))):null));
+  }else{
+    bodyNodes.push(h('section',{class:'mdrawer-sec'},
+      h('h4',null,'GfK 零售监测状态'),
+      h('div',{class:'note'},'当前 GfK 数据集中暂未监测到该精确型号销量记录（属未上盘新品或需按系列变体核对）。')));
+  }
+
+  if(ep){
+    const dims=ep.heightMm&&ep.widthMm?`${ep.heightMm}×${ep.widthMm}×${ep.depthMm||'—'} mm`:'—';
+    const specPair=(k,v)=>h('div',{class:'mdrawer-spec'},h('span',null,k),h('b',null,v||'—'));
+    const epLink=ep.eprelUrl?h('a',{href:ep.eprelUrl,target:'_blank',rel:'noopener noreferrer',class:'link'},`${ep.eprelId||'查看'} ↗`):(ep.eprelId||'—');
+    bodyNodes.push(h('section',{class:'mdrawer-sec'},
+      h('h4',null,'EU EPREL 官方规格档案',epLink),
+      h('div',{class:'mdrawer-specs'},
+        specPair('首次上市日',ep.marketDate||'—'),
+        specPair('备案→上盘前置期',ep.leadMonths!=null?`${ep.leadMonths} 个月`:'—'),
+        specPair('尺寸 高×宽×深',dims),
+        specPair('总 / 冷藏 / 冷冻',`${ep.vol??'—'} / ${ep.volFresh??'—'} / ${ep.volFrozen??'—'} L`),
+        specPair('年耗电',ep.kwh!=null?`${ep.kwh} kWh`:'—'),
+        specPair('噪音 / 等级',`${ep.noise!=null?ep.noise+' dB':'—'}${ep.noiseClass?' · '+ep.noiseClass:''}`),
+        specPair('安装类型',ep.designType||ep.fb||'—'),
+        specPair('数据来源',ep.sourceSiteName||ep.source||'EPREL'))));
+  }
+
+  if(siblings.length){
+    bodyNodes.push(h('section',{class:'mdrawer-sec'},
+      h('h4',null,`同平台衍生型号（${siblings.length}）`,h('span',{class:'note'},'点击切换查看')),
+      h('div',{class:'mdrawer-chips'},...siblings.map(s=>h('button',{
+        type:'button',class:'mdrawer-sib',
+        onclick:()=>openModelDrawer(s.model,{eprelRec:s}),
+      },s.model)))));
+  }
+
+  const ftActs=[
+    h('button',{
+      type:'button',class:'btn sm primary',
+      onclick:e=>{
+        if(gfkModel&&typeof openLineupAssignMenu==='function'){ openLineupAssignMenu(e.currentTarget,gfkModel); }
+        else if(ep&&typeof pushVirtualToLineup==='function'){
+          closeModelDrawer();
+          pushVirtualToLineup({ model:ep.model,brand:ep.brand,group:ep.group,seg:ep.seg,segg:ep.segg,fb:ep.fb,asp:ep.estAsp||(ep.gfkMatch&&ep.gfkMatch.asp)||699,vol:ep.vol,eec:ep.eec,widthMm:ep.widthMm,heightMm:ep.heightMm,depthMm:ep.depthMm,noise:ep.noise,kwh:ep.kwh,eprelId:ep.eprelId,badge:ep.status==='unlaunched'?'EPREL 未上盘':'EPREL 变体' });
+        }else toast('当前型号暂无可加入对阵的字段信息');
+      },
+    },gfkModel?'＋ 加入对阵':'＋ 虚拟卡入对阵'),
+    (ep||seg)&&typeof jumpToDefinerFor==='function'?h('button',{
+      type:'button',class:'btn sm',
+      onclick:()=>{ closeModelDrawer(); setTab('npd'); jumpToDefinerFor({ seg:seg||'Combi60',fb:fb||'FS',eec:eec||'',benchmark:ep||{model:displayModel,brand,group,vol,kwh,noise},tier:'flagship' }); },
+    },'设为立项对标'):null,
+    gfkModel?h('button',{
+      type:'button',class:'btn sm',
+      onclick:()=>{
+        closeModelDrawer();
+        setTab('explore');
+        if(typeof setBT==='function') setBT('models');
+        if(typeof MB!=='undefined'){ MB.q=gfkModel; MB.sel=gfkModel; }
+        if(typeof renderModels==='function') renderModels();
+      },
+    },'分析页查看'):null,
+    h('button',{
+      type:'button',class:'btn sm ghost',style:'margin-left:auto',
+      onclick:()=>{ navigator.clipboard?.writeText(displayModel).then(()=>toast(`已复制 ${displayModel}`)).catch(()=>{}); },
+    },'复制型号'),
+  ];
+
+  const backdrop=h('div',{
+    class:'mdrawer-backdrop',
+    onclick:e=>{ if(e.target===backdrop) closeModelDrawer(); },
+  },h('aside',{class:'mdrawer',role:'dialog','aria-label':`${displayModel} 全息详情`},
+    h('div',{class:'mdrawer-hd'},
+      h('div',{class:'mdrawer-title-wrap'},
+        h('h3',{class:'mdrawer-title',title:'点击复制型号',onclick:()=>{ navigator.clipboard?.writeText(displayModel).then(()=>toast(`已复制 ${displayModel}`)).catch(()=>{}); }},displayModel),
+        h('div',{class:'mdrawer-badges'},...badges)),
+      h('button',{type:'button',class:'mdrawer-close','aria-label':'关闭全息抽屉',onclick:closeModelDrawer},'×')),
+    h('div',{class:'mdrawer-body'},...bodyNodes),
+    h('div',{class:'mdrawer-ft'},...ftActs)));
+
+  const onEsc=e=>{ if(e.key==='Escape'){ e.preventDefault(); e.stopPropagation(); closeModelDrawer(); } };
+  document.addEventListener('keydown',onEsc,true);
+  MODEL_DRAWER_STATE.el=backdrop;
+  MODEL_DRAWER_STATE.escHandler=onEsc;
+  document.body.append(backdrop);
+
+  if(chartBox&&typeof echarts!=='undefined'){
+    requestAnimationFrame(()=>{
+      if(!MODEL_DRAWER_STATE.el) return;
+      const dark=document.documentElement.dataset.theme==='dark'||(!document.documentElement.dataset.theme&&matchMedia('(prefers-color-scheme: dark)').matches);
+      const ch=echarts.init(chartBox);
+      MODEL_DRAWER_STATE.chart=ch;
+      ch.setOption({
+        animationDuration:200,
+        tooltip:{ trigger:'axis', confine:true },
+        legend:{ top:0, textStyle:{ color:dark?'#b4c2d8':'#33455e', fontSize:11 } },
+        grid:{ left:10, right:10, top:30, bottom:18, containLabel:true },
+        xAxis:{ type:'category', data:months, axisLabel:{ color:dark?'#b4c2d8':'#33455e', fontSize:10 }, axisLine:{ lineStyle:{ color:dark?'#32415c':'#c4d2e4' } } },
+        yAxis:[
+          { type:'value', name:'台', nameTextStyle:{ color:dark?'#7f8fa8':'#60728a', fontSize:10 }, axisLabel:{ color:dark?'#7f8fa8':'#60728a', fontSize:10 }, splitLine:{ lineStyle:{ color:dark?'#1f2a3f':'#e1e9f3', type:'dashed' } } },
+          { type:'value', name:'€', nameTextStyle:{ color:dark?'#7f8fa8':'#60728a', fontSize:10 }, axisLabel:{ color:dark?'#7f8fa8':'#60728a', fontSize:10 }, splitLine:{ show:false } },
+        ],
+        series:[
+          { name:'销量', type:'bar', barMaxWidth:18, itemStyle:{ color:dark?'#4b96ff':'#0150ff', borderRadius:[3,3,0,0] }, data:uSeries },
+          { name:'均价 €', type:'line', yAxisIndex:1, smooth:0.25, symbolSize:5, lineStyle:{ color:dark?'#38d9f5':'#e3642f', width:2 }, itemStyle:{ color:dark?'#38d9f5':'#e3642f' }, data:aspSeries },
+        ],
+      });
+    });
+  }
+}
+
 function openCommandPalette(){
   const box=$('#modalBody'), shell=$('#modal .modal-box');
   if(!box||!shell) return;
@@ -1526,6 +1831,9 @@ function openCommandPalette(){
   (typeof LINEUPS!=='undefined'?LINEUPS:[]).slice(0,15).forEach(lu=>{
     items.push({grp:'产品对阵阵容',label:lu.name,sub:`${(lu.items||[]).length} 系列`,keys:`对阵 阵容 ${lu.name}`,run:()=>navigateWithContext('lineup',{lineupId:lu.id})});
   });
+  (typeof NPD!=='undefined'&&Array.isArray(NPD.concepts)?NPD.concepts:[]).slice(0,10).forEach(c=>{
+    items.push({grp:'新品立项草案',label:c.name,sub:`${c.seg||''} · ${c.score??'—'}分`,keys:`新品 立项 草案 ${c.name} ${c.seg||''}`,run:()=>{ setTab('npd'); if(typeof NPD_UI!=='undefined'){ NPD_UI.subtab='definer'; NPD_UI.editingConceptId=c.id; NPD_UI.draft=clone(c); NPD_UI.defSeg=c.seg; NPD_UI.defBand=c.band||''; } if(typeof renderNpdTab==='function') renderNpdTab(); }});
+  });
   items.push(
     {grp:'快捷导出',label:'一键导出汇报大礼包（大盘 + 报告 + 看板 + 对阵）',sub:'大礼包',keys:'导出 汇报 大礼包 bundle ppt pdf zip',run:()=>triggerCurrentTabQuickExport('bundle')},
     {grp:'快捷导出',label:'导出当前页 PPT (.pptx)',sub:'PPT',keys:'导出 ppt pptx 幻灯片',run:()=>triggerCurrentTabQuickExport('ppt')},
@@ -1545,35 +1853,65 @@ function openCommandPalette(){
     {grp:'快捷操作',label:'打开使用说明',sub:'帮助',keys:'帮助 说明 快捷键',run:openHelp}
   );
   let activeIdx=0, filtered=items.slice(0,16);
-  const inp=h('input',{id:'cmdkInput',type:'text',class:'cmdk-inp',placeholder:'搜索板块、国家、品牌、字段、保存的分析或操作…',autocomplete:'off','aria-label':'命令面板搜索'});
+  const inp=h('input',{id:'cmdkInput',type:'text',class:'cmdk-inp',placeholder:'搜索型号、EPREL 编号、品牌、国家、板块、分析或操作…',autocomplete:'off','aria-label':'命令面板搜索'});
   const listEl=h('div',{class:'cmdk-list',role:'listbox'});
   const runAt=idx=>{ const it=filtered[idx]; if(!it) return; closeModal(); it.run(); };
   const draw=()=>{
     const q=inp.value.trim().toLowerCase();
     let pool=q?items.filter(it=>it.keys.toLowerCase().includes(q)):items;
-    // 动态型号检索：输入 >=2 字符时实时检索在库型号，直达型号详情卡
-    if(q.length>=2&&DS&&DS.cols&&DS.cols.MODEL){
-      const mHits=[];
-      const labels=DS.cols.MODEL.labels||[];
-      for(let i=0;i<labels.length&&mHits.length<6;i++){
-        const lb=labels[i];
-        if(lb&&lb!==EMPTY&&lb.toLowerCase().includes(q)){
-          mHits.push({
-            grp:'在库型号直达',
-            label:`查看型号：${lb}`,
-            sub:'型号榜',
-            keys:lb,
-            run:()=>{
-              setTab('explore');
-              if(typeof setBT==='function') setBT('models');
-              if(typeof MB!=='undefined'){ MB.q=lb; MB.sel=lb; }
-              if(typeof renderModels==='function') renderModels();
-              setTimeout(()=>{ const el=$('#modelPane'); if(el) el.scrollIntoView({block:'nearest'}); },60);
-            },
-          });
+    // 动态全库检索：同时命中 GfK 在售型号与 EU EPREL 备案型号 / EPREL 编号，回车弹出全息侧抽屉
+    if(q.length>=2){
+      const qCompact=q.replace(/[^a-z0-9]/g,'');
+      const hitMap=new Map();
+      const scoreHit=(label,qStr)=>{ const lo=label.toLowerCase(); return lo===qStr?3:lo.startsWith(qStr)?2:lo.includes(qStr)?1:0; };
+      if(DS&&DS.cols&&DS.cols.MODEL){
+        const labels=DS.cols.MODEL.labels||[];
+        const gHits=[];
+        for(let i=0;i<labels.length;i++){
+          const lb=labels[i]; if(!lb||lb===EMPTY) continue;
+          const sc=scoreHit(lb,q);
+          if(sc>0){ gHits.push({lb,sc}); if(sc===3&&gHits.length>=8) break; }
+        }
+        gHits.sort((a,b)=>b.sc-a.sc||a.lb.length-b.lb.length);
+        for(const gh of gHits.slice(0,8)){
+          const mk=typeof AnyDNpd!=='undefined'?AnyDNpd.normModelKey(gh.lb):gh.lb.toUpperCase().replace(/[^A-Z0-9]/g,'');
+          hitMap.set(mk,{ model:gh.lb, hasGfk:true, eprelRec:null, sc:gh.sc });
         }
       }
-      if(mHits.length) pool=[...mHits,...pool];
+      const epPool=(typeof NPD_CACHE!=='undefined'&&NPD_CACHE&&NPD_CACHE.diff&&Array.isArray(NPD_CACHE.diff.records))
+        ?NPD_CACHE.diff.records
+        :((typeof NPD!=='undefined'&&Array.isArray(NPD.records))?NPD.records:[]);
+      if(epPool.length){
+        const eHits=[];
+        for(let i=0;i<epPool.length;i++){
+          const r=epPool[i]; if(!r||!r.model) continue;
+          const idMatch=r.eprelId&&String(r.eprelId).toLowerCase().includes(q)?2:0;
+          const mMatch=scoreHit(r.model,q);
+          const kMatch=(!mMatch&&qCompact.length>=2&&r.modelKey&&r.modelKey.toLowerCase().includes(qCompact))?1:0;
+          const sc=Math.max(idMatch,mMatch,kMatch);
+          if(sc>0) eHits.push({r,sc});
+        }
+        eHits.sort((a,b)=>b.sc-a.sc||a.r.model.length-b.r.model.length);
+        for(const eh of eHits.slice(0,8)){
+          const mk=eh.r.modelKey||(typeof AnyDNpd!=='undefined'?AnyDNpd.normModelKey(eh.r.model):eh.r.model.toUpperCase());
+          const ex=hitMap.get(mk);
+          if(ex){ ex.eprelRec=eh.r; ex.sc=Math.max(ex.sc,eh.sc); }
+          else hitMap.set(mk,{ model:eh.r.model, hasGfk:false, eprelRec:eh.r, sc:eh.sc });
+        }
+      }
+      const dynItems=[...hitMap.values()].sort((a,b)=>b.sc-a.sc).slice(0,10).map(h=>{
+        const ep=h.eprelRec;
+        const badge=h.hasGfk&&ep?'GfK + EPREL':h.hasGfk?'GfK 在售':(ep&&ep.status==='unlaunched'?`EPREL 未上盘${ep.eec?' · '+ep.eec+'级':''}`:'EPREL 备案');
+        const prefix=ep&&ep.brand?`${ep.brand} · `:'';
+        return {
+          grp:'型号全息直达',
+          label:`${prefix}${h.model}${ep&&ep.eprelId?` (#${ep.eprelId})`:''}`,
+          sub:badge,
+          keys:h.model,
+          run:()=>openModelDrawer(h.model,{eprelRec:ep,eprelId:ep&&ep.eprelId}),
+        };
+      });
+      if(dynItems.length) pool=[...dynItems,...pool];
     }
     filtered=pool.slice(0,20);
     if(activeIdx>=filtered.length) activeIdx=Math.max(0,filtered.length-1);

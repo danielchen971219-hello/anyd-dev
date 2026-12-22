@@ -124,12 +124,37 @@ function showImportCheck(ck){
   }
   ck.notes.forEach(s=>parts.push(li('ok',esc(s))));
   $('#modal .modal-box').classList.remove('xl');
+  let briefHtml='';
+  if(ck.ok&&ck.deltaBrief){
+    const db=ck.deltaBrief;
+    const momTxt=db.momPct!=null?`${db.momPct>=0?'+':''}${(db.momPct*100).toFixed(1)}%`:'—';
+    const momCls=db.momPct==null?'':(db.momPct>=0?'up':'down');
+    briefHtml=`<div class="imp-brief">
+      <div class="imp-brief-hd"><span>⚡ 本期导入增量快报</span><span class="note">${db.isAppend?'增量累积':'全量载入'} · 最新月 ${ymText(db.latestYm)}</span></div>
+      <div class="imp-brief-grid">
+        <div class="imp-brief-stat"><span>新增月份 / 市场</span><b>${db.addedMonths.length?`+${db.addedMonths.length}月`:'无新增月'}${db.addedMarkets.length?` · +${db.addedMarkets.length}国`:''}</b></div>
+        <div class="imp-brief-stat"><span>最新月销量（环比）</span><b class="${momCls}">${nf0.format(db.latestUnits)} (${momTxt})</b></div>
+        ${db.topRiser?`<div class="imp-brief-stat"><span>环比涨幅领跑</span><b class="up">${esc(db.topRiser.group)} +${nf0.format(db.topRiser.delta)}</b></div>`:''}
+        ${db.topFaller?`<div class="imp-brief-stat"><span>环比跌幅最大</span><b class="down">${esc(db.topFaller.group)} ${nf0.format(db.topFaller.delta)}</b></div>`:''}
+        ${db.newlyLanded&&db.newlyLanded.length?`<div class="imp-brief-stat"><span>EPREL 首次登陆</span><b class="up">${db.newlyLanded.length} 款转化</b></div>`:''}
+      </div>
+      <div class="imp-brief-acts">
+        <button type="button" class="btn sm primary" id="ckBriefOv">打开大盘故事板 ↗</button>
+        ${db.topRiser?`<button type="button" class="btn sm" id="ckBriefRiser">看 ${esc(db.topRiser.group)} 走势 ↗</button>`:''}
+        ${db.newlyLanded&&db.newlyLanded.length?`<button type="button" class="btn sm" id="ckBriefLanded">去新品看已登陆 (${db.newlyLanded.length}) ↗</button>`:''}
+      </div>
+    </div>`;
+  }
   $('#modalBody').innerHTML=`<h2>导入检查</h2>
+    ${briefHtml}
     ${ck.files.length?`<table class="u-mb"><thead><tr><th>文件 / 工作表</th><th>行数</th><th>市场</th><th>月份</th></tr></thead><tbody>${ck.files.map(f=>`<tr><td>${esc(f.name)}</td><td>${nf0.format(f.rows)}</td><td>${esc((f.markets||[]).join('、'))}</td><td>${f.from} – ${f.to}</td></tr>`).join('')}</tbody></table>`:''}
     <div class="ck">${parts.join('')}</div>
     <p class="u-flex u-mt"><button class="btn primary" id="ckOk">知道了</button><button class="btn" id="ckTpl">下载标准模板</button></p>`;
   $('#modal').hidden=false;
   $('#ckOk').onclick=closeModal; $('#ckTpl').onclick=downloadTemplate; if($('#ckRules')) $('#ckRules').onclick=openRuleCheck; if($('#ckAdjust')) $('#ckAdjust').onclick=()=>ruleDraft(RULE_POLICY.ruleset);
+  if($('#ckBriefOv')) $('#ckBriefOv').onclick=()=>{ closeModal(); setTab('overview'); };
+  if($('#ckBriefRiser')&&ck.deltaBrief&&ck.deltaBrief.topRiser) $('#ckBriefRiser').onclick=()=>{ const g=ck.deltaBrief.topRiser.group; closeModal(); navigateWithContext('explore',{brand:g,x:'T_M'}); };
+  if($('#ckBriefLanded')) $('#ckBriefLanded').onclick=()=>{ closeModal(); if(typeof NPD_UI!=='undefined'){ NPD_UI.subtab='catalog'; NPD_UI.catStatus='landed'; } setTab('npd'); if(typeof renderNpdTab==='function') renderNpdTab(); };
   $$('.ck-q-act',$('#modalBody')).forEach(btn=>btn.onclick=()=>{
     const act=btn.dataset.qact;
     closeModal();
@@ -735,7 +760,7 @@ async function init(){
   warmupDuringIntro();
 }
 window.GFK4={get chart(){return chart;},get DS(){return DS;},get STATE(){return STATE;},set STATE(v){ STATE=normCfg(v); schedule(); },get market(){return CUR_MKT;},set market(v){ setMarket(v); },
-  compute,enrich,modelRank,classifyRows,setLayout,setRuleset,render,get REPORTS(){return REPORTS;},openReportById,setTab,setAppTheme,navigateWithContext,openCommandPalette,toggleActiveWorkspaceNav,enterPresent,exitPresent,registerHistAdapter};
+  compute,enrich,modelRank,classifyRows,setLayout,setRuleset,render,get REPORTS(){return REPORTS;},openReportById,setTab,setAppTheme,navigateWithContext,openCommandPalette,openModelDrawer,closeModelDrawer,toggleActiveWorkspaceNav,enterPresent,exitPresent,registerHistAdapter};
 Object.assign(window.AnyD=window.AnyD||{},window.GFK4);
 /* Excel 公式和条件编辑共用同一表达式。 */
 function openFormulaRuleEditor(rs,isNew,opt={}){

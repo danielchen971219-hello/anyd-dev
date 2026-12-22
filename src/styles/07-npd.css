@@ -76,9 +76,9 @@
 
 /* 图表容器 */
 .npd-charts-col{display:flex;flex-direction:column;gap:14px;min-width:0}
-.npd-chart-box{width:100%;height:245px}
+.npd-chart-box{width:100%;height:260px}
 .npd-adv-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-items:start}
-.npd-adv-chart{width:100%;height:300px}
+.npd-adv-chart{width:100%;height:348px}
 .npd-adv-ctrls{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
 .npd-adv-ctrls select{height:26px;padding:0 7px;border-radius:var(--r-sm);border:1px solid var(--border-2);background:var(--surface-2);color:var(--ink);font-size:var(--fs-xs)}
 .npd-radar-box{width:100%;height:265px}
@@ -111,17 +111,17 @@
 .npd-st.landed{background:color-mix(in srgb,var(--up) 15%,transparent);color:var(--up)}
 
 /* 辅助新品定义：左右工作区 */
-.npd-def-grid{display:grid;grid-template-columns:minmax(0,1.08fr) minmax(0,1.12fr);gap:14px;align-items:start}
+.npd-def-grid{display:grid;grid-template-columns:minmax(0,1.22fr) minmax(0,1fr);gap:14px;align-items:start}
 .npd-matrix-wrap{overflow:auto;border:1px solid var(--border);border-radius:var(--r-md)}
-.npd-matrix{width:100%;border-collapse:separate;border-spacing:3px;font-size:11.5px;background:var(--surface-2);padding:4px}
-.npd-matrix th{padding:6px 6px;color:var(--muted);font-weight:650;text-align:center;white-space:nowrap}
-.npd-matrix th:first-child{text-align:left;padding-left:8px}
-.npd-mcell{position:relative;padding:6px 5px;border-radius:6px;border:1px solid transparent;text-align:center;cursor:pointer;transition:transform 120ms var(--ease),border-color 140ms var(--ease),box-shadow 140ms var(--ease)}
+.npd-matrix{width:100%;border-collapse:separate;border-spacing:1px;font-size:10px;background:var(--surface-2);padding:2px;table-layout:auto}
+.npd-matrix th{padding:4px 2px;font-size:9.5px;color:var(--muted);font-weight:650;text-align:center;white-space:nowrap}
+.npd-matrix th:first-child{text-align:left;padding-left:4px;max-width:68px;overflow:hidden;text-overflow:ellipsis}
+.npd-mcell{position:relative;padding:4px 1px;min-width:0;border-radius:5px;border:1px solid transparent;text-align:center;cursor:pointer;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;transition:transform 120ms var(--ease),border-color 140ms var(--ease),box-shadow 140ms var(--ease)}
 .npd-mcell:hover{transform:translateY(-1px);border-color:var(--accent)}
 .npd-mcell.on{border:2px solid var(--accent);box-shadow:0 0 0 2px var(--glow-accent)}
-.npd-mcell-sc{font-family:var(--font-mono);font-size:13px;font-weight:750;line-height:1.1}
-.npd-mcell-sub{font-size:10px;opacity:.85;margin-top:2px;white-space:nowrap}
-.npd-mcell-ep{position:absolute;top:2px;right:3px;font-family:var(--font-mono);font-size:9.5px;font-weight:700;padding:0 3px;border-radius:3px;background:rgba(0,0,0,.18);color:inherit}
+.npd-mcell-sc{font-family:var(--font-mono);font-size:12.5px;font-weight:750;line-height:1.1}
+.npd-mcell-sub{font-size:9.5px;letter-spacing:-.02em;opacity:.85;line-height:1.1;white-space:nowrap}
+.npd-mcell-ep{display:inline-flex;align-items:center;justify-content:center;font-family:var(--font-mono);font-size:9px;font-weight:700;line-height:1.2;padding:0 3px;border-radius:3px;background:rgba(0,0,0,.14);color:inherit;white-space:nowrap}
 
 /* 三档规格推荐卡 */
 .npd-tiers{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
@@ -224,6 +224,12 @@
   .npd-kpis{grid-template-columns:repeat(3,minmax(0,1fr))}
   .npd-radar-grid,.npd-adv-grid,.npd-def-grid,.npd-eval-split,.npd-rivals{grid-template-columns:1fr}
 }
+.npd-tbl th.sortable{cursor:pointer;user-select:none;transition:color 120ms var(--ease)}
+.npd-tbl th.sortable:hover{color:var(--ink)}
+.npd-tbl th.sortable .ar{margin-left:3px;color:var(--accent);font-size:10px}
+.npd-model-link{border:0;background:none;padding:0;margin:0;color:var(--ink);font-family:var(--font-mono);font-weight:700;font-size:inherit;cursor:pointer;text-align:left}
+.npd-model-link:hover{color:var(--accent);text-decoration:underline}
+.npd-vspacer td{padding:0!important;border:0!important;background:transparent!important;height:0}
 @media (max-width:780px){
   .npd-kpis,.npd-imp-summary{grid-template-columns:repeat(2,minmax(0,1fr))}
   .npd-tiers,.npd-form-grid{grid-template-columns:repeat(2,minmax(0,1fr))}

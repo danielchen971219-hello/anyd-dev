@@ -6,7 +6,16 @@
 .brand{display:flex;align-items:center;gap:10px;min-width:0;flex:1;overflow:hidden}
 .brand h1{font-size:var(--fs-md);margin:0;font-weight:700;white-space:nowrap;letter-spacing:-.02em;display:inline-flex;align-items:baseline;gap:5px;flex-shrink:0}
 .brand h1 small{font-size:var(--fs-xs);font-weight:500;color:var(--muted);letter-spacing:0}
-.brand-ver{display:inline-block;padding:1px 7px;border-radius:var(--r-sm);background:color-mix(in srgb,var(--accent) 7%,var(--surface-2));border:1px solid color-mix(in srgb,var(--accent) 22%,var(--border));color:var(--accent);font-family:var(--font-mono);font-size:11px;font-weight:600;line-height:1.45;font-variant-numeric:tabular-nums;letter-spacing:.02em;flex-shrink:0}
+.brand-ver{display:inline-block;padding:1px 7px;border-radius:var(--r-sm);background:color-mix(in srgb,var(--accent) 7%,var(--surface-2));border:1px solid color-mix(in srgb,var(--accent) 22%,var(--border));color:var(--accent);font-family:var(--font-mono);font-size:11px;font-weight:600;line-height:1.45;font-variant-numeric:tabular-nums;letter-spacing:.02em;flex-shrink:0;white-space:nowrap}
+@media (max-width:1360px){
+  .top{padding:8px 12px;gap:8px}
+  .brand{gap:6px;flex:0 1 auto}
+  .actions{gap:4px}
+  .actions .btn{padding:4px 8px;font-size:var(--fs-xs)}
+}
+@media (max-width:1290px){
+  .brand h1 small{display:none}
+}
 .badge{font-size:var(--fs-xs);color:var(--ink-2);background:var(--surface-2);border:1px solid var(--border);border-radius:999px;padding:1px 9px;white-space:nowrap;min-width:0;overflow:hidden;text-overflow:ellipsis}
 @media (max-width:1460px){.brand .badge{display:none}}
 .actions{display:flex;gap:6px;flex-wrap:wrap;align-items:center;flex-shrink:0}
@@ -486,3 +495,45 @@ body.has-modal #explore,body.has-modal #board,body.has-modal #reportView,body.ha
 .cmdk-it-sub{font-size:var(--fs-xs);color:var(--muted);flex-shrink:0}
 .cmdk-empty{padding:24px 12px;text-align:center;color:var(--muted);font-size:var(--fs-sm)}
 .cmdk-ft{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 14px;border-top:1px solid var(--grid);background:var(--surface-2);font-size:var(--fs-xs);color:var(--muted)}
+
+/* 全局型号全息侧抽屉 */
+.mdrawer-backdrop{position:fixed;inset:0;z-index:calc(var(--z-modal) + 4);background:rgba(11,21,38,.36);backdrop-filter:blur(2px);display:flex;justify-content:flex-end}
+.mdrawer{width:min(540px,95vw);height:100%;background:var(--surface);border-left:1px solid var(--border);box-shadow:var(--shadow);display:flex;flex-direction:column;animation:mdrawerIn 180ms var(--ease) both}
+@keyframes mdrawerIn{from{transform:translateX(28px);opacity:0}to{transform:none;opacity:1}}
+.mdrawer-hd{padding:14px 18px;border-bottom:1px solid var(--border);display:flex;align-items:flex-start;justify-content:space-between;gap:12px;background:var(--surface)}
+.mdrawer-title-wrap{min-width:0;display:flex;flex-direction:column;gap:6px}
+.mdrawer-title{margin:0;font-family:var(--font-mono);font-size:19px;font-weight:750;color:var(--ink);cursor:pointer;word-break:break-all;line-height:1.2}
+.mdrawer-title:hover{color:var(--accent)}
+.mdrawer-badges{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+.mdrawer-close{border:0;background:var(--surface-2);color:var(--ink-2);width:30px;height:30px;border-radius:50%;font-size:18px;line-height:1;cursor:pointer;flex-shrink:0;display:grid;place-items:center}
+.mdrawer-close:hover{background:var(--hover);color:var(--ink)}
+.mdrawer-body{flex:1;overflow-y:auto;padding:14px 18px;display:flex;flex-direction:column;gap:12px}
+.mdrawer-photo{display:flex;align-items:center;justify-content:center;padding:10px;border-radius:var(--r-md);background:var(--surface-2);border:1px solid var(--border)}
+.mdrawer-photo img{max-height:140px;max-width:100%;object-fit:contain;border-radius:6px}
+.mdrawer-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+.mdrawer-kpi{padding:9px 10px;border-radius:var(--r-sm);background:var(--surface-2);border:1px solid var(--border);display:flex;flex-direction:column;gap:2px}
+.mdrawer-kpi span{font-size:10.5px;color:var(--muted)}
+.mdrawer-kpi b{font-family:var(--font-mono);font-size:14px;color:var(--ink);white-space:nowrap}
+.mdrawer-sec{padding:11px 13px;border-radius:var(--r-md);background:var(--surface-2);border:1px solid var(--border);display:flex;flex-direction:column;gap:8px}
+.mdrawer-sec h4{margin:0;font-size:var(--fs-xs);font-weight:700;color:var(--ink);display:flex;align-items:center;justify-content:space-between;gap:8px}
+.mdrawer-chart{width:100%;height:190px}
+.mdrawer-specs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 14px;font-size:var(--fs-xs)}
+.mdrawer-spec{display:flex;justify-content:space-between;gap:8px;padding:3px 0;border-bottom:1px dashed var(--grid)}
+.mdrawer-spec span{color:var(--muted)}
+.mdrawer-spec b{font-family:var(--font-mono);color:var(--ink);font-weight:600;text-align:right}
+.mdrawer-chips{display:flex;flex-wrap:wrap;gap:5px}
+.mdrawer-sib{border:1px solid var(--border);background:var(--surface);color:var(--ink-2);padding:3px 8px;border-radius:999px;font-family:var(--font-mono);font-size:11px;cursor:pointer}
+.mdrawer-sib:hover{border-color:var(--accent);color:var(--accent);background:var(--accent-soft)}
+.mdrawer-ft{padding:11px 18px;border-top:1px solid var(--border);background:var(--surface-2);display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+
+/* 导入后「本期增量快报」摘要卡 */
+.imp-brief{padding:12px 14px;border-radius:var(--r-md);border:1px solid color-mix(in srgb,var(--accent) 28%,var(--border));background:linear-gradient(135deg,color-mix(in srgb,var(--accent) 6%,var(--surface)) 0%,color-mix(in srgb,var(--cyan) 5%,var(--surface)) 100%);display:flex;flex-direction:column;gap:8px;margin-bottom:10px}
+.imp-brief-hd{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:var(--fs-sm);font-weight:700;color:var(--ink)}
+.imp-brief-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px}
+.imp-brief-stat{padding:7px 10px;border-radius:var(--r-sm);background:var(--surface);border:1px solid var(--border);display:flex;flex-direction:column;gap:2px}
+.imp-brief-stat span{font-size:11px;color:var(--muted)}
+.imp-brief-stat b{font-family:var(--font-mono);font-size:14px;color:var(--ink)}
+.imp-brief-stat b.up{color:var(--up)}
+.imp-brief-stat b.down{color:var(--down)}
+.imp-brief-acts{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+@media (max-width:560px){.mdrawer-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.mdrawer-specs{grid-template-columns:1fr}}

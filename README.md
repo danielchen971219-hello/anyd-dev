@@ -1,77 +1,124 @@
-# AnyD 多维数据分析工作台 · GfK（v5.3.2）
+# AnyD 多维数据分析工作台 · GfK（v5.4.0）
 
 **AnyD for GfK** 是一套面向家电 GfK 零售监测数据的**零安装、纯离线、全链路多维数据分析工作台**（支持浏览器单文件 HTML 版与 Windows / macOS Electron 桌面端，并可与智小能 AI 技能及 `agent-browser` 双向联动）。
 
-> 维护人：**陈贇豪**（工号：`20022510`） · 当前版本：**v5.3.2** · 架构详解见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+> 维护人：**陈贇豪**（工号：`20022510`） · 当前版本：**v5.4.0** · 架构详解见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 
 ---
 
-## 一、v5.3.2 更新记录（最新）
+## 一、完整更新日志（Changelog）
 
-### 1. 超大表导入与初始启动架构重构（消除导入卡死 / 无响应）
+### v5.4.0（最新）— EPREL 极速导入、展示遮挡清零与三大交互体验跃升
 
+#### 1. EPREL 官方数据导入全链路深度提速
+- **SIMD `indexOf` 列跳跃 + 两阶段懒物化索引**（[src/core/npd.js](src/core/npd.js)）：
+  - 预筛阶段（`indexEprelCsv` / `indexEprelCsvAsync`）只扫描官方 196 列中的前 7 个必要列（仅至第 10 列，跳过 **94.4%** 字节），以 `TypedArray` 存储行偏移与年份/标志位掩码（`yearMasks`）；预筛弹窗切换品牌、酒柜或年份改为 **`O(年份数)`** 瞬时计数。
+  - 确认导入后才按勾选集合物化字段（`materializeEprelCsvAsync`），主字段仅扫至第 31 列（跳过 **84%** 字节）；遇到跨行引号自动回退 RFC 4180 续接；跳过前导 BOM 并移除 `45 MB` CSV 整串 `trim()` 拷贝。
+- **EPREL `.xlsx` 接入流式原生 OOXML Worker + 列式直读**（[src/app/05-data-export.js](src/app/05-data-export.js)、[src/core/npd.js](src/core/npd.js)）：
+  - `parseTableFileAsync` 对 `eprel-xlsx` 启用 `xlsx-fast`（`firstSheetOnly: true`），仅流式解压首表并通过 `Transferable ArrayBuffer` 零拷贝回传；新增 `indexEprelColSheet` / `materializeEprelColSheet` 绕过 `sheet_to_json` 对象膨胀；对 JSON / SheetJS 降级对象数组预解析键名映射，消除逐行 `Object.entries`。
+- **缓存、零正则清洗与单遍聚合**：
+  - `buildGroupMapper` 预编译短词正则并加入单槽热点 + `Map` 缓存；`normModelKey` / `parseDateTriple` / `normEec` / `normFb` / `boolVal` 改用字符码快路径，预编译 `inferSegment` 全部正则。
+  - `mergeEprelRecords` 支持替换空库且无忽略名单的零拷贝快路径；`buildGfkModelIndex` 与 `buildOpportunityMatrix` 增加 `WeakMap` 缓存；修复 `importEprelFiles` 在提交 `prevStatuses` 前重复写盘的问题；`renderGroupEecChart` 与 `renderNpdPulseChart` 改为单遍 $O(N)$ 聚合。
+
+**EPREL 实测基准**（本机真实 **45.30 MB / 57,548 行 × 196 列** 官方 CSV 与 [desktop/test/perf-load.test.mjs](desktop/test/perf-load.test.mjs)）：
+
+| 环节 | 优化前 | 优化后 | 提升 |
+| :--- | :---: | :---: | :--- |
+| 打开预筛弹窗前解析（CSV） | `677.4 ms` | **`46.3 ms`**（仅索引） | **14.6× 提速** |
+| 预筛弹窗勾选计数 | 全量遍历 | **`0.097 ms`** | 毫秒级瞬时响应 |
+| 合并入库（替换空库快路径） | `402.0 ms` | **`0.16 ms`** | **~2,500× 提速** |
+| 默认勾选（5,689 款）对撞 + 聚类 + 预警 | `790.9 ms` | **`26.8 ms`** | **29.5× 提速** |
+| **默认 CSV 导入全链路合计** | **`1,874.5 ms`** | **`~85.9 ms`** | **~22× 提速** |
+| 全量 57,548 行 CSV 解析 | `677.4 ms` | **`132.2 ms`** | **5.1× 提速** |
+| 5k×196 列对象数组（JSON / SheetJS 回落） | `~871 ms` | **`22.2 ms`** | **~39× 提速** |
+| 10k×40 列 `.xlsx`（14.4 MB）至预筛 | `312.6 ms`（未计归一化） | **`177.2 ms`** | 跳过对象膨胀 |
+| GfK 索引 / 机会矩阵二次命中 | `~28 ms / ~30 ms` | **`0.009 ms / 0.022 ms`** | **>1,200× 提速** |
+
+#### 2. 新品页全部展示遮挡与 1280px 顶栏修复
+- **帕累托前沿图**：图例改为 `type: 'plain'` 自然排版 + `containLabel: true` + `top: 74`，彻底解决 `kWh / dB` 纵轴名与图例重叠及 `Electrolux` 被分页按钮截断。
+- **EPREL 备案脉冲趋势图**：`grid.top: 64`、纵轴预留顶部 18% 空间、缩小波峰标注至 `32`，解决「款数」和波峰标点遮挡图例。
+- **前置周期图**：`grid.top: 38` + `containLabel: true` + 顶部 20% 余量，解决「月」字被画布边缘裁切。
+- **集团 × 能效堆叠柱状图**：横轴 `interval: 0` 并在超过 7 个集团时微倾 `24°`，全部 9 大集团完整展示不漏标。
+- **机会白点矩阵 & 5 维雷达图**：`.npd-mcell` 改为垂直 flex 堆叠，`.npd-mcell-ep`（`⚡N`）移入文档流排在 `我X%` 下方（51 格 **`overlapCount: 0`**）；优化 `.npd-def-grid` 列宽比，1440px 与 1280px 下全部价位带列 **0px 横向溢出**；雷达图居中留足 `axisNameGap: 10`。
+- **顶栏 1280px 窄屏修复**：收紧 `≤1360px` 间距并在 `≤1290px` 隐藏副标题，确保 `v5.4.0` 版本徽章完整显示不截断。
+
+#### 3. 三大交互体验跃升（对阵卡片 `.lu-card` 零改动）
+- **全局型号全息侧抽屉 + 升级版 `⌘/Ctrl+K` 全库瞬搜**（[src/app/05-data-export.js](src/app/05-data-export.js)、[src/styles/01-shell.css](src/styles/01-shell.css)）：
+  - 新增 `openModelDrawer` / `closeModelDrawer`（已挂至 `window.AnyD`）：一屏联动展示 **实物图 + 4 格核心 KPI + GfK 月度销量/均价双轴 ECharts 与国家份额 + EU EPREL 官方规格档案 + 同平台衍生型号一键切换**，底部直达「加入对阵 / 虚拟卡入对阵 / 设为立项对标 / 分析页查看 / 复制型号」，支持 `Esc` 与遮罩关闭。
+  - 接入点覆盖：新品预警卡「全息」按钮、新品池型号名、分析页型号卡「全息 ↗」按钮、型号榜双击行。
+  - `⌘/Ctrl+K` 输入 `≥2` 字符同时模糊检索 **GfK 在售型号** 与 **EPREL 备案型号 / 编号**（自动去重合并标注 `GfK + EPREL`），并收录新品立项草案，回车直接弹出全息侧抽屉。
+- **虚拟滚动 + 局部原地无闪烁刷新**（[src/app/11-npd.js](src/app/11-npd.js)、[src/app/03-table-filter.js](src/app/03-table-filter.js)）：
+  - **新品池**：移除 `catLimit: 200` 分页墙，改为固定行高虚拟窗口直滑全量平台族/明细型号；支持点击 `型号` / `耗电 kWh` / `容积 L` / `噪音 dB` / `备案日` 表头排序；筛选与搜索改为原地重绘，**搜索框不丢焦点**。
+  - **新品雷达**：预警流「星标 / 标已读 / 忽略 / 全部已读 / 筛选胶囊」改为原地局部更新，不再销毁 ECharts；帕累托图与脉冲图切换维度复用实例 `setOption(..., true)` 平滑过渡。
+  - **分析页型号榜**：移除「再显示 100 个」分页，接入虚拟窗口滚动全量型号，保留全选、批量进对阵与键盘上下键自动定位滚动。
+- **GfK / EPREL 导入后「本期增量快报」**（[src/app/05-data-export.js](src/app/05-data-export.js)、[src/app/09-workspace-boot.js](src/app/09-workspace-boot.js)、[src/app/11-npd.js](src/app/11-npd.js)）：
+  - GfK 导入后在「导入检查」顶部自动展示新增月份/市场、最新月销量与环比、涨跌领跑集团、以及从 EPREL 首次登陆 GfK 的转化型号数与一键下钻按钮。
+  - EPREL 导入后在新品页顶部展示可关闭增量快报卡（新增/更新、未上盘款数、A/B 级竞品平台数、最密集集团、高危预警数）与快捷筛选按钮。
+
+---
+
+### v5.3.2 — 超大表流式 OOXML 零拷贝导入与前端可视化升级
+
+#### 1. 超大表导入与初始启动架构重构（消除导入卡死 / 无响应）
 - **轻量零依赖流式原生 OOXML Worker**：`.xlsx` 导入优先走零 SheetJS 依赖的轻量 Worker（启动 `0.3 ms`），调用浏览器 C++ 原生 `DecompressionStream('deflate-raw')` 流式解压 XML，每 `120 ms` 推送实时百分比进度，并通过 `Transferable ArrayBuffer` **零拷贝**回传列式 TypedArray（`.xls` / ZIP64 / 加密文件自动无感回落至 SheetJS Worker）；修复流式切块恰好落在 `<row` / `<c` 末尾时的边界漏行问题。
-- **列式直建引擎（`colSheet`）与异步分片 `buildDatasetAsync`**：跳过二维 JS 行数组物化，直接按列映射字典与数值写入 `Int32Array` / `Float64Array`，每 `16 ms` 分片让帧（以 `setTimeout(r, 0)` 取代原先人工 `20 ms` 睡眠）；消除 `AnyDRaw.push` 逐格 `JSON.stringify` 并缓存 `parseYM`；`gfkRawTable` 官网原表转换改用预计算下标与预分配数组（1 万行原表仅 **`5.9 ms`**）。
+- **列式直建引擎（`colSheet`）与异步分片 `buildDatasetAsync`**：跳过二维 JS 行数组物化，直接按列映射字典与数值写入 `Int32Array` / `Float64Array`，每 `16 ms` 分片让帧（以 `setTimeout(r, 0)` 取代原先人工 `20 ms` 睡眠）；消除 `AnyDRaw.push` 逐格 `JSON.stringify` 并缓存 `parseYM`；`gfkRawTable` 官网原表转换改用预计算下标与预分配数组（1 万行原表仅 **`5.6 ms`**）。
 - **启动与存储全链路提速**：
-  - `AnyDVersion.digest` 接入 Web Crypto 硬件加速异步 SHA-256（2 MB 哈希 `32.9 ms → 1.28 ms`，**25.7× 提速**）。
+  - `AnyDVersion.digest` 接入 Web Crypto 硬件加速异步 SHA-256（2 MB 哈希 `32.7 ms → 1.33 ms`，**24.5× 提速**）。
   - `Project.loadData` 缓存 `.gz` 解压结果避免启动期二次读盘/解压，`Project.settings` 与 `Queue.init` 改为 `Promise.all` 并发读取。
-  - `ds.quality` 改为自缓存懒计算 getter，并使用 32 位年份位掩码与整数复合键加速冲突检测；`legacyClassifyRows` 预编译数值精度，`ruleCoverage()` 调用 `diagnoseRules(ds, rs, {light: true})` 跳过未展示的边界与 3D 空档分析。
+  - `ds.quality` 改为自缓存懒计算 getter，并使用 32 位年份位掩码与整数复合键加速冲突检测；`legacyClassifyRows` 预编译数值精度，`ruleCoverage()` 调用 `diagnoseRules(ds, rs, {light: true})`。
   - 移除启动期 `warmupDuringIntro()` 对 1 MB `xlsx.full.min.js` 的同步 `eval`，非首屏预热改走 `requestIdleCallback`，`loadModelPhotos()` 延后到首屏后按需加载；`webRestore` 先切换目标 Tab DOM 再 `afterDataChange()` 消除双倍渲染。
-  - **重要卡死隐患修复**：新增 `npdPersistState()`，大体积 EPREL 库连同 `prevStatuses`（全量 5.75 万行约 48 MB JSON）一并剥离至 IndexedDB，项目 JSON 仅留 **127 字节**元数据；修复 `evaluateAlerts` 循环内重复 `percentile()` 排序的 $O(P \cdot R \log R)$ 卡顿，新增 `indexOf('\n')` 原地扫描与异步分片 `parseEprelCsvFastAsync`；修复单文件版点击「下载标准模板」时 `XLSX.write(await templateWorkbook(), ...)` 求值顺序导致的 `"XLSX is not defined"` 报错。
+  - 新增 `npdPersistState()` 将大体积 EPREL 库连同 `prevStatuses`（约 48 MB JSON）剥离至 IndexedDB，项目 JSON 仅留 **127 字节**元数据；修复单文件版点击「下载标准模板」时 `"XLSX is not defined"` 报错。
 
-**实测基准**（[desktop/test/perf-load.test.mjs](desktop/test/perf-load.test.mjs) 与真实 `24-26四国数据 (1~9).xlsx`）：
+**GfK 实测基准**（真实 `24-26四国数据 (1~9).xlsx`）：
 
 | 场景 / 指标 | 优化前 | 优化后 | 提升 / 校验 |
 | :--- | :---: | :---: | :--- |
 | 真实 **91.24 MB** `.xlsx` 解析（3 表 / 286,529 行 × 47 列） | `36.75 s`（零进度） | **`5.27 s`**（45 次进度推送） | **7.0× 提速**；**13,467,004 格 0 差异** |
 | 91.24 MB 文件建索引 `buildDatasetAsync` | `2.64 s` | **`1.04 s`**（17 帧，最大单帧 `44 ms`） | **2.5× 提速** |
 | 导入 JS 堆内存峰值 / RSS 峰值 | `715 MB` / `3.49 GB` | **`22 MB`** / **`1.06 GB`** | 堆内存 **↓ 32×**，RSS **↓ 3.3×** |
-| 已落盘工作文件夹下次重开（13 MB `.gz`） | — | **`~0.25 s`**（`gunzip 207 ms + decode 42 ms`） | 近似秒开 |
-| 真实 **57,548 行**官方 EPREL CSV 解析 / 预警 | 多秒卡顿 | 异步 **`684 ms`**（36 帧）/ 预警 **`13.3 ms`** | 全量对撞 5 万行 GfK：`diff 420 ms` |
-| SHA-256 校验（2 MB） | `32.9 ms` | **`1.28 ms`** | **25.7× 提速** |
+| 已落盘工作文件夹下次重开（13 MB `.gz`） | — | **`~0.25 s`** | 近似秒开 |
 
-### 2. 前端可视化四项升级（保持原 `#0150ff` 风格，对阵卡片 `.lu-card` 零改动）
-
-- **大盘 — 各国核心指标一览对比表**：新增 **近 12 月走势微折线**（Sparkline）与行内 **关注集团份额微型进度条**。
-- **大盘 — 集团竞争格局四象限气泡图**：核心诊断看板顶部新增宽卡（X 份额 × Y 同比增速 × 气泡体量），内置均值/大盘同比参考线、四象限标签、防重叠标签偏移布局（`labelLayout: { moveOverlap: 'shiftY' }`），支持点击气泡下钻分析页。
-- **新品雷达 — 容积 × 耗电 / 噪音帕累托前沿散点图**：支持 Y 轴指标切换、宽度段筛选与范围切换（仅未上盘 / 全量备案），绘制帕累托前沿虚线、我方集团菱形高亮，点击点位跳转新品定义，联动全局「上市年份」筛选。
-- **新品雷达 — 月度 / 季度 EPREL 备案脉冲趋势图**：支持按月/按季与按集团/按能效堆叠切换、总量趋势线与峰值标注，点击柱子联动筛选未上盘新品池，同步响应全局「上市年份」筛选。
-
-### 3. 工程与质量
-
-- 新增全链路性能与一致性基准测试 [desktop/test/perf-load.test.mjs](desktop/test/perf-load.test.mjs)（`fs-bridge`、`local-rpc`、`npd-eprel-official` 与 `perf-load` 全绿）。
-- 同步更新 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) 样式规范与避坑要点；保留 **对阵卡片 `.lu-card` 版式零改动**。
+#### 2. 前端可视化四项升级
+- **大盘**：各国核心指标对比表新增 **近 12 月走势微折线**（Sparkline）与行内 **关注集团份额微型进度条**；新增 **集团竞争格局四象限气泡图**（均值/大盘同比参考线、防重叠标签布局、点击下钻）。
+- **新品雷达**：新增 **容积 × 耗电 / 噪音帕累托前沿散点图** 与 **月度 / 季度 EPREL 备案脉冲趋势图**，均支持联动全局「上市年份」筛选与一键下钻。
+- **工程与质量**：新增 [desktop/test/perf-load.test.mjs](desktop/test/perf-load.test.mjs) 全链路基准与一致性测试，同步更新 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
 
 ---
 
-## 二、v5.3.0 核心特性（既有底座）
-
-- **专业 BI 四大核心能力（纯 GfK 零外部数据依赖）**
-  - **看板跨图交叉联动 + 层级下钻**：看板任一 ECharts 卡片点击柱子/扇区即可对同页其余卡片交叉筛选并弹出顶部「🔗 跨图联动筛选」胶囊条；分析页支持 `集团→品牌→型号` / `大类→分类→价位带` / `年→季→月` 一键下钻与面包屑上卷。
-  - **PVM「量 · 价 · 结构」自动归因瀑布**：数学精确闭合拆解均价变化（同档调价 / 结构迁移 / 交互）与销售额变化（销量规模 / 同档调价 / 结构迁移），支持 6 维切换、双瀑布 ECharts 与一键导出归因 Excel。
-  - **折线图高级能力（DataZoom + 目标参考线 + 趋势预测 + 异动标红）**：长周期时间轴拖拽缩放、自定义水平/垂直目标红线、未来 3/6 月季节性外推虚线（`<24` 月自动降级线性）及 MAD 稳健 Z-score 突变月自动标点。
-  - **气泡图框选直进对阵（Brush）+ 派生/自定义公式指标**：气泡图鼠标拉框批量筛项或送型号进对阵；新增 5 项纯 GfK 派生指标（单型号销额、高能效占比 A/B 级、大容积占比 ≥400L、新品销量占比 ≤12 月、铺货单点产出）与零 `eval` 安全公式自定义指标。
-- **多维数据中台提效与导入导出极速闭环（P0–P2）**
-  - **导入导出零摩擦**：修复全品类导出目录映射；桌面端手动导出报告直连无头高清 PDF（含策略一页纸横向 PDF）；已连工作文件夹默认防覆盖直存并带 Toast「定位文件」；新增「一键导出汇报大礼包（大盘 + 报告 + 看板 + 对阵）」、智能全窗口拖拽分流（GfK / EPREL / 口径与分析 JSON / 备份 / 实拍图）、大表 Worker 异步解析与去重、分析/大盘剪贴板拷图、分析表一键 Excel 及「导出带数据工作台」按国家裁剪。
-  - **跨板块协同与六板块深度升级**：新增全站市场·期间一键同步与自动联动、`Alt+1~6` 切页、增强 `⌘K`（直搜在库型号/报告/导出命令/最近导出）；看板补齐 16:9 PPTX 与 `⌘Z` 撤销/临时聚焦；分析页支持筛选预设与型号榜自由多选；策略报告对齐 v2 病灶阈值并升级 6 项质检 + 三口径声明条；对阵支持批量粘贴型号入阵、拖图自动配图与双 Sheet（含参数 PK）Excel；新品布局支持失败站点重试、多方案组合立项 PPT 与反向深链。
-- **既有核心底座（v5.2.0 延续）**
-  - **第 6 核心板块「新品布局（NPD Radar）」**：EU EPREL API/文件免密钥导入 + 关注竞品网站（14 个预置 + 自定义 URL）+ 原生 `agent-browser` CLI 抓取 + 6 类主动预警 + 8×8 机会白点矩阵 + 虚拟卡送对阵。
-  - **精密仪控科技风 & 智小能双模联动**：航空冷白/深空黑曜双主题、`127.0.0.1` 本地安全回环桥接、2.0 秒艺术×科技开屏预热、双向冻结对阵与 16:9 原生 PPTX 引擎。
+### v5.3.1 — 官方 EPREL 匹配、年份筛选与技能包内置 HTML
+- 修复分析页部分表格显示不全与冻结列错位问题。
+- 适配欧盟 EPREL 官方 196 列导出 CSV（双年耗电列、`D/M/YYYY` 日期、酒柜标识、防 `BELGIUM` 误判 `LG`），新增全局 **上市年份筛选** 与导入前预筛弹窗。
+- 将离线单文件 HTML 内置进技能包 `scripts/` 目录；未连接工作台时支持提示下载使用；GitHub Actions 自动打包并上传 `anyd-gfk-skill_html_v<VERSION>.zip` 至 Artifacts 与 Release（CI 专注构建 Windows 与技能包，macOS `.dmg` 按需本地构建）。
 
 ---
 
-## 三、快速开始（三种使用方式）
+### v5.3.0 — 专业 BI 四大核心能力与多维数据中台提效
+- **看板跨图交叉联动 + 层级下钻**（`集团→品牌→型号` / `大类→分类→价位带` / `年→季→月`）。
+- **PVM「量 · 价 · 结构」自动归因瀑布**（双瀑布 ECharts + 一键导出归因 Excel）。
+- **折线图高级能力**（DataZoom、目标参考线、3/6 月趋势预测虚线与 MAD 突变月标红）。
+- **气泡图框选直进对阵（Brush）+ 派生/自定义安全公式指标**（零 `eval`）。
+- **导入导出零摩擦**：修复全品类导出目录映射、桌面端无头高清 PDF 导出、工作文件夹防覆盖直存 + 「定位文件」、一键导出汇报大礼包、智能全窗口拖拽分流、全站市场·期间同步与 `Alt+1~6` 切页、策略报告 6 项质检与三口径声明条、对阵批量粘贴入阵与双 Sheet Excel。
+
+---
+
+### v5.2.0 — 新品布局雷达与精密仪控科技风
+- 新增第 6 核心板块 **「新品布局（NPD Radar）」**：EU EPREL API / 文件免密钥导入 + 关注竞品网站（14 个预置 + 自定义 URL）+ 原生 `agent-browser` CLI 抓取 + 6 类主动预警 + 8×8 机会白点矩阵 + 虚拟卡送对阵。
+- 精密仪控科技风（航空冷白 / 深空黑曜双主题）、`127.0.0.1` 本地安全回环桥接、2.0 秒开屏预热与 16:9 原生 PPTX 引擎。
+
+---
+
+## 二、快速开始（三种使用方式）
 
 ### 方式 1：Windows / macOS 桌面版（推荐高频使用）
 
 无需配置浏览器权限，适合日常本地分析与多文件夹管理：
 
 1. **Windows 安装或解压运行**
-   - **安装版**（`AnyD-Setup-5.3.2-x64.exe`）：免管理员权限安装至当前用户目录，自动创建桌面快捷方式。
-   - **绿色便携版**（`AnyD-Portable-5.3.2-win-x64.zip`）：解压后直接双击 `AnyD.exe` 运行；如需把配置存在程序目录而非 `%APPDATA%`，在 `AnyD.exe` 同级目录新建空文件 `portable.flag` 或空文件夹 `data` 即可。
+   - **安装版**（`AnyD-Setup-5.4.0-x64.exe`）：免管理员权限安装至当前用户目录，自动创建桌面快捷方式。
+   - **绿色便携版**（`AnyD-Portable-5.4.0-win-x64.zip`）：解压后直接双击 `AnyD.exe` 运行；如需把配置存在程序目录而非 `%APPDATA%`，在 `AnyD.exe` 同级目录新建空文件 `portable.flag` 或空文件夹 `data` 即可。
    - 若首次启动触发 Windows SmartScreen 提示「Windows 已保护你的电脑」，点击 **更多信息 → 仍要运行**。
 2. **macOS 安装与运行（Apple Silicon / Intel）**
-   - 打开对应的镜像文件（Apple Silicon M 芯片选 `AnyD-5.3.2-mac-arm64.dmg`，Intel 芯片选 `AnyD-5.3.2-mac-x64.dmg`），将 `AnyD.app` 拖入「应用程序（Applications）」。
+   - 打开对应的镜像文件（Apple Silicon M 芯片选 `AnyD-5.4.0-mac-arm64.dmg`，Intel 芯片选 `AnyD-5.4.0-mac-x64.dmg`），将 `AnyD.app` 拖入「应用程序（Applications）」。
    - 若因未配置 Apple Developer 公证证书首次打开弹出「无法验证开发者 / 已损坏」提示：可在访达右键点击 `AnyD.app` 选择 **打开**，或在终端执行 `xattr -cr /Applications/AnyD.app` 后正常双击启动。
    - 本地源码运行/自打包（需 Node.js 20+ 与 Python 3）：进入 `desktop/` 执行 `npm install && npm start` 即可直接以原生 Mac 应用启动测试，或运行 `bash desktop/scripts/build-mac.sh` 打出 `.dmg`。
 3. **自动恢复工作文件夹**
@@ -79,7 +126,7 @@
 
 ### 方式 2：浏览器离线单文件 HTML 版
 
-1. 使用新版 **Microsoft Edge** 或 **Google Chrome** 直接双击打开单文件产物 `AnyD工作台_v5.3.2.html`（或构建包内的 `scripts/anyd_app.html`）。
+1. 使用新版 **Microsoft Edge** 或 **Google Chrome** 直接双击打开单文件产物 `AnyD工作台_v5.4.0.html`（或构建包内的 `scripts/anyd_app.html`）。
 2. **工作文件夹模式 vs 示例模式**
    - 点击 **「选择工作文件夹…」**：绑定本地工作目录，所有数据、分类口径、看板、报告与产品图库均自动落盘保存；并开启 **智小能 AI 联动**。
    - 点击 **「先看示例数据」**：进入内置虚构数据集直接预览全部图表与功能（改动仅留存内存，关闭页面不保存）。
@@ -98,15 +145,16 @@
 
 ---
 
-## 四、核心板块功能说明
+## 三、核心板块功能说明
 
 | 板块 | 核心定位 | 关键能力 |
 | :--- | :--- | :--- |
-| **大盘**（国家大盘） | 区域宏观巡检 | 离线欧洲 45 国 / 全球 160+ 国矢量地图着重展示、区域/国家胶囊一键下钻、月度走势、集团竞争格局、核心诊断图表与分析图钉板（`pin`） |
-| **分析**（多维分析） | 灵活切片与图表探索 | 句式 / 拖拽双布局切换、统计范围（分母）与关注对象（分子）双区筛选、动态计算份额/均价/YoY/MoM/首位度、40+ 商业图表（含地图/帕累托/瀑布/雷达/箱线/散点/气泡/小多图）、型号榜与 PI 指数 |
-| **看板**（主题看板） | 专题仪表盘 | 按主题文件夹归类管理常用分析视图，支持主题级统一期间与市场口径、一键刷新与沉浸式侧栏浏览 |
-| **报告**（报告中心） | 成果汇编与策略报告 | 常规主题报告 + **市场引领策略报告**，内置 3 层确定性自动解读、章节增删撤销，原生导出 **HTML / Word (.doc) / 16:9 PPTX / PDF** |
-| **对阵**（产品对阵） | 价格矩阵与竞品 PK | **完全独立于分析页**：8 维度自由切换横纵轴 + 3D 嵌套列头（`列1 × 列2 × 纵轴`）、自由价格分档、轴限选与双口径分母、拖拽合系列、多视角产品实物图库、参数 PK 与极简无外框 16:9 PPTX / PNG / XLSX 导出 |
+| **大盘**（国家大盘） | 区域宏观巡检 | 离线欧洲 45 国 / 全球 160+ 国矢量地图着重展示、区域/国家胶囊一键下钻、月度走势、集团竞争格局四象限气泡图、近 12 月微折线对比表与分析图钉板（`pin`） |
+| **分析**（多维分析） | 灵活切片与图表探索 | 句式 / 拖拽双布局切换、统计范围与关注对象双区筛选、动态计算份额/均价/YoY/MoM/PVM 归因、40+ 商业图表、虚拟滚动型号榜与一键全息侧抽屉 |
+| **看板**（主题看板） | 专题仪表盘 | 按主题文件夹归类管理常用分析视图，支持跨图交叉联动筛选、主题级统一期间与市场口径、一键刷新与沉浸式侧栏浏览 |
+| **报告**（报告中心） | 成果汇编与策略报告 | 常规主题报告 + **市场引领策略报告**，内置 3 层确定性自动解读与 6 项质检，原生导出 **HTML / Word (.doc) / 16:9 PPTX / PDF** |
+| **对阵**（产品对阵） | 价格矩阵与竞品 PK | **完全独立于分析页**：8 维度自由切换横纵轴 + 3D 嵌套列头、自由价格分档、拖拽合系列、多视角产品实物图库、参数 PK 与极简无外框 16:9 PPTX / PNG / XLSX 导出 |
+| **新品**（新品布局） | EU EPREL 雷达与立项 | 极速两阶段导入官方 CSV/XLSX、关注竞品网站抓取、6 类主动预警、帕累托前沿与脉冲趋势、虚拟滚动新品池、全局年份筛选、8×8 机会白点矩阵与虚拟卡送对阵 |
 
 ### 关键通用能力
 
@@ -116,19 +164,19 @@
 
 ---
 
-## 五、常用快捷键与高效手势
+## 四、常用快捷键与高效手势
 
 | 操作 | 快捷键 / 手势 | 说明 |
 | :--- | :--- | :--- |
-| 打开全局命令面板 | `⌘ + K` / `Ctrl + K` | 快速跳转五大板块、切换主题/市场、触发导入与常用功能 |
-| 全局撤销 / 重做 | `⌘ + Z` / `⌘ + Shift + Z` | 统一覆盖分析页、对阵矩阵调整、大盘笔记与报告删改 |
+| 打开全局命令面板 | `⌘ + K` / `Ctrl + K` | 瞬搜 GfK 在售型号 / EPREL 编号直开全息抽屉，或跳转六大板块/报告/立项草案 |
+| 全局撤销 / 重做 | `⌘ + Z` / `⌘ + Shift + Z` | 统一覆盖分析页、对阵矩阵调整、大盘笔记、新品预警与报告删改 |
 | 双区智能缩放 | 滚轮 + ctrl / 快捷键 `+/- / 0` | 指针在主画板外缩放整页；在对阵区内等比例缩放卡片而工具栏保持 100% |
 | 快捷贴图配图 | 选中卡片/弹窗后 `⌘ + V` | 直接将剪贴板产品图压缩并写入本地图库 |
-| 演示模式退出 / 跳过开屏 | `Esc` | 退出对阵/大盘全屏演示、关闭弹窗或跳过开场动画 |
+| 演示模式退出 / 关闭抽屉 | `Esc` | 退出全屏演示、关闭全息侧抽屉/弹窗或跳过开场动画 |
 
 ---
 
-## 六、工作文件夹目录结构
+## 五、工作文件夹目录结构
 
 ```text
 你的工作文件夹/
@@ -140,7 +188,7 @@
 
 ---
 
-## 七、二次开发与工程结构（`anyd-dev/`）
+## 六、二次开发与工程结构（`anyd-dev/`）
 
 本工程纯依赖 **Python 3 标准库** 完成模块化源码拼装、校验与打包（开发前端源码零 Node/npm 依赖；仅打包 Windows / macOS Electron 安装包时需 Node 20+）。
 
@@ -148,7 +196,7 @@
 
 ```text
 anyd-dev/
-├─ VERSION                     唯一版本源（当前 5.3.2），通过 bump 同步全仓
+├─ VERSION                     唯一版本源（当前 5.4.0），通过 bump 同步全仓
 ├─ README.md                   使用说明与开发手册（本文件）
 ├─ docs/ARCHITECTURE.md        核心引擎与数据流架构说明
 ├─ src/
@@ -178,7 +226,7 @@ python3 tools/build.py verify                    # 构建 + CSS 规范（禁 bod
 python3 tools/build.py desktop-sync              # 同步构建单文件 HTML 到 desktop/app/anyd_app.html
 python3 tools/build.py deploy                    # 备份并部署到 ../.agents/skills/anyd-gfk-html
 python3 tools/build.py pack                      # 生成发布压缩包 dist/anyd-gfk-skill_html_v<VERSION>.zip
-python3 tools/build.py bump 5.3.2                # 同步版本号到 VERSION / versioning.js / get_app.py / SKILL.md / desktop
+python3 tools/build.py bump 5.4.0                # 同步版本号到 VERSION / versioning.js / get_app.py / SKILL.md / desktop
 ```
 
 ### Windows 桌面端与技能包自动构建

@@ -465,4 +465,213 @@ const sb = makeSandbox();
   }
 }
 
+// 11. EPREL 100x Import Parity & Speedup (CSV two-phase index, object array key-cache, OOXML col-sheet, cached GfK index/matrix)
+{
+  // 11a. RFC 4180 multiline quoted cell + escaped quotes parity
+  const quotedCsv = [
+    '"Supplier name","Brand or trademark","Model identifier","Registration identifier","Date of first placing on the market","Wine storage dedicated appliance","Low-noise (such as minibars)","Design type","Dimensions (Height) (mm)","Dimensions (Width) (mm)","Dimensions (Depth) (mm)","Total volume (dm³ or l)","Energy Efficiency Class","Annual energy consumption (kWh/annum)"',
+    '"Haier ""Europe""\nTrading","Haier","HDPW5620ANPD","990001","15/6/2026","false","false","Free-standing","2050","595","667","409","A","109"',
+    '"BOSCH GmbH","BOSCH","KGN39""X""","990002","1/11/2025","false","false","Free-standing","2030","600","665","363","B","129"',
+  ].join('\n');
+  const qIdx = AnyDNpd.indexEprelCsv(quotedCsv, { source: 'q:test' });
+  const qMat = AnyDNpd.materializeEprelCsv(qIdx, null);
+  assert.equal(qMat.length, 2, 'RFC 4180 multiline quoted CSV must parse 2 rows');
+  assert.equal(qMat[0].supplier, 'Haier "Europe"\nTrading');
+  assert.equal(qMat[0].group, 'Haier');
+  assert.equal(qMat[0].marketDate, '2026-06-15');
+  assert.equal(qMat[1].model, 'KGN39"X"');
+  assert.equal(qMat[1].group, 'BSH');
+  assert.equal(qMat[1].marketDate, '2025-11-01');
+
+  // 11b. Real 45.3MB / 57,548-row EPREL CSV exact parity & speedups
+  const realCsvPath = '/Users/chenyunhao/Downloads/refrigeratingappliances2019_EN.csv';
+  if (fs.existsSync(realCsvPath)) {
+    const csvText = fs.readFileSync(realCsvPath, 'utf8');
+    const ti0 = performance.now();
+    const indexed = AnyDNpd.indexEprelCsv(csvText, { source: 'real:idx' });
+    const indexMs = performance.now() - ti0;
+
+    const tp0 = performance.now();
+    const fullParsed = AnyDNpd.parseEprelPayload(csvText, { source: 'real:idx' });
+    const fullParseMs = performance.now() - tp0;
+    const refSummary = AnyDNpd.summarizeEprelCandidates(fullParsed.records);
+
+    assert.equal(indexed.summary.total, refSummary.total, 'indexed total mismatch');
+    assert.equal(indexed.summary.nineGroupCount, refSummary.nineGroupCount, 'indexed nineGroupCount mismatch');
+    assert.equal(indexed.summary.otherCount, refSummary.otherCount, 'indexed otherCount mismatch');
+    assert.equal(indexed.summary.wineCount, refSummary.wineCount, 'indexed wineCount mismatch');
+    assert.equal(indexed.summary.lowNoiseCount, refSummary.lowNoiseCount, 'indexed lowNoiseCount mismatch');
+    assert.equal(indexed.summary.noDateCount, refSummary.noDateCount, 'indexed noDateCount mismatch');
+    assert.deepEqual(indexed.summary.years, refSummary.years, 'indexed years breakdown mismatch');
+
+    const maxYear = refSummary.years[0].year;
+    const defFilter = {
+      onlyNine: true,
+      excludeWine: true,
+      excludeLowNoise: false,
+      selectedYears: new Set([maxYear, maxYear - 1, maxYear - 2]),
+      includeOlder: false,
+      includeNoDate: false,
+    };
+    const tc0 = performance.now();
+    const fastCount = AnyDNpd.countIndexedEprel(indexed, defFilter);
+    const countMs = performance.now() - tc0;
+    const expectedDef = fullParsed.records.filter(r =>
+      r.group !== 'other' && !r.isWine && r.marketYear && defFilter.selectedYears.has(r.marketYear)
+    );
+    assert.equal(fastCount, expectedDef.length, 'countIndexedEprel default filter mismatch');
+
+    const tm0 = performance.now();
+    const defRecs = AnyDNpd.materializeEprelCsv(indexed, defFilter);
+    const matDefMs = performance.now() - tm0;
+    assert.equal(defRecs.length, expectedDef.length, 'materialized default length mismatch');
+
+    const allRecs = AnyDNpd.materializeEprelCsv(indexed, null);
+    assert.equal(allRecs.length, fullParsed.records.length, 'materialized full length mismatch');
+    const fields = ['id', 'eprelId', 'model', 'brand', 'group', 'fb', 'eec', 'kwh', 'vol', 'volFresh', 'volFrozen', 'noise', 'heightMm', 'widthMm', 'depthMm', 'marketDate', 'marketYear', 'marketYm', 'isWine', 'isLowNoise'];
+    for (let i = 0; i < allRecs.length; i += 17) {
+      const a = allRecs[i], b = fullParsed.records[i];
+      for (const k of fields) assert.equal(a[k], b[k], `row ${i} field ${k} mismatch`);
+    }
+
+    const tmg0 = performance.now();
+    const mergedFast = AnyDNpd.mergeEprelRecords([], defRecs, null, [], { deduped: true, preMapped: true });
+    const mergeFastMs = performance.now() - tmg0;
+    assert.equal(mergedFast.records.length, defRecs.length);
+
+    const td0 = performance.now();
+    const diffDef = AnyDNpd.diffEprelAgainstGfk(mergedFast.records, { n: 0, cols: {} }, null, {});
+    const pfDef = AnyDNpd.clusterPlatforms(diffDef.records);
+    const alDef = AnyDNpd.evaluateAlerts(diffDef, pfDef, { n: 0, cols: {} }, null, {}, {});
+    const dcaMs = performance.now() - td0;
+
+    // Timing budgets on real 45.3MB CSV
+    assert.ok(indexMs < 200, `indexEprelCsv too slow: ${indexMs.toFixed(1)}ms`);
+    assert.ok(matDefMs < 150, `materializeEprelCsv default too slow: ${matDefMs.toFixed(1)}ms`);
+    assert.ok(mergeFastMs < 5, `mergeEprelRecords fast path too slow: ${mergeFastMs.toFixed(2)}ms`);
+    assert.ok(dcaMs < 200, `diff+cluster+alerts on default selection too slow: ${dcaMs.toFixed(1)}ms`);
+    console.log(`[11a] Real EPREL 45.3MB (${refSummary.total} rows): index=${indexMs.toFixed(1)}ms, count=${countMs.toFixed(3)}ms, matDefault(${defRecs.length})=${matDefMs.toFixed(1)}ms, mergeFast=${mergeFastMs.toFixed(2)}ms, dca=${dcaMs.toFixed(1)}ms (${alDef.length} alerts), fullParse=${fullParseMs.toFixed(1)}ms`);
+
+    // 11c. 5,000-row × 196-col object array (JSON / SheetJS fallback) speed check
+    const nl0 = csvText.indexOf('\n');
+    const parseLineSimple = line => {
+      const out = []; let cur = '', inQ = false;
+      for (let i = 0; i < line.length; i++) {
+        const ch = line[i];
+        if (inQ) { if (ch === '"' && line[i + 1] === '"') { cur += '"'; i++; } else if (ch === '"') inQ = false; else cur += ch; }
+        else { if (ch === '"') inQ = true; else if (ch === ',') { out.push(cur.trim()); cur = ''; } else cur += ch; }
+      }
+      out.push(cur.trim()); return out;
+    };
+    const hdrs = parseLineSimple(csvText.slice(0, nl0));
+    const objs5k = [];
+    let p = nl0 + 1;
+    for (let i = 0; i < 5000 && p < csvText.length; i++) {
+      let nl = csvText.indexOf('\n', p); if (nl < 0) nl = csvText.length;
+      const vals = parseLineSimple(csvText.slice(p, nl > p && csvText.charCodeAt(nl - 1) === 13 ? nl - 1 : nl));
+      p = nl + 1;
+      const o = {};
+      for (let j = 0; j < hdrs.length; j++) o[hdrs[j]] = vals[j] || '';
+      objs5k.push(o);
+    }
+    const tobj0 = performance.now();
+    const objParsed = AnyDNpd.parseEprelPayload(objs5k, { source: 'obj5k' });
+    const objMs = performance.now() - tobj0;
+    assert.equal(objParsed.records.length, 5000);
+    assert.ok(objMs < 200, `5k 196-col object array parse too slow: ${objMs.toFixed(1)}ms`);
+    console.log(`[11b] 5k×196-col EPREL object array (JSON/XLSX fallback): ${objMs.toFixed(1)}ms OK`);
+  }
+
+  // 11d. Streaming Native OOXML Worker (firstSheetOnly) + indexEprelColSheet parity vs SheetJS
+  {
+    const app05 = fs.readFileSync(path.join(ROOT, 'src/app/05-data-export.js'), 'utf8');
+    const s0 = app05.indexOf('function buildImportWorkerSource'), s1 = app05.indexOf('function disposeImportWorker');
+    const bCtx = {}; vm.createContext(bCtx); vm.runInContext(app05.slice(s0, s1), bCtx);
+    const workerSrc = bCtx.buildImportWorkerSource('', '');
+    let posted = null;
+    const wCtx = {
+      console, TextDecoder, TextEncoder, Uint8Array, Uint16Array, Uint32Array, Int32Array, Float64Array, ArrayBuffer, DataView,
+      Blob, DecompressionStream,
+      Map, Set, Date, Math, RegExp, Error, Object, Array, String, Number, Boolean, JSON, parseInt, parseFloat, isNaN, isFinite,
+      postMessage(d) { posted = d; },
+    };
+    wCtx.self = wCtx; wCtx.globalThis = wCtx;
+    vm.createContext(wCtx);
+    vm.runInContext(workerSrc, wCtx, { filename: 'ooxml-eprel-worker.js' });
+
+    const hdr = ['Supplier name', 'Brand or trademark', 'Model identifier', 'Registration identifier', 'Date of first placing on the market', 'Wine storage dedicated appliance', 'Low-noise (such as minibars)', 'Design type', 'Dimensions (Height) (mm)', 'Dimensions (Width) (mm)', 'Dimensions (Depth) (mm)', 'Total volume (dm³ or l)', 'Energy Efficiency Class', 'Airborne acoustical noise emissions (dB(A) re 1 pW)', 'Annual energy consumption (kWh/annum)', 'Sum of the volumes of the frozen compartment(s) (Litres)', 'Sum of the volumes of the chill compartment(s) and the unfrozen compartment(s) (Litres)', 'Extra1', 'Extra2', 'Extra3', 'Extra4', 'Extra5', 'Extra6', 'Extra7', 'Extra8'];
+    const aoa = [hdr];
+    for (let i = 0; i < 2000; i++) {
+      const grp = i % 4 === 0 ? 'Haier' : i % 4 === 1 ? 'BOSCH' : i % 4 === 2 ? 'SAMSUNG' : 'LocalBrand';
+      // Mix string EU dates and numeric Excel serial dates (45658 = 2025-01-01, 46023 = 2026-01-01)
+      const dt = i % 3 === 0 ? 46023 + (i % 60) : `${1 + (i % 28)}/${1 + (i % 12)}/${2024 + (i % 3)}`;
+      aoa.push([grp + ' Europe', grp, `M${i}X`, `${700000 + i}`, dt, i % 10 === 0 ? 'true' : 'false', 'false', i % 5 === 0 ? 'Built-in' : 'Free-standing', 2000, 600, 660, 360, ['A', 'B', 'C', 'D'][i % 4], 34 + (i % 6), 110 + (i % 80), 100, 260, 'x', 'y', 'z', 1, 2, 3, 4, 5]);
+    }
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(aoa), 'EPREL');
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['ShouldBeSkipped'], [1]]), 'Notes');
+    const xBuf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+    const ab = xBuf.buffer.slice(xBuf.byteOffset, xBuf.byteOffset + xBuf.byteLength);
+
+    const tx0 = performance.now();
+    await wCtx.onmessage({ data: { id: 1, kind: 'xlsx-fast', firstSheetOnly: true, buf: ab, fileName: 'eprel2k.xlsx' } });
+    assert.equal(posted && posted.ok && posted.result.kind === 'xlsx-col', true);
+    assert.equal(posted.result.sheets.length, 1, 'firstSheetOnly must only parse sheet 0');
+    const colIdx = AnyDNpd.indexEprelColSheet(posted.result.sheets[0], posted.result.sst, { source: 'xlsx:test' });
+    const colRecs = AnyDNpd.materializeEprelColSheet(colIdx, null);
+    const colMs = performance.now() - tx0;
+
+    // Compare against SheetJS sheet_to_json + parseEprelPayload
+    const wbRef = XLSX.read(xBuf, { type: 'buffer', dense: true });
+    const refRows = XLSX.utils.sheet_to_json(wbRef.Sheets[wbRef.SheetNames[0]], { defval: '' });
+    const refRecs = AnyDNpd.parseEprelPayload(refRows, { source: 'xlsx:test' }).records;
+    assert.equal(colRecs.length, refRecs.length);
+    for (let i = 0; i < colRecs.length; i += 7) {
+      assert.equal(colRecs[i].eprelId, refRecs[i].eprelId);
+      assert.equal(colRecs[i].model, refRecs[i].model);
+      assert.equal(colRecs[i].group, refRecs[i].group);
+      assert.equal(colRecs[i].marketDate, refRecs[i].marketDate);
+      assert.equal(colRecs[i].isWine, refRecs[i].isWine);
+      assert.equal(colRecs[i].fb, refRecs[i].fb);
+      assert.equal(colRecs[i].kwh, refRecs[i].kwh);
+      assert.equal(colRecs[i].vol, refRecs[i].vol);
+    }
+    console.log(`[11c] OOXML firstSheetOnly + indexEprelColSheet 2k×25 XLSX: ${colMs.toFixed(1)}ms exact parity OK`);
+  }
+
+  // 11e. Cached buildGfkModelIndex & buildOpportunityMatrix (<5ms on 2nd call)
+  {
+    const N = 20000;
+    const ds = {
+      n: N,
+      ym: new Int32Array(N).fill(202601),
+      cols: {
+        MODEL: { kind: 'cat', labels: Array.from({ length: 2000 }, (_, i) => 'MOD-' + i), codes: Int32Array.from({ length: N }, (_, i) => i % 2000) },
+        BRAND: { kind: 'cat', labels: ['HAIER', 'BOSCH'], codes: Int32Array.from({ length: N }, (_, i) => i % 2) },
+        COUNTRY: { kind: 'cat', labels: ['德国', '法国'], codes: Int32Array.from({ length: N }, (_, i) => i % 2) },
+        UNITS: { kind: 'num', vals: new Float64Array(N).fill(5) },
+        EUR: { kind: 'num', vals: new Float64Array(N).fill(3500) },
+      },
+      dcols: {
+        SEG: { kind: 'cat', labels: ['Combi60', 'MD 90'], codes: Int32Array.from({ length: N }, (_, i) => i % 2) },
+        SEGG: { kind: 'cat', labels: ['BM', '多门'], codes: Int32Array.from({ length: N }, (_, i) => i % 2) },
+        GROUPF: { kind: 'cat', labels: ['Haier', 'BSH'], codes: Int32Array.from({ length: N }, (_, i) => i % 2) },
+        PB: { kind: 'cat', labels: ['600-700', '700-800'], codes: Int32Array.from({ length: N }, (_, i) => i % 2) },
+      },
+    };
+    const idx1 = AnyDNpd.buildGfkModelIndex(ds, null);
+    const tci = performance.now();
+    const idx2 = AnyDNpd.buildGfkModelIndex(ds, null);
+    const cacheIdxMs = performance.now() - tci;
+    assert.equal(idx1, idx2, 'buildGfkModelIndex should return cached WeakMap entry');
+    const mx1 = AnyDNpd.buildOpportunityMatrix(ds, null, { gfkIndex: idx1 }, [], { ourGroup: 'Haier' });
+    const tcm = performance.now();
+    const mx2 = AnyDNpd.buildOpportunityMatrix(ds, null, { gfkIndex: idx1 }, [], { ourGroup: 'Haier' });
+    const cacheMxMs = performance.now() - tcm;
+    assert.equal(mx2.rows.length, mx1.rows.length);
+    assert.ok(cacheIdxMs < 5 && cacheMxMs < 5, `cached GfK index/matrix too slow: ${cacheIdxMs.toFixed(2)}ms / ${cacheMxMs.toFixed(2)}ms`);
+    console.log(`[11d] WeakMap cache hit: buildGfkModelIndex=${cacheIdxMs.toFixed(3)}ms, buildOpportunityMatrix=${cacheMxMs.toFixed(3)}ms OK`);
+  }
+}
+
 console.log('ALL PERF & PARITY CHECKS PASSED');

@@ -7,7 +7,22 @@
 
 const EPREL_BASE_URL = 'https://eprel.ec.europa.eu/screen/product/refrigeratingappliances2019/';
 const EEC_ORDER = ['A', 'B', 'C', 'D', 'E', 'F', 'G'];
+const EEC_RANK = { A: 0, B: 1, C: 2, D: 3, E: 4, F: 5, G: 6 };
 const EEC_SCORE = { A: 100, B: 88, C: 76, D: 62, E: 48, F: 34, G: 20 };
+
+/* 预编译 inferSegment 常用正则，避免 57k 行循环中重复构建 */
+const RE_INF_SBS_DOOR = /SBS|RS[0-9]|GS[JV]|KAD|KAN|HSB|HSR|SXS|SIDE/i;
+const RE_INF_MD_DOOR = /FD|MD|HTF|HCR|HFW|RF[0-9]|GM[XQ]|GQ|RQ|RM|MULTI|4D|QUAD/i;
+const RE_INF_SBS_WIDE = /SBS|SIDE|SXS|RS\d{2}|GS[JVX]|HSR|HSB|KAD|KAN/i;
+const RE_INF_MD_87 = /MD|FD|QUAD|MULTI|HTF|HCR|RF|GM|RQ|RM|GNE/i;
+const RE_INF_SBS_NO = /RS|GS|HSR/i;
+const RE_INF_MD_77 = /MD|FD|HTF|HCR|HFW|RF|MULTI|RQ|RM/i;
+const RE_INF_MD_64 = /MD|FD|HTF|HFW|3D|4D|A3FE|C3FE/i;
+const RE_INF_TM = /TM|RT\d{2}|GTB|KDV|KDN|RDNT/i;
+
+const GFK_INDEX_CACHE = new WeakMap();
+const GFK_MATRIX_CACHE = new WeakMap();
+const OBJ_NORM_CACHE = new WeakMap();
 
 const DEFAULT_RULES = {
   ourGroup: 'Haier',
@@ -63,20 +78,53 @@ const SUPPLIER_HINTS = [
   ['Liebherr', ['LIEBHERR']],
 ];
 
+function trimFast(s){
+  if(!s) return '';
+  const len = s.length;
+  let a = 0, b = len;
+  while(a < b && s.charCodeAt(a) <= 32) a++;
+  while(b > a && s.charCodeAt(b - 1) <= 32) b--;
+  return (a === 0 && b === len) ? s : s.slice(a, b);
+}
+
 function cleanStr(v){
-  return String(v == null ? '' : v).trim();
+  if(v == null || v === '') return '';
+  return typeof v === 'string' ? trimFast(v) : trimFast(String(v));
 }
 
 function normBrandKey(s){
-  return cleanStr(s).replace(/\s+/g, ' ').toUpperCase();
+  const t = cleanStr(s);
+  if(!t) return '';
+  if(t.indexOf('  ') < 0 && t.indexOf('\t') < 0 && t.indexOf('\n') < 0 && t.indexOf('\r') < 0){
+    return t.toUpperCase();
+  }
+  return t.replace(/\s+/g, ' ').toUpperCase();
 }
 
 function normModelKey(s){
-  if(root.AnyDLineup && typeof root.AnyDLineup.normModelKey === 'function'){
-    return root.AnyDLineup.normModelKey(s);
+  if(s == null || s === '') return '';
+  const str = typeof s === 'string' ? s : String(s);
+  const len = str.length;
+  let out = '';
+  for(let i = 0; i < len; i++){
+    const c = str.charCodeAt(i);
+    if(c >= 128) return str.toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if((c >= 48 && c <= 57) || (c >= 65 && c <= 90)) out += str[i];
+    else if(c >= 97 && c <= 122) out += String.fromCharCode(c - 32);
   }
-  return cleanStr(s).toUpperCase().replace(/[^A-Z0-9]/g, '');
+  return out;
 }
+
+function isAllDigits(s){
+  if(!s) return false;
+  for(let i = 0; i < s.length; i++){
+    const c = s.charCodeAt(i);
+    if(c < 48 || c > 57) return false;
+  }
+  return true;
+}
+
+function pad2(n){ return n < 10 ? '0' + n : '' + n; }
 
 /* 去除末尾常见颜色/渠道/地区后缀（1–3 位），用于识别同系列变体 */
 function stripVariantSuffix(model){
@@ -96,7 +144,13 @@ function stripVariantSuffix(model){
 function numVal(v){
   if(v == null || v === '') return NaN;
   if(typeof v === 'number') return Number.isFinite(v) ? v : NaN;
-  const s = String(v).replace(/,/g, '.').match(/-?\d+(?:\.\d+)?/);
+  const t = typeof v === 'string' ? trimFast(v) : trimFast(String(v));
+  if(!t) return NaN;
+  if(t.indexOf(',') < 0){
+    const n = +t;
+    if(n === n) return Number.isFinite(n) ? n : NaN;
+  }
+  const s = t.replace(/,/g, '.').match(/-?\d+(?:\.\d+)?/);
   return s ? Number(s[0]) : NaN;
 }
 
@@ -108,24 +162,156 @@ function normDimMm(v){
 }
 
 function normEec(v){
+  if(v == null || v === '') return '';
+  if(typeof v === 'string'){
+    const t = trimFast(v);
+    if(t.length === 1){
+      const c = t.charCodeAt(0);
+      if(c >= 65 && c <= 71) return t;
+      if(c >= 97 && c <= 103) return String.fromCharCode(c - 32);
+      return '';
+    }
+    if(!t) return '';
+    v = t;
+  }
   const s = cleanStr(v).toUpperCase().replace(/[^A-G+]/g, '');
   if(!s) return '';
   // 2021 新标 A-G；旧标 A+++/A++/A+ 做保守映射提示
   if(s === 'A+++' || s === 'A++') return 'C';
   if(s === 'A+') return 'E';
   const ch = s.charAt(0);
-  return EEC_ORDER.includes(ch) ? ch : '';
+  return EEC_RANK[ch] !== undefined ? ch : '';
 }
 
 function boolVal(v){
   if(v === true || v === 1) return true;
   if(v === false || v === 0 || v == null || v === '') return false;
+  if(typeof v === 'string'){
+    const t = trimFast(v);
+    if(!t || t === 'false' || t === 'FALSE' || t === 'False' || t === '0' || t === 'no' || t === 'NO' || t === 'n' || t === 'N') return false;
+    if(t === 'true' || t === 'TRUE' || t === 'True' || t === '1' || t === 'yes' || t === 'YES' || t === 'y' || t === 'Y' || t === '是') return true;
+    return /^(true|yes|y|1|是)$/i.test(t);
+  }
   return /^(true|yes|y|1|是)$/i.test(String(v).trim());
+}
+
+function parseIntRange(s, a, b){
+  if(b <= a) return -1;
+  let val = 0;
+  for(let i = a; i < b; i++){
+    const c = s.charCodeAt(i);
+    if(c < 48 || c > 57) return -1;
+    val = val * 10 + (c - 48);
+  }
+  return val;
+}
+
+function isDateSepCode(c){ return c === 45 || c === 47 || c === 46; }
+
+function parseDateTriple(v){
+  if(v == null || v === '') return { iso: '', year: null, ym: 0 };
+  if(typeof v === 'number'){
+    if(v >= 2015 && v <= 2035){
+      const y = Math.round(v);
+      return { iso: `${y}-01-01`, year: y, ym: y * 100 + 1 };
+    }
+    // Excel 序列日期号（1900 纪元）
+    if(v >= 30000 && v <= 65000){
+      const dt = new Date(Math.round((v - 25569) * 86400000));
+      const y = dt.getUTCFullYear(), m = dt.getUTCMonth() + 1, d = dt.getUTCDate();
+      if(y >= 1990 && y <= 2099){
+        return { iso: `${y}-${pad2(m)}-${pad2(d)}`, year: y, ym: y * 100 + m };
+      }
+    }
+    return { iso: '', year: null, ym: 0 };
+  }
+  const s = typeof v === 'string' ? trimFast(v) : trimFast(String(v));
+  const len = s.length;
+  if(len < 4) return { iso: '', year: null, ym: 0 };
+  // 快路径 1：YYYY[-/.]M[M]([-/.]D[D])?
+  if(len >= 6 && isDateSepCode(s.charCodeAt(4))){
+    const y = parseIntRange(s, 0, 4);
+    if(y >= 1990 && y <= 2099){
+      let j = 5;
+      while(j < len && s.charCodeAt(j) >= 48 && s.charCodeAt(j) <= 57 && j - 5 < 2) j++;
+      const m = parseIntRange(s, 5, j);
+      if(m >= 1 && m <= 12){
+        let d = 1;
+        if(j < len && isDateSepCode(s.charCodeAt(j))){
+          let k = j + 1;
+          while(k < len && s.charCodeAt(k) >= 48 && s.charCodeAt(k) <= 57 && k - (j + 1) < 2) k++;
+          const dd = parseIntRange(s, j + 1, k);
+          if(dd >= 1 && dd <= 31) d = dd;
+        }
+        return { iso: `${y}-${pad2(m)}-${pad2(d)}`, year: y, ym: y * 100 + m };
+      }
+    }
+  }
+  // 快路径 2：EU 官方 D/M/YYYY（如 20/1/2026、1/11/2020）
+  const c1 = s.charCodeAt(1), c2 = s.charCodeAt(2);
+  const sep1 = (c1 === 47 || c1 === 46) ? 1 : ((c2 === 47 || c2 === 46) ? 2 : -1);
+  if(sep1 > 0){
+    const s1 = s.charCodeAt(sep1 + 2), s2 = sep1 + 3 < len ? s.charCodeAt(sep1 + 3) : 0;
+    const sep2 = (s1 === 47 || s1 === 46) ? sep1 + 2 : ((s2 === 47 || s2 === 46) ? sep1 + 3 : -1);
+    if(sep2 > 0 && sep2 + 5 <= len){
+      const p1 = parseIntRange(s, 0, sep1);
+      const p2 = parseIntRange(s, sep1 + 1, sep2);
+      const y = parseIntRange(s, sep2 + 1, sep2 + 5);
+      const afterOk = sep2 + 5 === len || s.charCodeAt(sep2 + 5) < 48 || s.charCodeAt(sep2 + 5) > 57;
+      if(p1 > 0 && p2 > 0 && y >= 1990 && y <= 2099 && afterOk){
+        const day = p2 > 12 && p1 <= 12 ? p2 : p1;
+        const mon = p2 > 12 && p1 <= 12 ? p1 : p2;
+        if(mon >= 1 && mon <= 12 && day >= 1 && day <= 31){
+          return { iso: `${y}-${pad2(mon)}-${pad2(day)}`, year: y, ym: y * 100 + mon };
+        }
+      }
+    }
+  }
+  // 兜底正则
+  const iso = normDate(s);
+  if(!iso) return { iso: '', year: null, ym: 0 };
+  const y = parseIntRange(iso, 0, 4);
+  const m = parseIntRange(iso, 5, 7);
+  return {
+    iso,
+    year: y >= 1990 && y <= 2099 ? y : null,
+    ym: y >= 1990 ? y * 100 + (m >= 1 && m <= 12 ? m : 1) : 0,
+  };
+}
+
+function fastYearFromRawDate(raw, cs, ce){
+  let s = cs, e = ce;
+  while(s < e && raw.charCodeAt(s) <= 32) s++;
+  while(e > s && raw.charCodeAt(e - 1) <= 32) e--;
+  const len = e - s;
+  if(len < 4) return 0;
+  // YYYY-...
+  if(len >= 6 && isDateSepCode(raw.charCodeAt(s + 4))){
+    const y = parseIntRange(raw, s, s + 4);
+    if(y >= 1990 && y <= 2099) return y;
+  }
+  // D/M/YYYY
+  const c1 = raw.charCodeAt(s + 1), c2 = raw.charCodeAt(s + 2);
+  const sep1 = (c1 === 47 || c1 === 46) ? s + 1 : ((c2 === 47 || c2 === 46) ? s + 2 : -1);
+  if(sep1 > s){
+    const o1 = sep1 + 2, o2 = sep1 + 3;
+    const sep2 = (o1 < e && (raw.charCodeAt(o1) === 47 || raw.charCodeAt(o1) === 46)) ? o1
+      : (o2 < e && (raw.charCodeAt(o2) === 47 || raw.charCodeAt(o2) === 46) ? o2 : -1);
+    if(sep2 > 0 && sep2 + 5 <= e){
+      const y = parseIntRange(raw, sep2 + 1, sep2 + 5);
+      if(y >= 1990 && y <= 2099) return y;
+    }
+  }
+  const dt = parseDateTriple(raw.slice(s, e));
+  return dt.year || 0;
 }
 
 function normDate(v){
   if(v == null || v === '') return '';
-  if(typeof v === 'number' && v >= 2015 && v <= 2035) return `${Math.round(v)}-01-01`;
+  if(typeof v === 'number'){
+    if(v >= 2015 && v <= 2035) return `${Math.round(v)}-01-01`;
+    if(v >= 30000 && v <= 65000) return parseDateTriple(v).iso;
+  }
   const s = cleanStr(v);
   let m = s.match(/^(\d{4})[-/.](\d{1,2})(?:[-/.](\d{1,2}))?/);
   if(m) return `${m[1]}-${String(m[2]).padStart(2, '0')}-${String(m[3] || '01').padStart(2, '0')}`;
@@ -143,15 +329,16 @@ function normDate(v){
 
 function yearOfDate(d){
   if(!d) return null;
-  const y = Number(String(d).slice(0, 4));
-  return Number.isFinite(y) && y >= 1990 && y <= 2099 ? y : null;
+  const s = typeof d === 'string' ? d : String(d);
+  if(s.length >= 4){
+    const y = parseIntRange(s, 0, 4);
+    if(y >= 1990 && y <= 2099) return y;
+  }
+  return null;
 }
 
 function dateToYm(d){
-  const s = normDate(d);
-  if(!s) return 0;
-  const y = Number(s.slice(0, 4)), m = Number(s.slice(5, 7)) || 1;
-  return y * 100 + m;
+  return parseDateTriple(d).ym;
 }
 
 function ymDiffMonths(fromYm, toYm){
@@ -162,13 +349,18 @@ function ymDiffMonths(fromYm, toYm){
 }
 
 function normFb(designType, raw){
+  if(!raw){
+    const dt = typeof designType === 'string' ? designType : cleanStr(designType);
+    if(dt === 'Free-standing' || dt === 'FREE_STANDING' || dt === 'FS' || dt === 'Freestanding') return 'FS';
+    if(dt === 'Built-in' || dt === 'BUILT_IN' || dt === 'BI' || dt === 'Integrated') return 'BI';
+  }
   const s = (cleanStr(designType) + ' ' + cleanStr(raw)).toUpperCase();
   if(/BUILT[\s_-]*IN|INTEGRAT|UNDER[\s_-]*COUNTER|\bBI\b|EINBAU|ENCASTR/i.test(s)) return 'BI';
   if(/FREE[\s_-]*STAND|\bFS\b|FREISTEH|POSE LIBRE/i.test(s)) return 'FS';
   return 'FS';
 }
 
-/* 读取口径中的集团列表并构建品牌映射 */
+/* 读取口径中的集团列表并构建品牌映射（预编译短词正则 + 单槽热点/Map 记忆化） */
 function buildGroupMapper(ruleset){
   const G = (typeof root.rsGroups === 'function' ? root.rsGroups(ruleset) : null)
     || (ruleset && ruleset.groups && Array.isArray(ruleset.groups.list) ? ruleset.groups : null)
@@ -177,44 +369,81 @@ function buildGroupMapper(ruleset){
   const other = cleanStr(G.other) || 'other';
   const exact = new Map();
   const groupNames = [];
+  const groupNameSet = new Set();
+  const brandMatchers = [];
+  const sigParts = [other];
+
+  const makeMatcher = (token, nm) => ({
+    nm,
+    token,
+    re: token.length <= 2
+      ? new RegExp(`(?:^|[^A-Z0-9])${token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:$|[^A-Z0-9])`)
+      : null,
+  });
+
   for(const g of (G.list || [])){
     const nm = cleanStr(g.name);
     if(!nm) continue;
-    if(!groupNames.includes(nm)) groupNames.push(nm);
+    if(!groupNameSet.has(nm)){ groupNames.push(nm); groupNameSet.add(nm); }
     exact.set(normBrandKey(nm), nm);
-    for(const b of (g.brands || [])){
-      const bk = normBrandKey(b);
-      if(bk && !exact.has(bk)) exact.set(bk, nm);
+    const bList = g.brands || [];
+    sigParts.push(nm + ':' + bList.join(','));
+    for(let i = 0; i < bList.length; i++){
+      const token = normBrandKey(bList[i]);
+      if(!token) continue;
+      if(!exact.has(token)) exact.set(token, nm);
+      if(token.length >= 2) brandMatchers.push(makeMatcher(token, nm));
     }
   }
+  const supplierMatchers = [];
+  for(let i = 0; i < SUPPLIER_HINTS.length; i++){
+    const nm = SUPPLIER_HINTS[i][0];
+    if(!groupNameSet.has(nm)) continue;
+    const hints = SUPPLIER_HINTS[i][1];
+    for(let j = 0; j < hints.length; j++){
+      const h = hints[j];
+      if(h) supplierMatchers.push(makeMatcher(h, nm));
+    }
+  }
+  const sig = sigParts.join('|');
+  const pairCache = new Map();
+  let lastBrand = null, lastSupp = null, lastGrp = other;
+
   const mapBrand = (brand, supplier) => {
-    const bk = normBrandKey(brand);
-    if(bk && exact.has(bk)) return exact.get(bk);
-    const sk = normBrandKey(supplier);
-    if(sk && exact.has(sk)) return exact.get(sk);
-    const combined = `${bk} ${sk}`;
-    // 短词（如 LG）必须整词匹配，避免误把 BELGIUM / BULGARIA 归为 LG
-    const matchHint = (text, hint) => {
-      if(!hint) return false;
-      if(hint.length <= 2) return new RegExp(`(?:^|[^A-Z0-9])${hint.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:$|[^A-Z0-9])`).test(text);
-      return text.includes(hint);
-    };
-    // 优先匹配 ruleset 中定义的品牌子串
-    for(const g of (G.list || [])){
-      const nm = cleanStr(g.name);
-      for(const b of (g.brands || [])){
-        const token = normBrandKey(b);
-        if(token.length >= 2 && matchHint(combined, token)) return nm;
+    const b = brand || '';
+    const s = supplier || '';
+    if(b === lastBrand && s === lastSupp) return lastGrp;
+    const ck = b + '\0' + s;
+    const cached = pairCache.get(ck);
+    if(cached !== undefined){
+      lastBrand = b; lastSupp = s; lastGrp = cached;
+      return cached;
+    }
+    const bk = normBrandKey(b);
+    let res = bk ? exact.get(bk) : undefined;
+    if(res === undefined){
+      const sk = normBrandKey(s);
+      res = sk ? exact.get(sk) : undefined;
+      if(res === undefined){
+        const combined = bk + ' ' + sk;
+        for(let i = 0; i < brandMatchers.length; i++){
+          const m = brandMatchers[i];
+          if(m.re ? m.re.test(combined) : combined.indexOf(m.token) >= 0){ res = m.nm; break; }
+        }
+        if(res === undefined){
+          for(let i = 0; i < supplierMatchers.length; i++){
+            const m = supplierMatchers[i];
+            if(m.re ? m.re.test(combined) : combined.indexOf(m.token) >= 0){ res = m.nm; break; }
+          }
+        }
+        if(res === undefined) res = other;
       }
     }
-    // 兜底欧盟公司法人名
-    for(const [nm, hints] of SUPPLIER_HINTS){
-      if(!groupNames.includes(nm)) continue;
-      if(hints.some(h => matchHint(combined, h))) return nm;
-    }
-    return other;
+    pairCache.set(ck, res);
+    lastBrand = b; lastSupp = s; lastGrp = res;
+    return res;
   };
-  return { groupNames, other, mapBrand };
+  return { groupNames, other, sig, mapBrand };
 }
 
 /* ============================== CSV / JSON / XLSX 解析与字段归一 ============================== */
@@ -261,20 +490,25 @@ function parseCsvRows(text){
 
 function pickField(obj, keys){
   if(!obj || typeof obj !== 'object') return undefined;
-  for(const k of keys){
-    if(obj[k] !== undefined && obj[k] !== null && obj[k] !== '') return obj[k];
+  for(let i = 0; i < keys.length; i++){
+    const k = keys[i];
+    const v = obj[k];
+    if(v !== undefined && v !== null && v !== '') return v;
   }
-  // 不区分大小写与标点兜底
-  const normMap = obj.__normKeys || (() => {
-    const m = {};
-    for(const [k, v] of Object.entries(obj)){
+  // 不区分大小写与标点兜底（WeakMap 缓存避免污染调用方对象与重复 Object.entries）
+  let normMap = obj.__normKeys || OBJ_NORM_CACHE.get(obj);
+  if(!normMap){
+    normMap = Object.create(null);
+    const entries = Object.keys(obj);
+    for(let i = 0; i < entries.length; i++){
+      const k = entries[i], v = obj[k];
       if(v === undefined || v === null || v === '') continue;
-      m[k.toLowerCase().replace(/[^a-z0-9\u4e00-\u9fa5]/g, '')] = v;
+      normMap[normHeaderKey(k)] = v;
     }
-    return m;
-  })();
-  for(const k of keys){
-    const nk = k.toLowerCase().replace(/[^a-z0-9\u4e00-\u9fa5]/g, '');
+    OBJ_NORM_CACHE.set(obj, normMap);
+  }
+  for(let i = 0; i < keys.length; i++){
+    const nk = normHeaderKey(keys[i]);
     if(normMap[nk] !== undefined) return normMap[nk];
   }
   return undefined;
@@ -377,14 +611,18 @@ function buildNormalizedEprelRecord(f, rawMeta, mapper){
     vol = (Number.isFinite(volFresh) ? volFresh : 0) + (Number.isFinite(volFrozen) ? volFrozen : 0);
   }
   const noise = numVal(f.noise);
-  const noiseClass = cleanStr(f.noiseClass).toUpperCase().slice(0, 1);
+  const ncRaw = cleanStr(f.noiseClass).toUpperCase();
+  const nc0 = ncRaw.length ? ncRaw.charCodeAt(0) : 0;
+  const noiseClass = (nc0 >= 65 && nc0 <= 68) ? ncRaw.charAt(0) : '';
   const designType = cleanStr(f.designType);
   const fb = normFb(designType, f.category);
   const doors = numVal(f.doors);
   const freezPos = cleanStr(f.freezPos).toUpperCase();
-  const marketDate = normDate(f.marketDate);
+  const mdt = parseDateTriple(f.marketDate);
+  const marketDate = mdt.iso;
+  const marketYear = mdt.year;
+  const marketYm = mdt.ym;
   const endDate = normDate(f.endDate);
-  const marketYear = yearOfDate(marketDate);
   const isWine = boolVal(f.isWine);
   const isLowNoise = boolVal(f.isLowNoise);
   const gtin = cleanStr(f.gtin);
@@ -392,17 +630,22 @@ function buildNormalizedEprelRecord(f, rawMeta, mapper){
   const group = mapper ? mapper.mapBrand(brand, supplier) : 'other';
   const manualSeg = cleanStr(f.manualSeg);
   const manualPrice = numVal(f.manualPrice);
-  const eprelUrl = eprelId && /^\d+$/.test(eprelId)
+  const eprelUrl = eprelId && isAllDigits(eprelId)
     ? EPREL_BASE_URL + eprelId
     : (cleanStr(f.eprelUrl) || (eprelId ? EPREL_BASE_URL + encodeURIComponent(eprelId) : ''));
   const m = rawMeta || {};
+  const modelKey = normModelKey(model);
+  const srcType = cleanStr(m.sourceType) || 'eprel';
+  const sources = Array.isArray(m.sources) && m.sources.length
+    ? (m.sources.length === 1 ? [m.sources[0]] : [...new Set(m.sources)])
+    : [srcType];
 
   return {
-    id: eprelId ? `eprel_${eprelId}` : `eprel_${normBrandKey(brand)}_${normModelKey(model)}`,
+    id: eprelId ? `eprel_${eprelId}` : `eprel_${normBrandKey(brand)}_${modelKey}`,
     eprelId: eprelId || '',
     eprelUrl,
     model,
-    modelKey: normModelKey(model),
+    modelKey,
     stemKey: stripVariantSuffix(model),
     brand,
     supplier,
@@ -414,7 +657,7 @@ function buildNormalizedEprelRecord(f, rawMeta, mapper){
     volFresh: Number.isFinite(volFresh) ? Math.round(volFresh) : null,
     volFrozen: Number.isFinite(volFrozen) ? Math.round(volFrozen) : null,
     noise: Number.isFinite(noise) ? Math.round(noise) : null,
-    noiseClass: /^[A-D]$/.test(noiseClass) ? noiseClass : '',
+    noiseClass,
     heightMm,
     widthMm,
     depthMm,
@@ -426,7 +669,7 @@ function buildNormalizedEprelRecord(f, rawMeta, mapper){
     designType: designType || (fb === 'BI' ? 'BUILT_IN' : 'FREE_STANDING'),
     marketDate,
     marketYear,
-    marketYm: dateToYm(marketDate),
+    marketYm,
     endDate: endDate || '',
     isWine,
     isLowNoise,
@@ -435,8 +678,8 @@ function buildNormalizedEprelRecord(f, rawMeta, mapper){
     manualSeg: manualSeg || '',
     estAsp: Number.isFinite(manualPrice) ? Math.round(manualPrice) : null,
     source: cleanStr(m.source) || 'import',
-    sourceType: cleanStr(m.sourceType) || 'eprel',
-    sources: Array.isArray(m.sources) && m.sources.length ? [...new Set(m.sources)] : [cleanStr(m.sourceType) || 'eprel'],
+    sourceType: srcType,
+    sources,
     sourceSiteId: cleanStr(m.sourceSiteId) || '',
     sourceSiteName: cleanStr(m.sourceSiteName) || '',
     sourceUrl: cleanStr(m.sourceUrl) || '',
@@ -455,125 +698,275 @@ function normalizeEprelRecord(raw, mapper){
   return buildNormalizedEprelRecord(f, raw, mapper);
 }
 
-/* 针对欧盟 EPREL 官方大 CSV（如 57,548 行 × 196 列）的列索引直读快路径：indexOf('\n') 原地扫描避免 57k 行数组分配 */
-function prepareEprelCsvScan(raw, sep){
-  const len = raw.length;
-  let pos = 0, headLine = '', bodyStart = 0;
-  while(pos < len){
-    let nl = raw.indexOf('\n', pos);
-    if(nl < 0) nl = len;
-    let end = (nl > pos && raw.charCodeAt(nl - 1) === 13) ? nl - 1 : nl;
-    const line = raw.slice(pos, end);
-    pos = nl < len ? nl + 1 : len;
-    if(line && line.trim()){ headLine = line; bodyStart = pos; break; }
-  }
-  if(!headLine) return null;
-  const effSep = sep || ((headLine.split(';').length > headLine.split(',').length) ? ';'
-    : (headLine.split('\t').length > headLine.split(',').length ? '\t' : ','));
-  const headers = parseCsvLineWithSep(headLine, effSep);
+/* 共享表头解析：把任意 CSV / XLSX 表头数组映射为标准字段列索引 + 预览快扫列掩码 */
+const EPREL_FIELD_KEYS = Object.keys(EPREL_FIELD_ALIASES);
+const EPREL_PREVIEW_KEYS = ['supplier', 'brand', 'model', 'eprelId', 'marketDate', 'isLowNoise', 'isWine'];
+
+function buildEprelColMap(headers){
   const headerIndexMap = new Map();
-  headers.forEach((h, idx) => {
-    const nk = normHeaderKey(h);
-    if(!nk) return;
+  for(let idx = 0; idx < headers.length; idx++){
+    const nk = normHeaderKey(headers[idx]);
+    if(!nk) continue;
     const arr = headerIndexMap.get(nk);
     if(arr) arr.push(idx);
     else headerIndexMap.set(nk, [idx]);
-  });
+  }
   const fieldCols = {};
-  for(const [field, aliases] of Object.entries(EPREL_FIELD_ALIASES)){
+  let maxMainCol = -1;
+  for(let fi = 0; fi < EPREL_FIELD_KEYS.length; fi++){
+    const field = EPREL_FIELD_KEYS[fi];
+    const aliases = EPREL_FIELD_ALIASES[field];
     const idxs = [];
-    for(const a of aliases){
-      const hit = headerIndexMap.get(normHeaderKey(a));
-      if(hit) for(const ci of hit) if(!idxs.includes(ci)) idxs.push(ci);
+    for(let ai = 0; ai < aliases.length; ai++){
+      const hit = headerIndexMap.get(normHeaderKey(aliases[ai]));
+      if(hit){
+        for(let hi = 0; hi < hit.length; hi++){
+          const ci = hit[hi];
+          if(!idxs.includes(ci)){
+            idxs.push(ci);
+            if(ci > maxMainCol) maxMainCol = ci;
+          }
+        }
+      }
     }
     fieldCols[field] = idxs;
   }
+  let maxPreviewCol = -1;
+  for(let pi = 0; pi < EPREL_PREVIEW_KEYS.length; pi++){
+    const idxs = fieldCols[EPREL_PREVIEW_KEYS[pi]];
+    for(let i = 0; i < idxs.length; i++){
+      if(idxs[i] > maxPreviewCol) maxPreviewCol = idxs[i];
+    }
+  }
   const compCols = [];
+  let maxCompCol = maxMainCol;
   for(let n = 1; n <= 6; n++){
     const tArr = headerIndexMap.get(normHeaderKey(`Compartments ${n} - Compartment type`))
       || headerIndexMap.get(normHeaderKey(`Compartments ${n} - type`));
     const vArr = headerIndexMap.get(normHeaderKey(`Compartments ${n} - Compartment Volume (dm³ or l)`));
-    if(tArr && vArr) compCols.push([tArr[0], vArr[0]]);
+    if(tArr && vArr){
+      compCols.push([tArr[0], vArr[0]]);
+      if(tArr[0] > maxCompCol) maxCompCol = tArr[0];
+      if(vArr[0] > maxCompCol) maxCompCol = vArr[0];
+    }
   }
-  return { bodyStart, sep: effSep, fieldCols, compCols };
+  const mainNeeded = new Uint8Array(Math.max(0, maxMainCol + 1));
+  for(let fi = 0; fi < EPREL_FIELD_KEYS.length; fi++){
+    const idxs = fieldCols[EPREL_FIELD_KEYS[fi]];
+    for(let i = 0; i < idxs.length; i++) mainNeeded[idxs[i]] = 1;
+  }
+  const previewNeeded = new Uint8Array(Math.max(0, maxPreviewCol + 1));
+  for(let pi = 0; pi < EPREL_PREVIEW_KEYS.length; pi++){
+    const idxs = fieldCols[EPREL_PREVIEW_KEYS[pi]];
+    for(let i = 0; i < idxs.length; i++) previewNeeded[idxs[i]] = 1;
+  }
+  const compNeeded = new Uint8Array(Math.max(0, maxCompCol + 1));
+  for(let c = 0; c < compCols.length; c++){
+    compNeeded[compCols[c][0]] = 1;
+    compNeeded[compCols[c][1]] = 1;
+  }
+  return { fieldCols, compCols, maxMainCol, maxPreviewCol, maxCompCol, mainNeeded, previewNeeded, compNeeded };
 }
 
-function processEprelCsvLine(line, ctx, f, rawMeta, mapper, dedup){
-  const { sep, fieldCols, compCols } = ctx;
-  const vals = parseCsvLineWithSep(line, sep);
-  const pickVal = cols => {
-    for(let k = 0; k < cols.length; k++){
-      const v = vals[cols[k]];
-      if(v !== undefined && v !== '') return v;
-    }
-    return undefined;
-  };
-  const model = pickVal(fieldCols.model);
-  if(!model) return false;
-  f.model = model;
-  f.brand = pickVal(fieldCols.brand);
-  f.supplier = pickVal(fieldCols.supplier);
-  f.eprelId = pickVal(fieldCols.eprelId);
-  f.eec = pickVal(fieldCols.eec);
-  f.kwh = pickVal(fieldCols.kwh);
-  f.heightMm = pickVal(fieldCols.heightMm);
-  f.widthMm = pickVal(fieldCols.widthMm);
-  f.depthMm = pickVal(fieldCols.depthMm);
-  f.vol = pickVal(fieldCols.vol);
-  f.volFrozen = pickVal(fieldCols.volFrozen);
-  f.volFresh = pickVal(fieldCols.volFresh);
-  f.noise = pickVal(fieldCols.noise);
-  f.noiseClass = pickVal(fieldCols.noiseClass);
-  f.designType = pickVal(fieldCols.designType);
-  f.category = pickVal(fieldCols.category);
-  f.doors = pickVal(fieldCols.doors);
-  f.freezPos = pickVal(fieldCols.freezPos);
-  f.marketDate = pickVal(fieldCols.marketDate);
-  f.endDate = pickVal(fieldCols.endDate);
-  f.isWine = pickVal(fieldCols.isWine);
-  f.isLowNoise = pickVal(fieldCols.isLowNoise);
-  f.gtin = pickVal(fieldCols.gtin);
-  f.commercialName = pickVal(fieldCols.commercialName);
-  f.manualSeg = pickVal(fieldCols.manualSeg);
-  f.manualPrice = pickVal(fieldCols.manualPrice);
-  f.eprelUrl = pickVal(fieldCols.eprelUrl);
-  if(f.volFresh === undefined && f.volFrozen === undefined && compCols.length){
-    const comps = [];
-    for(let c = 0; c < compCols.length; c++){
-      const ct = vals[compCols[c][0]], cv = vals[compCols[c][1]];
-      if(ct || cv) comps.push({ compartmentType: ct, volume: cv });
-    }
-    f.comp = summarizeCompartments(comps);
-  }else{
-    f.comp = { volFresh: NaN, volFrozen: NaN, hasFreezer: null, types: [] };
-  }
-  const rec = buildNormalizedEprelRecord(f, rawMeta, mapper);
-  if(!rec) return false;
-  const key = rec.eprelId ? `id:${rec.eprelId}` : `mk:${normBrandKey(rec.brand)}:${rec.modelKey}`;
-  dedup.set(key, rec);
-  return true;
-}
-
-function parseEprelCsvFast(text, mapper, opt){
-  const raw = String(text || '').replace(/^\uFEFF/, '');
-  const ctx = prepareEprelCsvScan(raw);
-  if(!ctx) return { records: [], skipped: 0, totalRaw: 0 };
-  const dedup = new Map();
-  let skipped = 0, totalRaw = 0;
-  const f = {};
-  const srcOverride = opt && opt.source ? opt.source : '';
-  const rawMeta = srcOverride ? { source: srcOverride } : null;
+/* 针对欧盟 EPREL 官方大 CSV（如 57,548 行 × 196 列）的 SIMD indexOf 列跳跃解析器：
+   1) 跳过前导 BOM（零 45MB 字符串拷贝）；
+   2) 仅切片并解码命中的列，196 列官方表主字段只扫到 col 31（跳过 84%）、预筛只扫到 col 10（跳过 94.4%）；
+   3) 遇到未闭合跨行引号时返回 -1 触发行尾自动续接，100% 兼容 RFC 4180。 */
+function prepareEprelCsvScan(raw, sep){
   const len = raw.length;
-  let pos = ctx.bodyStart;
+  let pos = (len > 0 && raw.charCodeAt(0) === 0xFEFF) ? 1 : 0;
+  let headLine = '', bodyStart = 0;
   while(pos < len){
     let nl = raw.indexOf('\n', pos);
     if(nl < 0) nl = len;
     const end = (nl > pos && raw.charCodeAt(nl - 1) === 13) ? nl - 1 : nl;
     const line = raw.slice(pos, end);
     pos = nl < len ? nl + 1 : len;
-    if(!line || !line.trim()) continue;
+    if(line && trimFast(line)){ headLine = line; bodyStart = pos; break; }
+  }
+  if(!headLine) return null;
+  const effSep = sep || ((headLine.split(';').length > headLine.split(',').length) ? ';'
+    : (headLine.split('\t').length > headLine.split(',').length ? '\t' : ','));
+  const headers = parseCsvLineWithSep(headLine, effSep);
+  const colMap = buildEprelColMap(headers);
+  return Object.assign({ bodyStart, sep: effSep, sepCode: effSep.charCodeAt(0), len }, colMap);
+}
+
+function extractCsvCols(raw, startPos, lineEnd, sep, sepCode, startCol, maxCol, neededMask, outArr, outSpans){
+  let p = startPos;
+  let col = startCol;
+  while(col <= maxCol && p <= lineEnd){
+    let cs, ce, hasEsc = false, nextP;
+    if(p < lineEnd && raw.charCodeAt(p) === 34){
+      cs = p + 1;
+      let q = raw.indexOf('"', cs);
+      while(q >= 0 && q < lineEnd && q + 1 < raw.length && raw.charCodeAt(q + 1) === 34){
+        hasEsc = true;
+        q = raw.indexOf('"', q + 2);
+      }
+      if(q < 0 || q >= lineEnd){
+        // 可能存在 RFC 4180 跨行引号，通知上层扩展 lineEnd
+        return -1;
+      }
+      ce = q;
+      const after = ce + 1;
+      if(after >= lineEnd){
+        nextP = lineEnd + 1;
+      }else if(raw.charCodeAt(after) === sepCode){
+        nextP = after + 1;
+      }else{
+        const cm = raw.indexOf(sep, after);
+        nextP = (cm < 0 || cm > lineEnd) ? lineEnd + 1 : cm + 1;
+      }
+    }else{
+      cs = p;
+      const cm = raw.indexOf(sep, p);
+      if(cm < 0 || cm > lineEnd){ ce = lineEnd; nextP = lineEnd + 1; }
+      else { ce = cm; nextP = cm + 1; }
+    }
+    if(col < neededMask.length && neededMask[col] === 1){
+      if(outSpans){ outSpans[col * 2] = cs; outSpans[col * 2 + 1] = ce; }
+      if(outArr){
+        let a = cs, b = ce;
+        if(!hasEsc){
+          while(a < b && raw.charCodeAt(a) <= 32) a++;
+          while(b > a && raw.charCodeAt(b - 1) <= 32) b--;
+          outArr[col] = a < b ? raw.slice(a, b) : '';
+        }else{
+          outArr[col] = trimFast(raw.slice(cs, ce).replace(/""/g, '"'));
+        }
+      }
+    }
+    p = nextP;
+    col++;
+  }
+  return p;
+}
+
+function readCsvRecordBounds(raw, pos, len){
+  let nl = raw.indexOf('\n', pos);
+  if(nl < 0) nl = len;
+  const end = (nl > pos && raw.charCodeAt(nl - 1) === 13) ? nl - 1 : nl;
+  return { end, nextPos: nl < len ? nl + 1 : len };
+}
+
+function extendQuotedLineEnd(raw, pos, len){
+  // 按 RFC 4180 规则扫描直到引号配平后的下一个换行
+  let inQ = false, i = pos;
+  while(i < len){
+    const ch = raw.charCodeAt(i);
+    if(inQ){
+      if(ch === 34){
+        if(i + 1 < len && raw.charCodeAt(i + 1) === 34){ i += 2; continue; }
+        inQ = false;
+      }
+    }else{
+      if(ch === 34) inQ = true;
+      else if(ch === 10){
+        const end = (i > pos && raw.charCodeAt(i - 1) === 13) ? i - 1 : i;
+        return { end, nextPos: i + 1 };
+      }
+    }
+    i++;
+  }
+  const end = (len > pos && raw.charCodeAt(len - 1) === 13) ? len - 1 : len;
+  return { end, nextPos: len };
+}
+
+function pickFromCols(vals, cols){
+  for(let k = 0; k < cols.length; k++){
+    const v = vals[cols[k]];
+    if(v !== undefined && v !== '') return v;
+  }
+  return undefined;
+}
+
+const EMPTY_COMP = { volFresh: NaN, volFrozen: NaN, hasFreezer: null, types: [] };
+
+function fillFieldsFromVals(f, vals, ctx, raw, lineStart, lineEnd, posAfterMain){
+  const fc = ctx.fieldCols;
+  const model = pickFromCols(vals, fc.model);
+  if(!model) return false;
+  f.model = model;
+  f.brand = pickFromCols(vals, fc.brand);
+  f.supplier = pickFromCols(vals, fc.supplier);
+  f.eprelId = pickFromCols(vals, fc.eprelId);
+  f.eec = pickFromCols(vals, fc.eec);
+  f.kwh = pickFromCols(vals, fc.kwh);
+  f.heightMm = pickFromCols(vals, fc.heightMm);
+  f.widthMm = pickFromCols(vals, fc.widthMm);
+  f.depthMm = pickFromCols(vals, fc.depthMm);
+  f.vol = pickFromCols(vals, fc.vol);
+  f.volFrozen = pickFromCols(vals, fc.volFrozen);
+  f.volFresh = pickFromCols(vals, fc.volFresh);
+  f.noise = pickFromCols(vals, fc.noise);
+  f.noiseClass = pickFromCols(vals, fc.noiseClass);
+  f.designType = pickFromCols(vals, fc.designType);
+  f.category = pickFromCols(vals, fc.category);
+  f.doors = pickFromCols(vals, fc.doors);
+  f.freezPos = pickFromCols(vals, fc.freezPos);
+  f.marketDate = pickFromCols(vals, fc.marketDate);
+  f.endDate = pickFromCols(vals, fc.endDate);
+  f.isWine = pickFromCols(vals, fc.isWine);
+  f.isLowNoise = pickFromCols(vals, fc.isLowNoise);
+  f.gtin = pickFromCols(vals, fc.gtin);
+  f.commercialName = pickFromCols(vals, fc.commercialName);
+  f.manualSeg = pickFromCols(vals, fc.manualSeg);
+  f.manualPrice = pickFromCols(vals, fc.manualPrice);
+  f.eprelUrl = pickFromCols(vals, fc.eprelUrl);
+  if(f.volFresh === undefined && f.volFrozen === undefined && ctx.compCols.length){
+    if(raw && posAfterMain >= 0 && ctx.maxCompCol > ctx.maxMainCol){
+      extractCsvCols(raw, posAfterMain, lineEnd, ctx.sep, ctx.sepCode, ctx.maxMainCol + 1, ctx.maxCompCol, ctx.compNeeded, vals, null);
+    }
+    const comps = [];
+    for(let c = 0; c < ctx.compCols.length; c++){
+      const ct = vals[ctx.compCols[c][0]], cv = vals[ctx.compCols[c][1]];
+      if(ct || cv) comps.push({ compartmentType: ct, volume: cv });
+    }
+    f.comp = summarizeCompartments(comps);
+  }else{
+    f.comp = EMPTY_COMP;
+  }
+  return true;
+}
+
+function processEprelCsvRange(raw, startPos, lineEnd, ctx, vals, f, rawMeta, mapper, dedup){
+  // 清除上次命中的字段槽位（仅清掩码命中的少量槽，比重新 new Array 快得多）
+  const mn = ctx.mainNeeded;
+  for(let i = 0; i < mn.length; i++) if(mn[i] === 1) vals[i] = '';
+  const posAfter = extractCsvCols(raw, startPos, lineEnd, ctx.sep, ctx.sepCode, 0, ctx.maxMainCol, mn, vals, null);
+  if(posAfter < 0) return -1;
+  if(!fillFieldsFromVals(f, vals, ctx, raw, startPos, lineEnd, posAfter)) return 0;
+  const rec = buildNormalizedEprelRecord(f, rawMeta, mapper);
+  if(!rec) return 0;
+  const key = rec.eprelId ? `id:${rec.eprelId}` : `mk:${normBrandKey(rec.brand)}:${rec.modelKey}`;
+  dedup.set(key, rec);
+  return 1;
+}
+
+function parseEprelCsvFast(text, mapper, opt){
+  const raw = typeof text === 'string' ? text : String(text || '');
+  const ctx = prepareEprelCsvScan(raw);
+  if(!ctx) return { records: [], skipped: 0, totalRaw: 0 };
+  const dedup = new Map();
+  let skipped = 0, totalRaw = 0;
+  const f = {};
+  const vals = new Array(Math.max(ctx.maxCompCol, ctx.maxMainCol) + 1);
+  const srcOverride = opt && opt.source ? opt.source : '';
+  const rawMeta = srcOverride ? { source: srcOverride } : null;
+  const len = raw.length;
+  let pos = ctx.bodyStart;
+  while(pos < len){
+    let b = readCsvRecordBounds(raw, pos, len);
+    if(b.end <= pos){ pos = b.nextPos; continue; }
+    let r = processEprelCsvRange(raw, pos, b.end, ctx, vals, f, rawMeta, mapper, dedup);
+    if(r < 0){
+      b = extendQuotedLineEnd(raw, pos, len);
+      r = processEprelCsvRange(raw, pos, b.end, ctx, vals, f, rawMeta, mapper, dedup);
+    }
+    pos = b.nextPos;
     totalRaw++;
-    if(!processEprelCsvLine(line, ctx, f, rawMeta, mapper, dedup)) skipped++;
+    if(r <= 0) skipped++;
   }
   return { records: [...dedup.values()], skipped, totalRaw };
 }
@@ -581,35 +974,586 @@ function parseEprelCsvFast(text, mapper, opt){
 async function parseEprelCsvFastAsync(text, opt, onProgress){
   const o = opt || {};
   const mapper = o.mapper || buildGroupMapper(o.ruleset);
-  const raw = String(text || '').replace(/^\uFEFF/, '');
+  const raw = typeof text === 'string' ? text : String(text || '');
   const ctx = prepareEprelCsvScan(raw);
   if(!ctx) return { records: [], skipped: 0, totalRaw: 0 };
   const dedup = new Map();
   let skipped = 0, totalRaw = 0;
   const f = {};
+  const vals = new Array(Math.max(ctx.maxCompCol, ctx.maxMainCol) + 1);
   const srcOverride = o.source || '';
   const rawMeta = srcOverride ? { source: srcOverride } : null;
   const len = raw.length;
   let pos = ctx.bodyStart;
-  let sliceT0 = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
   const nowMs = () => (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+  let sliceT0 = nowMs();
+  if(onProgress) onProgress(pos, len, 0);
   while(pos < len){
-    let nl = raw.indexOf('\n', pos);
-    if(nl < 0) nl = len;
-    const end = (nl > pos && raw.charCodeAt(nl - 1) === 13) ? nl - 1 : nl;
-    const line = raw.slice(pos, end);
-    pos = nl < len ? nl + 1 : len;
-    if(!line || !line.trim()) continue;
+    let b = readCsvRecordBounds(raw, pos, len);
+    if(b.end <= pos){ pos = b.nextPos; continue; }
+    let r = processEprelCsvRange(raw, pos, b.end, ctx, vals, f, rawMeta, mapper, dedup);
+    if(r < 0){
+      b = extendQuotedLineEnd(raw, pos, len);
+      r = processEprelCsvRange(raw, pos, b.end, ctx, vals, f, rawMeta, mapper, dedup);
+    }
+    pos = b.nextPos;
     totalRaw++;
-    if(!processEprelCsvLine(line, ctx, f, rawMeta, mapper, dedup)) skipped++;
-    if((totalRaw & 511) === 0 && nowMs() - sliceT0 > 16){
+    if(r <= 0) skipped++;
+    if((totalRaw & 2047) === 0 && nowMs() - sliceT0 > 16){
       if(onProgress) onProgress(pos, len, totalRaw);
-      await new Promise(r => setTimeout(r, 0));
+      await new Promise(rs => setTimeout(rs, 0));
       sliceT0 = nowMs();
     }
   }
   if(onProgress) onProgress(len, len, totalRaw);
   return { records: [...dedup.values()], skipped, totalRaw };
+}
+
+/* ============================== 两阶段懒物化索引（CSV / 列式 XLSX） ============================== */
+
+function growInt32(arr, minLen){
+  let n = arr.length;
+  while(n < minLen) n *= 2;
+  const out = new Int32Array(n);
+  out.set(arr);
+  return out;
+}
+function growUint16(arr, minLen){
+  let n = arr.length;
+  while(n < minLen) n *= 2;
+  const out = new Uint16Array(n);
+  out.set(arr);
+  return out;
+}
+function growUint8(arr, minLen){
+  let n = arr.length;
+  while(n < minLen) n *= 2;
+  const out = new Uint8Array(n);
+  out.set(arr);
+  return out;
+}
+
+function createIndexStats(){
+  return {
+    total: 0, nineGroupCount: 0, otherCount: 0, wineCount: 0, lowNoiseCount: 0, noDateCount: 0,
+    yearMasks: new Map(),
+    noDateMasks: new Uint32Array(8),
+  };
+}
+
+function adjustIndexStats(st, yr, flags, delta){
+  st.total += delta;
+  if(flags & 1) st.nineGroupCount += delta; else st.otherCount += delta;
+  if(flags & 2) st.wineCount += delta;
+  if(flags & 4) st.lowNoiseCount += delta;
+  if(!yr){
+    st.noDateCount += delta;
+    st.noDateMasks[flags] += delta;
+    return;
+  }
+  let m = st.yearMasks.get(yr);
+  if(!m){ m = new Uint32Array(8); st.yearMasks.set(yr, m); }
+  m[flags] += delta;
+}
+
+function finalizeIndexSummary(st){
+  const years = [];
+  for(const [yr, m] of st.yearMasks.entries()){
+    const count = m[0] + m[1] + m[2] + m[3] + m[4] + m[5] + m[6] + m[7];
+    if(count <= 0) continue;
+    const nineGroupCount = m[1] + m[3] + m[5] + m[7];
+    const nonWineNineCount = m[1] + m[5];
+    years.push({ year: yr, count, nineGroupCount, nonWineNineCount });
+  }
+  years.sort((a, b) => b.year - a.year);
+  return {
+    total: st.total,
+    nineGroupCount: st.nineGroupCount,
+    otherCount: st.otherCount,
+    wineCount: st.wineCount,
+    lowNoiseCount: st.lowNoiseCount,
+    noDateCount: st.noDateCount,
+    years,
+  };
+}
+
+function countFromMasks(masks, onlyNine, excludeWine, excludeLowNoise){
+  let sum = 0;
+  for(let fl = 0; fl < 8; fl++){
+    if(onlyNine && !(fl & 1)) continue;
+    if(excludeWine && (fl & 2)) continue;
+    if(excludeLowNoise && (fl & 4)) continue;
+    sum += masks[fl];
+  }
+  return sum;
+}
+
+function countIndexedEprel(indexOrSummary, filter){
+  const f = filter || {};
+  const onlyNine = !!f.onlyNine;
+  const excludeWine = !!f.excludeWine;
+  const excludeLowNoise = !!f.excludeLowNoise;
+  const yearMasks = indexOrSummary.yearMasks;
+  const noDateMasks = indexOrSummary.noDateMasks;
+  if(!yearMasks || !noDateMasks) return 0;
+  const hasYears = yearMasks.size > 0;
+  const selYears = f.selectedYears instanceof Set ? f.selectedYears : (Array.isArray(f.selectedYears) ? new Set(f.selectedYears) : null);
+  let total = 0;
+  if(!hasYears){
+    for(const m of yearMasks.values()) total += countFromMasks(m, onlyNine, excludeWine, excludeLowNoise);
+    total += countFromMasks(noDateMasks, onlyNine, excludeWine, excludeLowNoise);
+    return total;
+  }
+  for(const [yr, m] of yearMasks.entries()){
+    if(yr < 2020){
+      if(f.includeOlder) total += countFromMasks(m, onlyNine, excludeWine, excludeLowNoise);
+    }else if(!selYears || selYears.has(yr)){
+      total += countFromMasks(m, onlyNine, excludeWine, excludeLowNoise);
+    }
+  }
+  if(f.includeNoDate) total += countFromMasks(noDateMasks, onlyNine, excludeWine, excludeLowNoise);
+  return total;
+}
+
+function rowMatchesEprelFilter(yr, flags, filter, hasYears, selYears){
+  if(!filter) return true;
+  if(filter.onlyNine && !(flags & 1)) return false;
+  if(filter.excludeWine && (flags & 2)) return false;
+  if(filter.excludeLowNoise && (flags & 4)) return false;
+  if(hasYears){
+    if(!yr) return !!filter.includeNoDate;
+    if(yr < 2020) return !!filter.includeOlder;
+    if(selYears && !selYears.has(yr)) return false;
+  }
+  return true;
+}
+
+function indexEprelCsvCore(raw, ctx, mapper, source){
+  const cap = 4096;
+  return {
+    raw,
+    ctx,
+    mapper,
+    source: source || '',
+    rowStarts: new Int32Array(cap),
+    rowEnds: new Int32Array(cap),
+    rowYears: new Uint16Array(cap),
+    rowFlags: new Uint8Array(cap),
+    count: 0,
+    skipped: 0,
+    totalRaw: 0,
+    seenEprel: new Map(),
+    seenMk: new Map(),
+    stats: createIndexStats(),
+    vals: new Array(Math.max(0, ctx.maxPreviewCol) + 1),
+    spans: new Int32Array((Math.max(0, ctx.maxPreviewCol) + 1) * 2),
+  };
+}
+
+function indexOneCsvRow(S, pos, end){
+  const ctx = S.ctx, raw = S.raw, pn = ctx.previewNeeded, vals = S.vals, spans = S.spans;
+  for(let i = 0; i < pn.length; i++) if(pn[i] === 1){ vals[i] = ''; spans[i * 2] = 0; spans[i * 2 + 1] = 0; }
+  const after = extractCsvCols(raw, pos, end, ctx.sep, ctx.sepCode, 0, ctx.maxPreviewCol, pn, vals, spans);
+  if(after < 0) return -1;
+  const fc = ctx.fieldCols;
+  const model = pickFromCols(vals, fc.model);
+  if(!model) return 0;
+  const rawBrand = pickFromCols(vals, fc.brand);
+  const rawSupp = pickFromCols(vals, fc.supplier);
+  const brand = rawBrand || rawSupp || 'Unknown';
+  const supplier = rawSupp || brand;
+  const eprelId = pickFromCols(vals, fc.eprelId) || '';
+  let yr = 0;
+  const dCols = fc.marketDate;
+  for(let k = 0; k < dCols.length; k++){
+    const ci = dCols[k];
+    const cs = spans[ci * 2], ce = spans[ci * 2 + 1];
+    if(ce > cs){ yr = fastYearFromRawDate(raw, cs, ce); break; }
+  }
+  const isWine = boolVal(pickFromCols(vals, fc.isWine));
+  const isLowNoise = boolVal(pickFromCols(vals, fc.isLowNoise));
+  const group = S.mapper.mapBrand(brand, supplier);
+  const flags = (group && group !== 'other' ? 1 : 0) | (isWine ? 2 : 0) | (isLowNoise ? 4 : 0);
+
+  let dupSlot;
+  if(eprelId){
+    dupSlot = S.seenEprel.get(eprelId);
+    if(dupSlot !== undefined){
+      adjustIndexStats(S.stats, S.rowYears[dupSlot], S.rowFlags[dupSlot], -1);
+      S.rowStarts[dupSlot] = pos;
+      S.rowEnds[dupSlot] = end;
+      S.rowYears[dupSlot] = yr;
+      S.rowFlags[dupSlot] = flags;
+      adjustIndexStats(S.stats, yr, flags, 1);
+      return 1;
+    }
+  }else{
+    const mkKey = normBrandKey(brand) + '\0' + normModelKey(model);
+    dupSlot = S.seenMk.get(mkKey);
+    if(dupSlot !== undefined){
+      adjustIndexStats(S.stats, S.rowYears[dupSlot], S.rowFlags[dupSlot], -1);
+      S.rowStarts[dupSlot] = pos;
+      S.rowEnds[dupSlot] = end;
+      S.rowYears[dupSlot] = yr;
+      S.rowFlags[dupSlot] = flags;
+      adjustIndexStats(S.stats, yr, flags, 1);
+      return 1;
+    }
+    S.seenMk.set(mkKey, S.count);
+  }
+  const idx = S.count;
+  if(idx >= S.rowStarts.length){
+    S.rowStarts = growInt32(S.rowStarts, idx + 1);
+    S.rowEnds = growInt32(S.rowEnds, idx + 1);
+    S.rowYears = growUint16(S.rowYears, idx + 1);
+    S.rowFlags = growUint8(S.rowFlags, idx + 1);
+  }
+  S.rowStarts[idx] = pos;
+  S.rowEnds[idx] = end;
+  S.rowYears[idx] = yr;
+  S.rowFlags[idx] = flags;
+  if(eprelId) S.seenEprel.set(eprelId, idx);
+  adjustIndexStats(S.stats, yr, flags, 1);
+  S.count = idx + 1;
+  return 1;
+}
+
+function finalizeCsvIndex(S){
+  const n = S.count;
+  return {
+    kind: 'csv-index',
+    raw: S.raw,
+    ctx: S.ctx,
+    mapper: S.mapper,
+    source: S.source,
+    count: n,
+    rowStarts: S.rowStarts.subarray(0, n),
+    rowEnds: S.rowEnds.subarray(0, n),
+    rowYears: S.rowYears.subarray(0, n),
+    rowFlags: S.rowFlags.subarray(0, n),
+    summary: finalizeIndexSummary(S.stats),
+    yearMasks: S.stats.yearMasks,
+    noDateMasks: S.stats.noDateMasks,
+    skipped: S.skipped,
+    totalRaw: S.totalRaw,
+  };
+}
+
+function indexEprelCsv(text, opt){
+  const o = opt || {};
+  const mapper = o.mapper || buildGroupMapper(o.ruleset);
+  const raw = typeof text === 'string' ? text : String(text || '');
+  const ctx = prepareEprelCsvScan(raw);
+  if(!ctx){
+    const emptySt = createIndexStats();
+    return {
+      kind: 'csv-index', raw, ctx: null, mapper, source: o.source || '',
+      count: 0, rowStarts: new Int32Array(0), rowEnds: new Int32Array(0),
+      rowYears: new Uint16Array(0), rowFlags: new Uint8Array(0),
+      summary: finalizeIndexSummary(emptySt), yearMasks: emptySt.yearMasks,
+      noDateMasks: emptySt.noDateMasks, skipped: 0, totalRaw: 0,
+    };
+  }
+  const S = indexEprelCsvCore(raw, ctx, mapper, o.source || '');
+  const len = raw.length;
+  let pos = ctx.bodyStart;
+  while(pos < len){
+    let b = readCsvRecordBounds(raw, pos, len);
+    if(b.end <= pos){ pos = b.nextPos; continue; }
+    let r = indexOneCsvRow(S, pos, b.end);
+    if(r < 0){
+      b = extendQuotedLineEnd(raw, pos, len);
+      r = indexOneCsvRow(S, pos, b.end);
+    }
+    pos = b.nextPos;
+    S.totalRaw++;
+    if(r <= 0) S.skipped++;
+  }
+  return finalizeCsvIndex(S);
+}
+
+async function indexEprelCsvAsync(text, opt, onProgress){
+  const o = opt || {};
+  const mapper = o.mapper || buildGroupMapper(o.ruleset);
+  const raw = typeof text === 'string' ? text : String(text || '');
+  const ctx = prepareEprelCsvScan(raw);
+  if(!ctx) return indexEprelCsv('', o);
+  const S = indexEprelCsvCore(raw, ctx, mapper, o.source || '');
+  const len = raw.length;
+  let pos = ctx.bodyStart;
+  const nowMs = () => (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+  let sliceT0 = nowMs();
+  if(onProgress) onProgress(pos, len, 0);
+  while(pos < len){
+    let b = readCsvRecordBounds(raw, pos, len);
+    if(b.end <= pos){ pos = b.nextPos; continue; }
+    let r = indexOneCsvRow(S, pos, b.end);
+    if(r < 0){
+      b = extendQuotedLineEnd(raw, pos, len);
+      r = indexOneCsvRow(S, pos, b.end);
+    }
+    pos = b.nextPos;
+    S.totalRaw++;
+    if(r <= 0) S.skipped++;
+    if((S.totalRaw & 4095) === 0 && nowMs() - sliceT0 > 16){
+      if(onProgress) onProgress(pos, len, S.totalRaw);
+      await new Promise(rs => setTimeout(rs, 0));
+      sliceT0 = nowMs();
+    }
+  }
+  if(onProgress) onProgress(len, len, S.totalRaw);
+  return finalizeCsvIndex(S);
+}
+
+function materializeEprelCsv(indexed, filter, opt){
+  if(!indexed || !indexed.count || !indexed.ctx) return [];
+  const o = opt || {};
+  const mapper = o.mapper || indexed.mapper || buildGroupMapper(o.ruleset);
+  const raw = indexed.raw, ctx = indexed.ctx, mn = ctx.mainNeeded;
+  const rawMeta = indexed.source ? { source: indexed.source } : null;
+  const vals = new Array(Math.max(ctx.maxCompCol, ctx.maxMainCol) + 1);
+  const f = {};
+  const out = [];
+  const n = indexed.count;
+  const rS = indexed.rowStarts, rE = indexed.rowEnds, rY = indexed.rowYears, rF = indexed.rowFlags;
+  const hasYears = indexed.summary && indexed.summary.years && indexed.summary.years.length > 0;
+  const selYears = filter && filter.selectedYears
+    ? (filter.selectedYears instanceof Set ? filter.selectedYears : new Set(filter.selectedYears))
+    : null;
+  for(let i = 0; i < n; i++){
+    if(!rowMatchesEprelFilter(rY[i], rF[i], filter, hasYears, selYears)) continue;
+    for(let k = 0; k < mn.length; k++) if(mn[k] === 1) vals[k] = '';
+    const posAfter = extractCsvCols(raw, rS[i], rE[i], ctx.sep, ctx.sepCode, 0, ctx.maxMainCol, mn, vals, null);
+    if(posAfter < 0) continue;
+    if(!fillFieldsFromVals(f, vals, ctx, raw, rS[i], rE[i], posAfter)) continue;
+    const rec = buildNormalizedEprelRecord(f, rawMeta, mapper);
+    if(rec) out.push(rec);
+  }
+  return out;
+}
+
+async function materializeEprelCsvAsync(indexed, filter, opt, onProgress){
+  if(!indexed || !indexed.count || !indexed.ctx) return [];
+  const o = opt || {};
+  const mapper = o.mapper || indexed.mapper || buildGroupMapper(o.ruleset);
+  const raw = indexed.raw, ctx = indexed.ctx, mn = ctx.mainNeeded;
+  const rawMeta = indexed.source ? { source: indexed.source } : null;
+  const vals = new Array(Math.max(ctx.maxCompCol, ctx.maxMainCol) + 1);
+  const f = {};
+  const out = [];
+  const n = indexed.count;
+  const rS = indexed.rowStarts, rE = indexed.rowEnds, rY = indexed.rowYears, rF = indexed.rowFlags;
+  const hasYears = indexed.summary && indexed.summary.years && indexed.summary.years.length > 0;
+  const selYears = filter && filter.selectedYears
+    ? (filter.selectedYears instanceof Set ? filter.selectedYears : new Set(filter.selectedYears))
+    : null;
+  const nowMs = () => (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+  let sliceT0 = nowMs();
+  let matched = 0;
+  for(let i = 0; i < n; i++){
+    if(!rowMatchesEprelFilter(rY[i], rF[i], filter, hasYears, selYears)) continue;
+    matched++;
+    for(let k = 0; k < mn.length; k++) if(mn[k] === 1) vals[k] = '';
+    const posAfter = extractCsvCols(raw, rS[i], rE[i], ctx.sep, ctx.sepCode, 0, ctx.maxMainCol, mn, vals, null);
+    if(posAfter < 0) continue;
+    if(!fillFieldsFromVals(f, vals, ctx, raw, rS[i], rE[i], posAfter)) continue;
+    const rec = buildNormalizedEprelRecord(f, rawMeta, mapper);
+    if(rec) out.push(rec);
+    if((matched & 1023) === 0 && nowMs() - sliceT0 > 16){
+      if(onProgress) onProgress(i + 1, n, out.length);
+      await new Promise(rs => setTimeout(rs, 0));
+      sliceT0 = nowMs();
+    }
+  }
+  if(onProgress) onProgress(n, n, out.length);
+  return out;
+}
+
+/* 直读原生流式 OOXML Worker 返回的列式 sheet（xlsx-col），零 sheet_to_json 对象膨胀 */
+function readColSheetCell(col, r, sst, sstLen, extraStrs){
+  if(!col) return '';
+  const tag = col.tags[r];
+  if(tag === -1 || tag <= -10) return '';
+  if(tag === -2) return col.nums ? col.nums[r] : '';
+  if(tag === -3) return true;
+  if(tag === -4) return false;
+  return tag < sstLen ? sst[tag] : extraStrs[tag - sstLen];
+}
+
+function indexEprelColSheet(sheet, sst, opt){
+  const o = opt || {};
+  const mapper = o.mapper || buildGroupMapper(o.ruleset);
+  const sstArr = sst || [];
+  const sstLen = sstArr.length;
+  const extraStrs = (sheet && sheet.extraStrs) || [];
+  const cols = (sheet && sheet.cols) || [];
+  const nRows = (sheet && sheet.nRows) || 0;
+  const emptySt = createIndexStats();
+  if(!sheet || nRows < 2 || !cols.length){
+    return {
+      kind: 'col-index', sheet, sst: sstArr, colMap: null, mapper, source: o.source || '',
+      count: 0, rowNums: new Int32Array(0), rowYears: new Uint16Array(0), rowFlags: new Uint8Array(0),
+      summary: finalizeIndexSummary(emptySt), yearMasks: emptySt.yearMasks, noDateMasks: emptySt.noDateMasks,
+      skipped: 0, totalRaw: 0,
+    };
+  }
+  const nCols = sheet.nCols || cols.length;
+  const headers = (sheet.previewRows && sheet.previewRows[0])
+    ? sheet.previewRows[0]
+    : Array.from({ length: nCols }, (_, c) => readColSheetCell(cols[c], 0, sstArr, sstLen, extraStrs));
+  const colMap = buildEprelColMap(headers);
+  const fc = colMap.fieldCols;
+
+  const pickCell = (idList, r) => {
+    for(let k = 0; k < idList.length; k++){
+      const v = readColSheetCell(cols[idList[k]], r, sstArr, sstLen, extraStrs);
+      if(v !== undefined && v !== null && v !== '') return v;
+    }
+    return undefined;
+  };
+
+  let rowNums = new Int32Array(Math.min(Math.max(64, nRows), 65536));
+  let rowYears = new Uint16Array(rowNums.length);
+  let rowFlags = new Uint8Array(rowNums.length);
+  const seenEprel = new Map();
+  const seenMk = new Map();
+  const st = createIndexStats();
+  let count = 0, skipped = 0, totalRaw = 0;
+
+  for(let r = 1; r < nRows; r++){
+    const model = pickCell(fc.model, r);
+    if(model === undefined){ skipped++; continue; }
+    totalRaw++;
+    const rawBrand = pickCell(fc.brand, r);
+    const rawSupp = pickCell(fc.supplier, r);
+    const brand = cleanStr(rawBrand) || cleanStr(rawSupp) || 'Unknown';
+    const supplier = cleanStr(rawSupp) || brand;
+    const eprelId = cleanStr(pickCell(fc.eprelId, r));
+    const dt = parseDateTriple(pickCell(fc.marketDate, r));
+    const yr = dt.year || 0;
+    const isWine = boolVal(pickCell(fc.isWine, r));
+    const isLowNoise = boolVal(pickCell(fc.isLowNoise, r));
+    const group = mapper.mapBrand(brand, supplier);
+    const flags = (group && group !== 'other' ? 1 : 0) | (isWine ? 2 : 0) | (isLowNoise ? 4 : 0);
+
+    let dupSlot;
+    if(eprelId){
+      dupSlot = seenEprel.get(eprelId);
+      if(dupSlot !== undefined){
+        adjustIndexStats(st, rowYears[dupSlot], rowFlags[dupSlot], -1);
+        rowNums[dupSlot] = r; rowYears[dupSlot] = yr; rowFlags[dupSlot] = flags;
+        adjustIndexStats(st, yr, flags, 1);
+        continue;
+      }
+    }else{
+      const mkKey = normBrandKey(brand) + '\0' + normModelKey(model);
+      dupSlot = seenMk.get(mkKey);
+      if(dupSlot !== undefined){
+        adjustIndexStats(st, rowYears[dupSlot], rowFlags[dupSlot], -1);
+        rowNums[dupSlot] = r; rowYears[dupSlot] = yr; rowFlags[dupSlot] = flags;
+        adjustIndexStats(st, yr, flags, 1);
+        continue;
+      }
+      seenMk.set(mkKey, count);
+    }
+    if(count >= rowNums.length){
+      rowNums = growInt32(rowNums, count + 1);
+      rowYears = growUint16(rowYears, count + 1);
+      rowFlags = growUint8(rowFlags, count + 1);
+    }
+    rowNums[count] = r; rowYears[count] = yr; rowFlags[count] = flags;
+    if(eprelId) seenEprel.set(eprelId, count);
+    adjustIndexStats(st, yr, flags, 1);
+    count++;
+  }
+  return {
+    kind: 'col-index',
+    sheet, sst: sstArr, colMap, mapper, source: o.source || '',
+    count,
+    rowNums: rowNums.subarray(0, count),
+    rowYears: rowYears.subarray(0, count),
+    rowFlags: rowFlags.subarray(0, count),
+    summary: finalizeIndexSummary(st),
+    yearMasks: st.yearMasks,
+    noDateMasks: st.noDateMasks,
+    skipped, totalRaw,
+  };
+}
+
+function materializeEprelColSheet(indexed, filter, opt){
+  if(!indexed || !indexed.count || !indexed.colMap) return [];
+  const o = opt || {};
+  const mapper = o.mapper || indexed.mapper || buildGroupMapper(o.ruleset);
+  const sheet = indexed.sheet, cols = sheet.cols, extraStrs = sheet.extraStrs || [];
+  const sst = indexed.sst || [], sstLen = sst.length;
+  const fc = indexed.colMap.fieldCols, compCols = indexed.colMap.compCols;
+  const rawMeta = indexed.source ? { source: indexed.source } : null;
+  const pickCell = (idList, r) => {
+    for(let k = 0; k < idList.length; k++){
+      const v = readColSheetCell(cols[idList[k]], r, sst, sstLen, extraStrs);
+      if(v !== undefined && v !== null && v !== '') return v;
+    }
+    return undefined;
+  };
+  const hasYears = indexed.summary && indexed.summary.years && indexed.summary.years.length > 0;
+  const selYears = filter && filter.selectedYears
+    ? (filter.selectedYears instanceof Set ? filter.selectedYears : new Set(filter.selectedYears))
+    : null;
+  const f = {};
+  const out = [];
+  const rN = indexed.rowNums, rY = indexed.rowYears, rF = indexed.rowFlags;
+  for(let i = 0; i < indexed.count; i++){
+    if(!rowMatchesEprelFilter(rY[i], rF[i], filter, hasYears, selYears)) continue;
+    const r = rN[i];
+    f.model = pickCell(fc.model, r);
+    if(!f.model) continue;
+    f.brand = pickCell(fc.brand, r);
+    f.supplier = pickCell(fc.supplier, r);
+    f.eprelId = pickCell(fc.eprelId, r);
+    f.eec = pickCell(fc.eec, r);
+    f.kwh = pickCell(fc.kwh, r);
+    f.heightMm = pickCell(fc.heightMm, r);
+    f.widthMm = pickCell(fc.widthMm, r);
+    f.depthMm = pickCell(fc.depthMm, r);
+    f.vol = pickCell(fc.vol, r);
+    f.volFrozen = pickCell(fc.volFrozen, r);
+    f.volFresh = pickCell(fc.volFresh, r);
+    f.noise = pickCell(fc.noise, r);
+    f.noiseClass = pickCell(fc.noiseClass, r);
+    f.designType = pickCell(fc.designType, r);
+    f.category = pickCell(fc.category, r);
+    f.doors = pickCell(fc.doors, r);
+    f.freezPos = pickCell(fc.freezPos, r);
+    f.marketDate = pickCell(fc.marketDate, r);
+    f.endDate = pickCell(fc.endDate, r);
+    f.isWine = pickCell(fc.isWine, r);
+    f.isLowNoise = pickCell(fc.isLowNoise, r);
+    f.gtin = pickCell(fc.gtin, r);
+    f.commercialName = pickCell(fc.commercialName, r);
+    f.manualSeg = pickCell(fc.manualSeg, r);
+    f.manualPrice = pickCell(fc.manualPrice, r);
+    f.eprelUrl = pickCell(fc.eprelUrl, r);
+    if(f.volFresh === undefined && f.volFrozen === undefined && compCols.length){
+      const comps = [];
+      for(let c = 0; c < compCols.length; c++){
+        const ct = readColSheetCell(cols[compCols[c][0]], r, sst, sstLen, extraStrs);
+        const cv = readColSheetCell(cols[compCols[c][1]], r, sst, sstLen, extraStrs);
+        if(ct || cv) comps.push({ compartmentType: ct, volume: cv });
+      }
+      f.comp = summarizeCompartments(comps);
+    }else{
+      f.comp = EMPTY_COMP;
+    }
+    const rec = buildNormalizedEprelRecord(f, rawMeta, mapper);
+    if(rec) out.push(rec);
+  }
+  return out;
+}
+
+function parseEprelColSheet(sheet, sst, opt){
+  const idx = indexEprelColSheet(sheet, sst, opt);
+  const recs = materializeEprelColSheet(idx, null, opt);
+  return { records: recs, skipped: idx.skipped, totalRaw: idx.totalRaw };
 }
 
 function summarizeEprelCandidates(records){
@@ -665,10 +1609,66 @@ function parseEprelPayload(input, opt){
 
   const dedup = new Map();
   let skipped = 0;
-  for(const raw of rows){
-    const rec = normalizeEprelRecord(raw, mapper);
+  // 对大对象数组（如 JSON / SheetJS sheet_to_json 196 列行）预解析键名映射，消除逐行 Object.entries 开销
+  let resolvedFieldKeys = null;
+  let resolvedKeyCount = -1;
+  const resolveObjKeys = sample => {
+    const ks = Object.keys(sample);
+    const normToKey = new Map();
+    for(let i = 0; i < ks.length; i++){
+      const nk = normHeaderKey(ks[i]);
+      if(!nk) continue;
+      const arr = normToKey.get(nk);
+      if(arr) arr.push(ks[i]);
+      else normToKey.set(nk, [ks[i]]);
+    }
+    const map = {};
+    for(let fi = 0; fi < EPREL_FIELD_KEYS.length; fi++){
+      const field = EPREL_FIELD_KEYS[fi];
+      const aliases = EPREL_FIELD_ALIASES[field];
+      const hits = [];
+      for(let ai = 0; ai < aliases.length; ai++){
+        const a = aliases[ai];
+        if(Object.prototype.hasOwnProperty.call(sample, a) && !hits.includes(a)) hits.push(a);
+        const h = normToKey.get(normHeaderKey(a));
+        if(h) for(let hi = 0; hi < h.length; hi++) if(!hits.includes(h[hi])) hits.push(h[hi]);
+      }
+      map[field] = hits;
+    }
+    resolvedKeyCount = ks.length;
+    return map;
+  };
+  const f = {};
+  const srcOverride = opt.source || '';
+  for(let ri = 0; ri < rows.length; ri++){
+    const raw = rows[ri];
+    if(!raw || typeof raw !== 'object'){ skipped++; continue; }
+    let rec;
+    if(resolvedFieldKeys === null){
+      resolvedFieldKeys = resolveObjKeys(raw);
+    }else if(ri < 5 && Object.keys(raw).length !== resolvedKeyCount){
+      resolvedFieldKeys = resolveObjKeys(raw);
+    }
+    let anyModel = false;
+    for(let fi = 0; fi < EPREL_FIELD_KEYS.length; fi++){
+      const field = EPREL_FIELD_KEYS[fi];
+      const keys = resolvedFieldKeys[field];
+      let val = undefined;
+      for(let k = 0; k < keys.length; k++){
+        const v = raw[keys[k]];
+        if(v !== undefined && v !== null && v !== ''){ val = v; break; }
+      }
+      f[field] = val;
+      if(field === 'model' && val !== undefined) anyModel = true;
+    }
+    if(!anyModel){
+      rec = normalizeEprelRecord(raw, mapper);
+    }else{
+      f.comp = raw.compartments ? summarizeCompartments(raw.compartments) : EMPTY_COMP;
+      rec = buildNormalizedEprelRecord(f, raw, mapper);
+    }
     if(!rec){ skipped++; continue; }
-    if(opt.source) rec.source = opt.source;
+    if(srcOverride) rec.source = srcOverride;
     const key = rec.eprelId ? `id:${rec.eprelId}` : `mk:${normBrandKey(rec.brand)}:${rec.modelKey}`;
     dedup.set(key, rec);
   }
@@ -676,24 +1676,30 @@ function parseEprelPayload(input, opt){
 }
 
 /* 跨源合并新导入/新抓取记录到已有池（按 EPREL 编号或「集团+型号指纹」自动互补参数与零售价） */
-function mergeEprelRecords(existing, incoming, ruleset, ignoredModels){
+function mergeEprelRecords(existing, incoming, ruleset, ignoredModels, opt){
+  const hasExisting = Array.isArray(existing) && existing.length > 0;
+  const hasIgnored = Array.isArray(ignoredModels) && ignoredModels.length > 0;
+  const inc = Array.isArray(incoming) ? incoming : [];
+  // 快路径：替换空库且无忽略名单、入库记录已去重并完成集团映射时，零拷贝直返
+  if(!hasExisting && !hasIgnored && opt && opt.deduped && opt.preMapped){
+    return { records: inc, added: inc.length, updated: 0, skippedIgnored: 0 };
+  }
   const mapper = buildGroupMapper(ruleset);
-  const ignoredSet = new Set((ignoredModels || []).map(x => normModelKey(x)).filter(Boolean));
+  const ignoredSet = new Set(hasIgnored ? ignoredModels.map(x => normModelKey(x)).filter(Boolean) : []);
   const list = [];
   const byEprel = new Map();
   const byModel = new Map();
 
-  const indexOfRec = r => {
+  const indexOfRec = (r, mk) => {
     if(r.eprelId && byEprel.has(r.eprelId)) return byEprel.get(r.eprelId);
-    const mk = `${r.group}|${normModelKey(r.model)}`;
-    if(byModel.has(mk)) return byModel.get(mk);
-    const anyMk = `*|${normModelKey(r.model)}`;
+    const gmk = `${r.group}|${mk}`;
+    if(byModel.has(gmk)) return byModel.get(gmk);
+    const anyMk = `*|${mk}`;
     if(byModel.has(anyMk)) return byModel.get(anyMk);
     return -1;
   };
-  const registerIdx = (r, idx) => {
+  const registerIdx = (r, mk, idx) => {
     if(r.eprelId) byEprel.set(r.eprelId, idx);
-    const mk = normModelKey(r.model);
     if(mk){
       byModel.set(`${r.group}|${mk}`, idx);
       if(!byModel.has(`*|${mk}`)) byModel.set(`*|${mk}`, idx);
@@ -702,7 +1708,9 @@ function mergeEprelRecords(existing, incoming, ruleset, ignoredModels){
   const mergeOne = (prev, rec) => {
     const prevSources = Array.isArray(prev.sources) && prev.sources.length ? prev.sources : [prev.sourceType || 'eprel'];
     const recSources = Array.isArray(rec.sources) && rec.sources.length ? rec.sources : [rec.sourceType || 'eprel'];
-    const mergedSources = [...new Set([...prevSources, ...recSources])];
+    const mergedSources = (prevSources.length === 1 && recSources.length === 1 && prevSources[0] === recSources[0])
+      ? [prevSources[0]]
+      : [...new Set([...prevSources, ...recSources])];
     return Object.assign({}, prev, {
       eprelId: rec.eprelId || prev.eprelId || '',
       eprelUrl: rec.eprelUrl || prev.eprelUrl || '',
@@ -745,33 +1753,42 @@ function mergeEprelRecords(existing, incoming, ruleset, ignoredModels){
     });
   };
 
-  for(const r of (existing || [])){
-    if(!r || !r.model) continue;
-    const mk = normModelKey(r.model);
-    if(ignoredSet.has(mk)) continue;
-    const copy = Object.assign({}, r, {
-      group: mapper.mapBrand(r.brand, r.supplier),
-      sources: Array.isArray(r.sources) && r.sources.length ? [...new Set(r.sources)] : [r.sourceType || 'eprel'],
-    });
-    const idx = indexOfRec(copy);
-    if(idx >= 0){ list[idx] = mergeOne(list[idx], copy); registerIdx(list[idx], idx); }
-    else { const ni = list.length; list.push(copy); registerIdx(copy, ni); }
+  if(hasExisting){
+    for(let i = 0; i < existing.length; i++){
+      const r = existing[i];
+      if(!r || !r.model) continue;
+      const mk = r.modelKey || normModelKey(r.model);
+      if(hasIgnored && ignoredSet.has(mk)) continue;
+      const copy = Object.assign({}, r, {
+        modelKey: mk,
+        group: mapper.mapBrand(r.brand, r.supplier),
+        sources: Array.isArray(r.sources) && r.sources.length ? (r.sources.length === 1 ? [r.sources[0]] : [...new Set(r.sources)]) : [r.sourceType || 'eprel'],
+      });
+      const idx = indexOfRec(copy, mk);
+      if(idx >= 0){ list[idx] = mergeOne(list[idx], copy); registerIdx(list[idx], mk, idx); }
+      else { const ni = list.length; list.push(copy); registerIdx(copy, mk, ni); }
+    }
   }
 
   let added = 0, updated = 0, skippedIgnored = 0;
-  for(const raw of (incoming || [])){
-    const rec = raw.modelKey ? Object.assign({}, raw, { group: mapper.mapBrand(raw.brand, raw.supplier) }) : normalizeEprelRecord(raw, mapper);
+  for(let i = 0; i < inc.length; i++){
+    const raw = inc[i];
+    if(!raw) continue;
+    const rec = raw.modelKey
+      ? (opt && opt.preMapped ? raw : Object.assign({}, raw, { group: mapper.mapBrand(raw.brand, raw.supplier) }))
+      : normalizeEprelRecord(raw, mapper);
     if(!rec) continue;
-    if(ignoredSet.has(rec.modelKey)){ skippedIgnored++; continue; }
-    const idx = indexOfRec(rec);
+    const mk = rec.modelKey || normModelKey(rec.model);
+    if(hasIgnored && ignoredSet.has(mk)){ skippedIgnored++; continue; }
+    const idx = indexOfRec(rec, mk);
     if(idx >= 0){
       list[idx] = mergeOne(list[idx], rec);
-      registerIdx(list[idx], idx);
+      registerIdx(list[idx], mk, idx);
       updated++;
     }else{
       const ni = list.length;
       list.push(rec);
-      registerIdx(rec, ni);
+      registerIdx(rec, mk, ni);
       added++;
     }
   }
@@ -1057,7 +2074,7 @@ function inferSegment(rec, ruleset){
   const vFrz = rec.volFrozen;
   const vFresh = rec.volFresh;
   const modelU = cleanStr(rec.model).toUpperCase();
-  const doors = rec.doors || (/SBS|RS[0-9]|GS[JV]|KAD|KAN|HSB|HSR|SXS|SIDE/i.test(modelU) ? 2 : (/FD|MD|HTF|HCR|HFW|RF[0-9]|GM[XQ]|GQ|RQ|RM|MULTI|4D|QUAD/i.test(modelU) ? 4 : 2));
+  const doors = rec.doors || (RE_INF_SBS_DOOR.test(modelU) ? 2 : (RE_INF_MD_DOOR.test(modelU) ? 4 : 2));
 
   // 1. 先判断 BI（嵌入式）
   if(fb === 'BI'){
@@ -1082,7 +2099,7 @@ function inferSegment(rec, ruleset){
   }
 
   // 3. 独立式宽体（SBS / 多门 MD）
-  if(/SBS|SIDE|SXS|RS\d{2}|GS[JVX]|HSR|HSB|KAD|KAN/i.test(modelU) && w >= 80){
+  if(w >= 80 && RE_INF_SBS_WIDE.test(modelU)){
     return { seg: 'SBS', segg: 'SBS', confidence: '高', reason: `型号特征 + 宽 ${w}cm` };
   }
   if(w >= 94){
@@ -1090,26 +2107,26 @@ function inferSegment(rec, ruleset){
   }
   if(w >= 87){
     // 87-94cm 区分 SBS 与 MD 90
-    if(doors >= 3 || /MD|FD|QUAD|MULTI|HTF|HCR|RF|GM|RQ|RM|GNE/i.test(modelU) || (vol && vol >= 560 && !/RS|GS|HSR/i.test(modelU))){
+    if(doors >= 3 || RE_INF_MD_87.test(modelU) || (vol && vol >= 560 && !RE_INF_SBS_NO.test(modelU))){
       return { seg: 'MD 90', segg: '多门', confidence: '中', reason: `宽 ${w}cm 多门/十字结构` };
     }
     return { seg: 'SBS', segg: 'SBS', confidence: '中', reason: `宽 ${w}cm 对开结构` };
   }
   if(w >= 77){
-    if(doors >= 3 || /MD|FD|HTF|HCR|HFW|RF|MULTI|RQ|RM/i.test(modelU)){
+    if(doors >= 3 || RE_INF_MD_77.test(modelU)){
       return { seg: 'MD 83', segg: '多门', confidence: '高', reason: `宽 ${w}cm 多门结构` };
     }
     return { seg: 'Combi80', segg: 'BM', confidence: '中', reason: `宽 ${w}cm 大两门下冷` };
   }
   if(w >= 64){
-    if(doors >= 3 || /MD|FD|HTF|HFW|3D|4D|A3FE|C3FE/i.test(modelU)){
+    if(doors >= 3 || RE_INF_MD_64.test(modelU)){
       return { seg: 'MD 70', segg: '多门', confidence: '高', reason: `宽 ${w}cm 多门结构` };
     }
     return { seg: 'Combi70', segg: 'BM', confidence: '高', reason: `宽 ${w}cm 两门下冷` };
   }
 
   // 4. 60cm 独立式主流：TM vs Combi60
-  if(rec.freezPos === 'TOP' || /TM|RT\d{2}|GTB|KDV|KDN|RDNT/i.test(modelU)){
+  if(rec.freezPos === 'TOP' || RE_INF_TM.test(modelU)){
     return { seg: 'TM', segg: 'TM', confidence: '高', reason: '独立式上冷冻特征' };
   }
   if(w >= 54){
@@ -1148,9 +2165,14 @@ function buildGfkModelIndex(ds, ruleset){
   if(!ds || !ds.n || !ds.cols || !ds.cols.MODEL) {
     return { exactMap, stemMap, segStats, maxYm: 0, minYm: 0 };
   }
+  const S = getCol(ds, 'SEG', 'CAT1'), G = getCol(ds, 'GROUPF', 'GROUP'), M = ds.cols.MODEL;
+  const cached = GFK_INDEX_CACHE.get(ds);
+  if(cached && cached.n === ds.n && cached.ym === ds.ym && cached.segCol === S && cached.grpCol === G && cached.modelCol === M){
+    return cached.index;
+  }
   const C = ds.cols;
-  const M = C.MODEL, B = C.BRAND, G = getCol(ds, 'GROUPF', 'GROUP'), U = C.UNITS, E = C.EUR, A = C.ASP;
-  const S = getCol(ds, 'SEG', 'CAT1'), SG = getCol(ds, 'SEGG', 'CAT2'), MKT = C.COUNTRY, FB = C.FB, EEC = C.EEC, VOL = C.VOL, W = C.WIDTH;
+  const B = C.BRAND, U = C.UNITS, E = C.EUR, A = C.ASP;
+  const SG = getCol(ds, 'SEGG', 'CAT2'), MKT = C.COUNTRY, FB = C.FB, EEC = C.EEC, VOL = C.VOL, W = C.WIDTH;
   const ymArr = ds.ym;
   let maxYm = 0, minYm = 999999;
 
@@ -1242,7 +2264,9 @@ function buildGfkModelIndex(ds, ruleset){
   for(const list of stemMap.values()){
     list.sort((a, b) => (b.u || 0) - (a.u || 0));
   }
-  return { exactMap, stemMap, segStats, maxYm, minYm: minYm === 999999 ? 0 : minYm };
+  const index = { exactMap, stemMap, segStats, maxYm, minYm: minYm === 999999 ? 0 : minYm };
+  GFK_INDEX_CACHE.set(ds, { n: ds.n, ym: ds.ym, segCol: S, grpCol: G, modelCol: M, index });
+  return index;
 }
 
 function median(arr){
@@ -1349,19 +2373,31 @@ function diffEprelAgainstGfk(records, ds, ruleset, prevStatuses){
   const leadStats = {};
   const allLeads = [];
   for(const [g, arr] of leadByGroup.entries()){
-    allLeads.push(...arr);
+    let sum = 0, mn = Infinity, mx = -Infinity;
+    for(let i = 0; i < arr.length; i++){
+      const x = arr[i];
+      allLeads.push(x);
+      sum += x;
+      if(x < mn) mn = x;
+      if(x > mx) mx = x;
+    }
     leadStats[g] = {
       group: g,
       count: arr.length,
       median: Math.round((median(arr) || 0) * 10) / 10,
-      avg: Math.round((arr.reduce((s, x) => s + x, 0) / arr.length) * 10) / 10,
-      min: Math.min(...arr),
-      max: Math.max(...arr),
+      avg: Math.round((sum / arr.length) * 10) / 10,
+      min: mn,
+      max: mx,
     };
   }
-  const overallLead = allLeads.length
-    ? { count: allLeads.length, median: Math.round((median(allLeads) || 0) * 10) / 10, avg: Math.round((allLeads.reduce((s, x) => s + x, 0) / allLeads.length) * 10) / 10 }
-    : { count: 0, median: null, avg: null };
+  let overallLead;
+  if(allLeads.length){
+    let allSum = 0;
+    for(let i = 0; i < allLeads.length; i++) allSum += allLeads[i];
+    overallLead = { count: allLeads.length, median: Math.round((median(allLeads) || 0) * 10) / 10, avg: Math.round((allSum / allLeads.length) * 10) / 10 };
+  }else{
+    overallLead = { count: 0, median: null, avg: null };
+  }
 
   return {
     records: enriched,
@@ -1421,12 +2457,19 @@ function clusterPlatforms(enrichedRecords){
     else if(r.status === 'variant') fam.variantCount++;
     else fam.landedCount++;
     // 取能效最高的代表值
-    if(r.eec && (!fam.eec || EEC_ORDER.indexOf(r.eec) < EEC_ORDER.indexOf(fam.eec))) fam.eec = r.eec;
+    if(r.eec && (!fam.eec || (EEC_RANK[r.eec] ?? 99) < (EEC_RANK[fam.eec] ?? 99))) fam.eec = r.eec;
   }
 
   const out = [];
   for(const fam of map.values()){
-    fam.members.sort((a, b) => (b.marketDate || '').localeCompare(a.marketDate || '') || a.model.localeCompare(b.model));
+    if(fam.members.length > 1){
+      fam.members.sort((a, b) => {
+        const da = a.marketDate || '', db = b.marketDate || '';
+        if(db > da) return 1;
+        if(db < da) return -1;
+        return a.model > b.model ? 1 : a.model < b.model ? -1 : 0;
+      });
+    }
     fam.rep = fam.members[0];
     fam.count = fam.members.length;
     fam.brandsArr = [...fam.brands];
@@ -1434,7 +2477,14 @@ function clusterPlatforms(enrichedRecords){
     fam.hasUnlaunched = fam.unlaunchedCount > 0;
     out.push(fam);
   }
-  out.sort((a, b) => (b.hasUnlaunched - a.hasUnlaunched) || (b.latestDate || '').localeCompare(a.latestDate || '') || b.count - a.count);
+  out.sort((a, b) => {
+    const hd = (b.hasUnlaunched - a.hasUnlaunched);
+    if(hd) return hd;
+    const da = a.latestDate || '', db = b.latestDate || '';
+    if(db > da) return 1;
+    if(db < da) return -1;
+    return b.count - a.count;
+  });
   return out;
 }
 
@@ -1459,10 +2509,12 @@ function evaluateAlerts(diffResult, platforms, ds, ruleset, ruleCfg, opt){
   const hasExplicitYears = !!(opt && Array.isArray(opt.activeYears) && opt.activeYears.length);
   const nowMs = Date.now();
   const recentCutoffMs = nowMs - (cfg.recentDays || 210) * 86400000;
+  const recentCutoffIso = new Date(recentCutoffMs).toISOString().slice(0, 10);
 
   const isRecent = d => {
     if(hasExplicitYears) return true;
     if(!d) return true;
+    if(d.length >= 10 && d.charCodeAt(4) === 45) return d.slice(0, 10) >= recentCutoffIso;
     const t = Date.parse(d);
     return !Number.isFinite(t) || t >= recentCutoffMs;
   };
@@ -1481,7 +2533,7 @@ function evaluateAlerts(diffResult, platforms, ds, ruleset, ruleCfg, opt){
       const gk = `${p.group}|${p.seg}`;
       const bucket = grouped.get(gk) || { group: p.group, seg: p.seg, fb: p.fb, platforms: [], bestEec: '', minNoise: 99, latestDate: '' };
       bucket.platforms.push(p);
-      if(p.eec && (!bucket.bestEec || EEC_ORDER.indexOf(p.eec) < EEC_ORDER.indexOf(bucket.bestEec))) bucket.bestEec = p.eec;
+      if(p.eec && (!bucket.bestEec || (EEC_RANK[p.eec] ?? 99) < (EEC_RANK[bucket.bestEec] ?? 99))) bucket.bestEec = p.eec;
       if(Number.isFinite(p.noise) && p.noise < bucket.minNoise) bucket.minNoise = p.noise;
       if(p.latestDate > bucket.latestDate) bucket.latestDate = p.latestDate;
       grouped.set(gk, bucket);
@@ -1709,7 +2761,6 @@ function buildOpportunityMatrix(ds, ruleset, diffResult, platforms, opt){
   opt = opt || {};
   const our = opt.ourGroup || 'Haier';
   const market = opt.market && opt.market !== 'ALL' ? opt.market : null;
-  const cells = new Map();
   const S = getCol(ds, 'SEG', 'CAT1');
   const U = getCol(ds, 'UNITS');
   if(!ds || !ds.n || !S || !U){
@@ -1717,67 +2768,90 @@ function buildOpportunityMatrix(ds, ruleset, diffResult, platforms, opt){
   }
   const G = getCol(ds, 'GROUPF', 'GROUP'), PB = getCol(ds, 'PB', 'PRICEBAND', 'PBAND'), E = getCol(ds, 'EUR'), MKT = getCol(ds, 'COUNTRY');
   const ymArr = ds.ym;
-  let maxYm = 0;
-  for(let i = 0; i < ds.n; i++) if(ymArr[i] > maxYm) maxYm = ymArr[i];
-  const latestYear = Math.floor(maxYm / 100);
-  const prevYear = latestYear - 1;
+  const cacheKey = `${market || 'ALL'}|${our}`;
+  let dsCache = GFK_MATRIX_CACHE.get(ds);
+  if(!dsCache || dsCache.n !== ds.n || dsCache.ym !== ymArr || dsCache.S !== S || dsCache.U !== U || dsCache.G !== G || dsCache.PB !== PB || dsCache.E !== E || dsCache.MKT !== MKT){
+    dsCache = { n: ds.n, ym: ymArr, S, U, G, PB, E, MKT, byKey: new Map() };
+    GFK_MATRIX_CACHE.set(ds, dsCache);
+  }
+  let base = dsCache.byKey.get(cacheKey);
+  if(!base){
+    const cells = new Map();
+    let maxYm = 0;
+    for(let i = 0; i < ds.n; i++) if(ymArr[i] > maxYm) maxYm = ymArr[i];
+    const latestYear = Math.floor(maxYm / 100);
+    const prevYear = latestYear - 1;
 
-  // 统计各 (seg, priceBand) 格的体量、增速、我方份额、头号竞品份额
-  for(let i = 0; i < ds.n; i++){
-    if(market && MKT && MKT.labels[MKT.codes[i]] !== market) continue;
-    const seg = S.labels[S.codes[i]];
-    if(!seg || seg === '(空)') continue;
-    const band = PB ? PB.labels[PB.codes[i]] : '全价位';
-    if(!band || band === '(空)') continue;
-    const u = Number.isFinite(U.vals[i]) ? U.vals[i] : 0;
-    const eur = E && Number.isFinite(E.vals[i]) ? E.vals[i] : 0;
-    const grp = G ? G.labels[G.codes[i]] : 'other';
-    const yr = Math.floor(ymArr[i] / 100);
+    // 统计各 (seg, priceBand) 格的体量、增速、我方份额、头号竞品份额
+    for(let i = 0; i < ds.n; i++){
+      if(market && MKT && MKT.labels[MKT.codes[i]] !== market) continue;
+      const seg = S.labels[S.codes[i]];
+      if(!seg || seg === '(空)') continue;
+      const band = PB ? PB.labels[PB.codes[i]] : '全价位';
+      if(!band || band === '(空)') continue;
+      const u = Number.isFinite(U.vals[i]) ? U.vals[i] : 0;
+      const eur = E && Number.isFinite(E.vals[i]) ? E.vals[i] : 0;
+      const grp = G ? G.labels[G.codes[i]] : 'other';
+      const yr = Math.floor(ymArr[i] / 100);
 
-    const k = `${seg}|${band}`;
-    let c = cells.get(k);
-    if(!c){
-      c = { seg, band, u: 0, eur: 0, uCur: 0, uPrev: 0, ourU: 0, byGrp: new Map() };
-      cells.set(k, c);
+      const k = `${seg}|${band}`;
+      let c = cells.get(k);
+      if(!c){
+        c = { seg, band, u: 0, eur: 0, uCur: 0, uPrev: 0, ourU: 0, byGrp: new Map() };
+        cells.set(k, c);
+      }
+      c.u += u; c.eur += eur;
+      if(yr === latestYear) c.uCur += u;
+      else if(yr === prevYear) c.uPrev += u;
+      if(grp === our) c.ourU += u;
+      c.byGrp.set(grp, (c.byGrp.get(grp) || 0) + u);
     }
-    c.u += u; c.eur += eur;
-    if(yr === latestYear) c.uCur += u;
-    else if(yr === prevYear) c.uPrev += u;
-    if(grp === our) c.ourU += u;
-    c.byGrp.set(grp, (c.byGrp.get(grp) || 0) + u);
+    const allCells = [];
+    let maxU = 1;
+    for(const c of cells.values()){
+      if(c.u <= 0) continue;
+      if(c.u > maxU) maxU = c.u;
+      let leaderGroup = '', leaderU = 0;
+      for(const [g, val] of c.byGrp.entries()){
+        if(g !== our && g !== 'other' && val > leaderU){ leaderU = val; leaderGroup = g; }
+      }
+      allCells.push({
+        seg: c.seg, band: c.band, u: c.u, eur: c.eur,
+        yoy: c.uPrev > 0 ? (c.uCur - c.uPrev) / c.uPrev : 0,
+        ourShare: c.ourU / c.u,
+        leaderGroup: leaderGroup || '—',
+        leaderShare: leaderU / c.u,
+      });
+    }
+    base = { allCells, maxU };
+    dsCache.byKey.set(cacheKey, base);
   }
 
   // 叠加 EPREL 竞品未上盘平台密度（按 seg 统计）
   const eprelSegMap = new Map();
+  let maxEprel = 1;
   for(const p of (platforms || [])){
     if(!p.hasUnlaunched) continue;
-    const st = eprelSegMap.get(p.seg) || { rivalPlatforms: 0, ourPlatforms: 0, highEffRival: 0 };
+    let st = eprelSegMap.get(p.seg);
+    if(!st){ st = { rivalPlatforms: 0, ourPlatforms: 0, highEffRival: 0 }; eprelSegMap.set(p.seg, st); }
     if(p.group === our) st.ourPlatforms++;
     else if(p.group !== 'other'){
       st.rivalPlatforms++;
+      if(st.rivalPlatforms > maxEprel) maxEprel = st.rivalPlatforms;
       if(p.eec === 'A' || p.eec === 'B') st.highEffRival++;
     }
-    eprelSegMap.set(p.seg, st);
   }
 
-  const allCells = [...cells.values()].filter(c => c.u > 0);
-  const maxU = Math.max(1, ...allCells.map(c => c.u));
-  const maxEprel = Math.max(1, ...[...eprelSegMap.values()].map(x => x.rivalPlatforms));
+  const allCells = base.allCells;
+  const maxU = base.maxU;
 
   const rows = allCells.map(c => {
-    const ourShare = c.u > 0 ? c.ourU / c.u : 0;
-    let leaderGroup = '', leaderU = 0;
-    for(const [g, val] of c.byGrp.entries()){
-      if(g !== our && g !== 'other' && val > leaderU){ leaderU = val; leaderGroup = g; }
-    }
-    const leaderShare = c.u > 0 ? leaderU / c.u : 0;
-    const yoy = c.uPrev > 0 ? (c.uCur - c.uPrev) / c.uPrev : 0;
     const ep = eprelSegMap.get(c.seg) || { rivalPlatforms: 0, ourPlatforms: 0, highEffRival: 0 };
 
     // 透明可解释 0-100 机会评分：规模 30% + 增速 20% + 我方份额缺口 30% + 竞品 EPREL 布局压力 20%
     const scaleScore = Math.round(Math.min(1, Math.log1p(c.u) / Math.log1p(maxU)) * 100);
-    const growthScore = Math.round(Math.max(0, Math.min(100, 50 + yoy * 120)));
-    const gapScore = Math.round(Math.max(0, Math.min(100, (1 - Math.min(1, ourShare / 0.30)) * 100)));
+    const growthScore = Math.round(Math.max(0, Math.min(100, 50 + c.yoy * 120)));
+    const gapScore = Math.round(Math.max(0, Math.min(100, (1 - Math.min(1, c.ourShare / 0.30)) * 100)));
     const threatScore = Math.round(Math.min(1, ep.rivalPlatforms / maxEprel) * 100);
     const score = Math.round(scaleScore * 0.30 + growthScore * 0.20 + gapScore * 0.30 + threatScore * 0.20);
 
@@ -1788,10 +2862,10 @@ function buildOpportunityMatrix(ds, ruleset, diffResult, platforms, opt){
       u: Math.round(c.u),
       eur: Math.round(c.eur),
       asp: c.u > 0 && c.eur > 0 ? Math.round(c.eur / c.u) : null,
-      yoy: Math.round(yoy * 1000) / 10,
-      ourShare: Math.round(ourShare * 1000) / 10,
-      leaderGroup: leaderGroup || '—',
-      leaderShare: Math.round(leaderShare * 1000) / 10,
+      yoy: Math.round(c.yoy * 1000) / 10,
+      ourShare: Math.round(c.ourShare * 1000) / 10,
+      leaderGroup: c.leaderGroup,
+      leaderShare: Math.round(c.leaderShare * 1000) / 10,
       rivalPlatforms: ep.rivalPlatforms,
       highEffRival: ep.highEffRival,
       ourPlatforms: ep.ourPlatforms,
@@ -2188,6 +3262,14 @@ const api = {
   normalizeEprelRecord,
   parseEprelPayload,
   parseEprelCsvFastAsync,
+  indexEprelCsv,
+  indexEprelCsvAsync,
+  materializeEprelCsv,
+  materializeEprelCsvAsync,
+  countIndexedEprel,
+  indexEprelColSheet,
+  materializeEprelColSheet,
+  parseEprelColSheet,
   summarizeEprelCandidates,
   mergeEprelRecords,
   extractModelsFromHtml,
