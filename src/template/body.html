@@ -62,6 +62,7 @@
     <button class="tab" data-tab="report" role="tab">报告 <span id="reportCount"></span></button>
     <button class="tab" data-tab="lineup" role="tab">对阵 <span id="lineupCount"></span></button>
     <button class="tab" data-tab="npd" role="tab">新品 <span id="npdBadge"></span></button>
+    <button class="tab" data-tab="plan" role="tab">规划 <span id="planCount"></span></button>
   </nav>
   <div class="actions">
     <button id="btnRules" class="btn ghost" title="分类口径：「分类」字段由哪套规则算出">口径 <b id="rulesName"></b> ▾</button>
@@ -136,6 +137,8 @@
 
 <main id="npdView" class="npd" hidden></main>
 
+<main id="planView" class="pl" hidden></main>
+
 <div id="pop" class="pop" hidden></div>
 <div id="tip" class="tip" hidden></div>
 <div id="drop" class="drop" hidden>松开以智能导入（支持 GfK 表 · EU EPREL 表 · 分类口径/分析 JSON · .anydhtml 备份 · 产品实拍图）</div>
@@ -146,6 +149,6 @@
  <section class="operation-card"><div class="operation-heading"><span class="operation-spinner" aria-hidden="true"></span><h2 id="loadingTitle">正在处理</h2></div>
  <p id="loadingText" role="status" aria-live="polite" aria-atomic="true">处理中…</p>
  <div id="loadingProgress" class="operation-progress indeterminate" role="progressbar" aria-label="操作进度" aria-valuemin="0" aria-valuemax="100"><span id="loadingFill"></span></div>
- <div class="operation-meta"><span id="loadingCount">处理中</span><span id="loadingElapsed">已用 0 秒</span></div><ol id="loadingStages" class="operation-stages"></ol><p id="loadingHint" class="operation-hint">正在处理，请稍候。</p></section></div>
+ <div class="operation-meta"><span id="loadingCount">处理中</span><span id="loadingElapsed">已用 0 秒</span></div><ol id="loadingStages" class="operation-stages"></ol><p id="loadingHint" class="operation-hint">正在处理，请稍候。</p><div id="loadingActions" class="operation-actions" hidden><button type="button" id="btnCancelOperation" class="btn sm">取消导入</button></div></section></div>
 
 <script id="gfk-shell">window.__GFK_SHELL=document.documentElement.outerHTML;   /* 记下页面骨架，导出「带数据的工作台」时用 */</script>

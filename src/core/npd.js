@@ -24,6 +24,14 @@ const GFK_INDEX_CACHE = new WeakMap();
 const GFK_MATRIX_CACHE = new WeakMap();
 const OBJ_NORM_CACHE = new WeakMap();
 
+const npdNowMs = () => (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+const npdYield = () => new Promise(rs => setTimeout(rs, 0));
+function throwIfAborted(signal){
+  if(signal && signal.aborted){
+    throw signal.reason || Object.assign(new Error('操作已取消'), { code: 'OP_CANCELLED' });
+  }
+}
+
 const DEFAULT_RULES = {
   ourGroup: 'Haier',
   highEffClasses: ['A', 'B'],
@@ -1295,9 +1303,10 @@ async function indexEprelCsvAsync(text, opt, onProgress){
     pos = b.nextPos;
     S.totalRaw++;
     if(r <= 0) S.skipped++;
-    if((S.totalRaw & 4095) === 0 && nowMs() - sliceT0 > 16){
+    if((S.totalRaw & 1023) === 0 && nowMs() - sliceT0 > 16){
       if(onProgress) onProgress(pos, len, S.totalRaw);
-      await new Promise(rs => setTimeout(rs, 0));
+      await npdYield();
+      throwIfAborted(o.signal);
       sliceT0 = nowMs();
     }
   }
@@ -1361,7 +1370,8 @@ async function materializeEprelCsvAsync(indexed, filter, opt, onProgress){
     if(rec) out.push(rec);
     if((matched & 1023) === 0 && nowMs() - sliceT0 > 16){
       if(onProgress) onProgress(i + 1, n, out.length);
-      await new Promise(rs => setTimeout(rs, 0));
+      await npdYield();
+      throwIfAborted(o.signal);
       sliceT0 = nowMs();
     }
   }
@@ -1554,6 +1564,180 @@ function parseEprelColSheet(sheet, sst, opt){
   const idx = indexEprelColSheet(sheet, sst, opt);
   const recs = materializeEprelColSheet(idx, null, opt);
   return { records: recs, skipped: idx.skipped, totalRaw: idx.totalRaw };
+}
+
+async function indexEprelColSheetAsync(sheet, sst, opt, onProgress){
+  const o = opt || {};
+  const signal = o.signal;
+  throwIfAborted(signal);
+  const mapper = o.mapper || buildGroupMapper(o.ruleset);
+  const sstArr = sst || [];
+  const sstLen = sstArr.length;
+  const extraStrs = (sheet && sheet.extraStrs) || [];
+  const cols = (sheet && sheet.cols) || [];
+  const nRows = (sheet && sheet.nRows) || 0;
+  if(!sheet || nRows < 2 || !cols.length) return indexEprelColSheet(sheet, sst, o);
+  const nCols = sheet.nCols || cols.length;
+  const headers = (sheet.previewRows && sheet.previewRows[0])
+    ? sheet.previewRows[0]
+    : Array.from({ length: nCols }, (_, c) => readColSheetCell(cols[c], 0, sstArr, sstLen, extraStrs));
+  const colMap = buildEprelColMap(headers);
+  const fc = colMap.fieldCols;
+  const pickCell = (idList, r) => {
+    for(let k = 0; k < idList.length; k++){
+      const v = readColSheetCell(cols[idList[k]], r, sstArr, sstLen, extraStrs);
+      if(v !== undefined && v !== null && v !== '') return v;
+    }
+    return undefined;
+  };
+  let rowNums = new Int32Array(Math.min(Math.max(64, nRows), 65536));
+  let rowYears = new Uint16Array(rowNums.length);
+  let rowFlags = new Uint8Array(rowNums.length);
+  const seenEprel = new Map();
+  const seenMk = new Map();
+  const st = createIndexStats();
+  let count = 0, skipped = 0, totalRaw = 0;
+  let sliceT0 = npdNowMs();
+  if(onProgress) onProgress(0, nRows, 0);
+  for(let r = 1; r < nRows; r++){
+    const model = pickCell(fc.model, r);
+    if(model === undefined){ skipped++; continue; }
+    totalRaw++;
+    const rawBrand = pickCell(fc.brand, r);
+    const rawSupp = pickCell(fc.supplier, r);
+    const brand = cleanStr(rawBrand) || cleanStr(rawSupp) || 'Unknown';
+    const supplier = cleanStr(rawSupp) || brand;
+    const eprelId = cleanStr(pickCell(fc.eprelId, r));
+    const dt = parseDateTriple(pickCell(fc.marketDate, r));
+    const yr = dt.year || 0;
+    const isWine = boolVal(pickCell(fc.isWine, r));
+    const isLowNoise = boolVal(pickCell(fc.isLowNoise, r));
+    const group = mapper.mapBrand(brand, supplier);
+    const flags = (group && group !== 'other' ? 1 : 0) | (isWine ? 2 : 0) | (isLowNoise ? 4 : 0);
+    let dupSlot;
+    if(eprelId){
+      dupSlot = seenEprel.get(eprelId);
+      if(dupSlot !== undefined){
+        adjustIndexStats(st, rowYears[dupSlot], rowFlags[dupSlot], -1);
+        rowNums[dupSlot] = r; rowYears[dupSlot] = yr; rowFlags[dupSlot] = flags;
+        adjustIndexStats(st, yr, flags, 1);
+        continue;
+      }
+    }else{
+      const mkKey = normBrandKey(brand) + '\0' + normModelKey(model);
+      dupSlot = seenMk.get(mkKey);
+      if(dupSlot !== undefined){
+        adjustIndexStats(st, rowYears[dupSlot], rowFlags[dupSlot], -1);
+        rowNums[dupSlot] = r; rowYears[dupSlot] = yr; rowFlags[dupSlot] = flags;
+        adjustIndexStats(st, yr, flags, 1);
+        continue;
+      }
+      seenMk.set(mkKey, count);
+    }
+    if(count >= rowNums.length){
+      rowNums = growInt32(rowNums, count + 1);
+      rowYears = growUint16(rowYears, count + 1);
+      rowFlags = growUint8(rowFlags, count + 1);
+    }
+    rowNums[count] = r; rowYears[count] = yr; rowFlags[count] = flags;
+    if(eprelId) seenEprel.set(eprelId, count);
+    adjustIndexStats(st, yr, flags, 1);
+    count++;
+    if((totalRaw & 2047) === 0 && npdNowMs() - sliceT0 > 16){
+      if(onProgress) onProgress(r, nRows, totalRaw);
+      await npdYield();
+      throwIfAborted(signal);
+      sliceT0 = npdNowMs();
+    }
+  }
+  if(onProgress) onProgress(nRows, nRows, totalRaw);
+  return {
+    kind: 'col-index', sheet, sst: sstArr, colMap, mapper, source: o.source || '',
+    count, rowNums: rowNums.subarray(0, count), rowYears: rowYears.subarray(0, count), rowFlags: rowFlags.subarray(0, count),
+    summary: finalizeIndexSummary(st), yearMasks: st.yearMasks, noDateMasks: st.noDateMasks, skipped, totalRaw,
+  };
+}
+
+async function materializeEprelColSheetAsync(indexed, filter, opt, onProgress){
+  if(!indexed || !indexed.count || !indexed.colMap) return [];
+  const o = opt || {};
+  const signal = o.signal;
+  throwIfAborted(signal);
+  const mapper = o.mapper || indexed.mapper || buildGroupMapper(o.ruleset);
+  const sheet = indexed.sheet, cols = sheet.cols, extraStrs = sheet.extraStrs || [];
+  const sst = indexed.sst || [], sstLen = sst.length;
+  const fc = indexed.colMap.fieldCols, compCols = indexed.colMap.compCols;
+  const rawMeta = indexed.source ? { source: indexed.source } : null;
+  const pickCell = (idList, r) => {
+    for(let k = 0; k < idList.length; k++){
+      const v = readColSheetCell(cols[idList[k]], r, sst, sstLen, extraStrs);
+      if(v !== undefined && v !== null && v !== '') return v;
+    }
+    return undefined;
+  };
+  const hasYears = indexed.summary && indexed.summary.years && indexed.summary.years.length > 0;
+  const selYears = filter && filter.selectedYears
+    ? (filter.selectedYears instanceof Set ? filter.selectedYears : new Set(filter.selectedYears))
+    : null;
+  const f = {};
+  const out = [];
+  const rN = indexed.rowNums, rY = indexed.rowYears, rF = indexed.rowFlags;
+  const total = indexed.count;
+  let sliceT0 = npdNowMs(), matched = 0;
+  for(let i = 0; i < total; i++){
+    if(!rowMatchesEprelFilter(rY[i], rF[i], filter, hasYears, selYears)) continue;
+    matched++;
+    const r = rN[i];
+    f.model = pickCell(fc.model, r);
+    if(!f.model) continue;
+    f.brand = pickCell(fc.brand, r);
+    f.supplier = pickCell(fc.supplier, r);
+    f.eprelId = pickCell(fc.eprelId, r);
+    f.eec = pickCell(fc.eec, r);
+    f.kwh = pickCell(fc.kwh, r);
+    f.heightMm = pickCell(fc.heightMm, r);
+    f.widthMm = pickCell(fc.widthMm, r);
+    f.depthMm = pickCell(fc.depthMm, r);
+    f.vol = pickCell(fc.vol, r);
+    f.volFrozen = pickCell(fc.volFrozen, r);
+    f.volFresh = pickCell(fc.volFresh, r);
+    f.noise = pickCell(fc.noise, r);
+    f.noiseClass = pickCell(fc.noiseClass, r);
+    f.designType = pickCell(fc.designType, r);
+    f.category = pickCell(fc.category, r);
+    f.doors = pickCell(fc.doors, r);
+    f.freezPos = pickCell(fc.freezPos, r);
+    f.marketDate = pickCell(fc.marketDate, r);
+    f.endDate = pickCell(fc.endDate, r);
+    f.isWine = pickCell(fc.isWine, r);
+    f.isLowNoise = pickCell(fc.isLowNoise, r);
+    f.gtin = pickCell(fc.gtin, r);
+    f.commercialName = pickCell(fc.commercialName, r);
+    f.manualSeg = pickCell(fc.manualSeg, r);
+    f.manualPrice = pickCell(fc.manualPrice, r);
+    f.eprelUrl = pickCell(fc.eprelUrl, r);
+    if(f.volFresh === undefined && f.volFrozen === undefined && compCols.length){
+      const comps = [];
+      for(let c = 0; c < compCols.length; c++){
+        const ct = readColSheetCell(cols[compCols[c][0]], r, sst, sstLen, extraStrs);
+        const cv = readColSheetCell(cols[compCols[c][1]], r, sst, sstLen, extraStrs);
+        if(ct || cv) comps.push({ compartmentType: ct, volume: cv });
+      }
+      f.comp = summarizeCompartments(comps);
+    }else{
+      f.comp = EMPTY_COMP;
+    }
+    const rec = buildNormalizedEprelRecord(f, rawMeta, mapper);
+    if(rec) out.push(rec);
+    if((matched & 1023) === 0 && npdNowMs() - sliceT0 > 16){
+      if(onProgress) onProgress(i + 1, total, out.length);
+      await npdYield();
+      throwIfAborted(signal);
+      sliceT0 = npdNowMs();
+    }
+  }
+  if(onProgress) onProgress(total, total, out.length);
+  return out;
 }
 
 function summarizeEprelCandidates(records){
@@ -1792,6 +1976,140 @@ function mergeEprelRecords(existing, incoming, ruleset, ignoredModels, opt){
       added++;
     }
   }
+  return { records: list, added, updated, skippedIgnored };
+}
+
+async function mergeEprelRecordsAsync(existing, incoming, ruleset, ignoredModels, opt, onProgress){
+  const signal = opt && opt.signal;
+  throwIfAborted(signal);
+  const hasExisting = Array.isArray(existing) && existing.length > 0;
+  const hasIgnored = Array.isArray(ignoredModels) && ignoredModels.length > 0;
+  const inc = Array.isArray(incoming) ? incoming : [];
+  if(!hasExisting && !hasIgnored && opt && opt.deduped && opt.preMapped){
+    return { records: inc, added: inc.length, updated: 0, skippedIgnored: 0 };
+  }
+  const mapper = buildGroupMapper(ruleset);
+  const ignoredSet = new Set(hasIgnored ? ignoredModels.map(x => normModelKey(x)).filter(Boolean) : []);
+  const list = [];
+  const byEprel = new Map();
+  const byModel = new Map();
+  const indexOfRec = (r, mk) => {
+    if(r.eprelId && byEprel.has(r.eprelId)) return byEprel.get(r.eprelId);
+    const gmk = `${r.group}|${mk}`;
+    if(byModel.has(gmk)) return byModel.get(gmk);
+    const anyMk = `*|${mk}`;
+    if(byModel.has(anyMk)) return byModel.get(anyMk);
+    return -1;
+  };
+  const registerIdx = (r, mk, idx) => {
+    if(r.eprelId) byEprel.set(r.eprelId, idx);
+    if(mk){
+      byModel.set(`${r.group}|${mk}`, idx);
+      if(!byModel.has(`*|${mk}`)) byModel.set(`*|${mk}`, idx);
+    }
+  };
+  const mergeOne = (prev, rec) => {
+    const prevSources = Array.isArray(prev.sources) && prev.sources.length ? prev.sources : [prev.sourceType || 'eprel'];
+    const recSources = Array.isArray(rec.sources) && rec.sources.length ? rec.sources : [rec.sourceType || 'eprel'];
+    const mergedSources = (prevSources.length === 1 && recSources.length === 1 && prevSources[0] === recSources[0])
+      ? [prevSources[0]]
+      : [...new Set([...prevSources, ...recSources])];
+    return Object.assign({}, prev, {
+      eprelId: rec.eprelId || prev.eprelId || '',
+      eprelUrl: rec.eprelUrl || prev.eprelUrl || '',
+      brand: (prev.brand && prev.brand !== 'Unknown') ? prev.brand : (rec.brand || prev.brand),
+      supplier: (prev.supplier && prev.supplier !== 'Unknown') ? prev.supplier : (rec.supplier || prev.supplier),
+      group: prev.group && prev.group !== 'other' ? prev.group : (rec.group || prev.group),
+      fb: rec.eprelId ? (rec.fb || prev.fb) : (prev.fb || rec.fb),
+      eec: rec.eec || prev.eec || '',
+      kwh: rec.kwh ?? prev.kwh ?? null,
+      vol: rec.vol ?? prev.vol ?? null,
+      volFresh: rec.volFresh ?? prev.volFresh ?? null,
+      volFrozen: rec.volFrozen ?? prev.volFrozen ?? null,
+      noise: rec.noise ?? prev.noise ?? null,
+      noiseClass: rec.noiseClass || prev.noiseClass || '',
+      heightMm: rec.heightMm ?? prev.heightMm ?? null,
+      widthMm: rec.widthMm ?? prev.widthMm ?? null,
+      depthMm: rec.depthMm ?? prev.depthMm ?? null,
+      heightCm: rec.heightCm ?? prev.heightCm ?? null,
+      widthCm: rec.widthCm ?? prev.widthCm ?? null,
+      depthCm: rec.depthCm ?? prev.depthCm ?? null,
+      marketDate: rec.marketDate || prev.marketDate,
+      marketYear: rec.marketYear || prev.marketYear || yearOfDate(rec.marketDate || prev.marketDate),
+      marketYm: rec.marketYm || prev.marketYm,
+      endDate: rec.endDate || prev.endDate || '',
+      isWine: !!(rec.isWine || prev.isWine),
+      isLowNoise: !!(rec.isLowNoise || prev.isLowNoise),
+      gtin: rec.gtin || prev.gtin || '',
+      commercialName: rec.commercialName || prev.commercialName || '',
+      manualSeg: prev.manualSeg || rec.manualSeg || '',
+      starred: !!(prev.starred || rec.starred),
+      estAsp: rec.estAsp ?? prev.estAsp ?? null,
+      sourceType: prev.sourceType === 'eprel' ? 'eprel' : (rec.sourceType || prev.sourceType || 'eprel'),
+      sources: mergedSources,
+      sourceSiteId: rec.sourceSiteId || prev.sourceSiteId || '',
+      sourceSiteName: rec.sourceSiteName || prev.sourceSiteName || '',
+      sourceUrl: rec.sourceUrl || prev.sourceUrl || '',
+      specSummary: rec.specSummary || prev.specSummary || '',
+      extractConfidence: prev.eprelId || rec.eprelId ? '高' : (rec.extractConfidence || prev.extractConfidence || '中'),
+      source: rec.source || prev.source,
+    });
+  };
+  const totalWork = (hasExisting ? existing.length : 0) + inc.length;
+  let done = 0, sliceT0 = npdNowMs();
+  if(hasExisting){
+    for(let i = 0; i < existing.length; i++){
+      done++;
+      const r = existing[i];
+      if(!r || !r.model) continue;
+      const mk = r.modelKey || normModelKey(r.model);
+      if(hasIgnored && ignoredSet.has(mk)) continue;
+      const copy = Object.assign({}, r, {
+        modelKey: mk,
+        group: mapper.mapBrand(r.brand, r.supplier),
+        sources: Array.isArray(r.sources) && r.sources.length ? (r.sources.length === 1 ? [r.sources[0]] : [...new Set(r.sources)]) : [r.sourceType || 'eprel'],
+      });
+      const idx = indexOfRec(copy, mk);
+      if(idx >= 0){ list[idx] = mergeOne(list[idx], copy); registerIdx(list[idx], mk, idx); }
+      else { const ni = list.length; list.push(copy); registerIdx(copy, mk, ni); }
+      if((i & 2047) === 0 && npdNowMs() - sliceT0 > 16){
+        if(onProgress) onProgress(done, totalWork);
+        await npdYield();
+        throwIfAborted(signal);
+        sliceT0 = npdNowMs();
+      }
+    }
+  }
+  let added = 0, updated = 0, skippedIgnored = 0;
+  for(let i = 0; i < inc.length; i++){
+    done++;
+    const raw = inc[i];
+    if(!raw) continue;
+    const rec = raw.modelKey
+      ? (opt && opt.preMapped ? raw : Object.assign({}, raw, { group: mapper.mapBrand(raw.brand, raw.supplier) }))
+      : normalizeEprelRecord(raw, mapper);
+    if(!rec) continue;
+    const mk = rec.modelKey || normModelKey(rec.model);
+    if(hasIgnored && ignoredSet.has(mk)){ skippedIgnored++; continue; }
+    const idx = indexOfRec(rec, mk);
+    if(idx >= 0){
+      list[idx] = mergeOne(list[idx], rec);
+      registerIdx(list[idx], mk, idx);
+      updated++;
+    }else{
+      const ni = list.length;
+      list.push(rec);
+      registerIdx(rec, mk, ni);
+      added++;
+    }
+    if((i & 2047) === 0 && npdNowMs() - sliceT0 > 16){
+      if(onProgress) onProgress(done, totalWork);
+      await npdYield();
+      throwIfAborted(signal);
+      sliceT0 = npdNowMs();
+    }
+  }
+  if(onProgress) onProgress(totalWork, totalWork);
   return { records: list, added, updated, skippedIgnored };
 }
 
@@ -2269,6 +2587,120 @@ function buildGfkModelIndex(ds, ruleset){
   return index;
 }
 
+async function buildGfkModelIndexAsync(ds, ruleset, opt, onProgress){
+  const signal = opt && opt.signal;
+  throwIfAborted(signal);
+  if(!ds || !ds.n || !ds.cols || !ds.cols.MODEL) {
+    return { exactMap: new Map(), stemMap: new Map(), segStats: new Map(), maxYm: 0, minYm: 0 };
+  }
+  const S = getCol(ds, 'SEG', 'CAT1'), G = getCol(ds, 'GROUPF', 'GROUP'), M = ds.cols.MODEL;
+  const cached = GFK_INDEX_CACHE.get(ds);
+  if(cached && cached.n === ds.n && cached.ym === ds.ym && cached.segCol === S && cached.grpCol === G && cached.modelCol === M){
+    return cached.index;
+  }
+  const exactMap = new Map(), stemMap = new Map(), segStats = new Map();
+  const C = ds.cols;
+  const B = C.BRAND, U = C.UNITS, E = C.EUR, A = C.ASP;
+  const SG = getCol(ds, 'SEGG', 'CAT2'), MKT = C.COUNTRY, FB = C.FB, EEC = C.EEC, VOL = C.VOL, W = C.WIDTH;
+  const ymArr = ds.ym;
+  let maxYm = 0, minYm = 999999;
+  const mCodes=M.codes, mLabels=M.labels, mLen=mLabels.length;
+  const modelKeys=new Array(mLen), modelStems=new Array(mLen);
+  let sliceT0 = npdNowMs();
+  for(let j=0;j<mLen;j++){
+    const l=mLabels[j];
+    if(!l||l==='(空)'){ modelKeys[j]=''; modelStems[j]=''; }
+    else{ modelKeys[j]=normModelKey(l); modelStems[j]=stripVariantSuffix(l); }
+    if((j & 4095) === 0 && npdNowMs() - sliceT0 > 16){
+      await npdYield();
+      throwIfAborted(signal);
+      sliceT0 = npdNowMs();
+    }
+  }
+  const bCodes=B?B.codes:null, bLabels=B?B.labels:null;
+  const gCodes=G?G.codes:null, gLabels=G?G.labels:null;
+  const sCodes=S?S.codes:null, sLabels=S?S.labels:null;
+  const sgCodes=SG?SG.codes:null, sgLabels=SG?SG.labels:null;
+  const fbCodes=FB?FB.codes:null, fbLabels=FB?FB.labels:null;
+  const eecCodes=EEC?EEC.codes:null, eecLabels=EEC?EEC.labels:null;
+  const volVals=VOL&&VOL.kind==='num'?VOL.vals:null;
+  const wVals=W&&W.kind==='num'?W.vals:null;
+  const uVals=U?U.vals:null, eVals=E?E.vals:null, aVals=A?A.vals:null;
+  const mktCodes=MKT?MKT.codes:null, mktLabels=MKT?MKT.labels:null;
+  const n=ds.n;
+  for(let i = 0; i < n; i++){
+    const mc = mCodes[i];
+    const mk = modelKeys[mc];
+    if(!mk) continue;
+    const ym = ymArr ? ymArr[i] : 0;
+    if(ym > maxYm) maxYm = ym;
+    if(ym > 0 && ym < minYm) minYm = ym;
+    const u = uVals && Number.isFinite(uVals[i]) ? uVals[i] : 0;
+    const e = eVals && Number.isFinite(eVals[i]) ? eVals[i] : 0;
+    const aspRow = aVals && Number.isFinite(aVals[i]) ? aVals[i] : (u > 0 && e > 0 ? e / u : NaN);
+    let entry = exactMap.get(mk);
+    if(!entry){
+      entry = {
+        model: mLabels[mc], modelKey: mk, stemKey: modelStems[mc],
+        brand: bCodes ? bLabels[bCodes[i]] : '', group: gCodes ? gLabels[gCodes[i]] : '',
+        seg: sCodes ? sLabels[sCodes[i]] : '', segg: sgCodes ? sgLabels[sgCodes[i]] : '',
+        fb: fbCodes ? fbLabels[fbCodes[i]] : '', eec: eecCodes ? eecLabels[eecCodes[i]] : '',
+        vol: volVals && Number.isFinite(volVals[i]) ? volVals[i] : NaN,
+        width: wVals && Number.isFinite(wVals[i]) ? wVals[i] : NaN,
+        firstYm: ym || 999999, lastYm: ym || 0, u: 0, e: 0, aspSum: 0, aspN: 0, countries: new Set(),
+      };
+      exactMap.set(mk, entry);
+    }
+    if(u > 0){
+      entry.u += u;
+      if(ym > 0 && ym < entry.firstYm) entry.firstYm = ym;
+      if(ym > entry.lastYm) entry.lastYm = ym;
+    }
+    if(e > 0) entry.e += e;
+    if(Number.isFinite(aspRow) && aspRow > 0){ entry.aspSum += aspRow; entry.aspN++; }
+    if(mktCodes){
+      const cn = mktLabels[mktCodes[i]];
+      if(cn && cn !== '(空)') entry.countries.add(cn);
+    }
+    if((i & 16383) === 0 && npdNowMs() - sliceT0 > 16){
+      if(onProgress) onProgress(i, n);
+      await npdYield();
+      throwIfAborted(signal);
+      sliceT0 = npdNowMs();
+    }
+  }
+  let ek = 0;
+  for(const entry of exactMap.values()){
+    ek++;
+    if(entry.firstYm === 999999) entry.firstYm = entry.lastYm || 0;
+    entry.asp = entry.u > 0 && entry.e > 0 ? Math.round(entry.e / entry.u) : (entry.aspN ? Math.round(entry.aspSum / entry.aspN) : null);
+    entry.countriesArr = [...entry.countries];
+    entry.brandKey = normBrandKey(entry.brand);
+    const sk = entry.stemKey;
+    if(sk && sk.length >= 5){
+      const list = stemMap.get(sk) || [];
+      list.push(entry);
+      stemMap.set(sk, list);
+    }
+    const seg = entry.seg || 'other';
+    let st = segStats.get(seg);
+    if(!st){ st = { models: [], asps: [], vols: [] }; segStats.set(seg, st); }
+    st.models.push(entry);
+    if(entry.asp) st.asps.push(entry.asp);
+    if(Number.isFinite(entry.vol)) st.vols.push(entry.vol);
+    if((ek & 4095) === 0 && npdNowMs() - sliceT0 > 16){
+      await npdYield();
+      throwIfAborted(signal);
+      sliceT0 = npdNowMs();
+    }
+  }
+  for(const list of stemMap.values()) list.sort((a, b) => (b.u || 0) - (a.u || 0));
+  if(onProgress) onProgress(n, n);
+  const index = { exactMap, stemMap, segStats, maxYm, minYm: minYm === 999999 ? 0 : minYm };
+  GFK_INDEX_CACHE.set(ds, { n: ds.n, ym: ds.ym, segCol: S, grpCol: G, modelCol: M, index });
+  return index;
+}
+
 function median(arr){
   const a = arr.filter(Number.isFinite).sort((x, y) => x - y);
   if(!a.length) return null;
@@ -2409,6 +2841,108 @@ function diffEprelAgainstGfk(records, ds, ruleset, prevStatuses){
   };
 }
 
+async function diffEprelAgainstGfkAsync(records, ds, ruleset, prevStatuses, opt, onProgress){
+  const signal = opt && opt.signal;
+  throwIfAborted(signal);
+  const mapper = buildGroupMapper(ruleset);
+  const idx = await buildGfkModelIndexAsync(ds, ruleset, { signal });
+  throwIfAborted(signal);
+  const prev = prevStatuses || {};
+  const leadByGroup = new Map();
+  const nextStatuses = {};
+  const src = records || [];
+  const enriched = new Array(src.length);
+  const brandKeyCache = new Map();
+  const cachedBrandKey = b => {
+    const k = b || '';
+    let v = brandKeyCache.get(k);
+    if(v === undefined){ v = normBrandKey(k); brandKeyCache.set(k, v); }
+    return v;
+  };
+  let sliceT0 = npdNowMs();
+  for(let i = 0; i < src.length; i++){
+    const raw = src[i];
+    const group = mapper.mapBrand(raw.brand, raw.supplier);
+    const modelKey = raw.modelKey || normModelKey(raw.model);
+    const stemKey = raw.stemKey || stripVariantSuffix(raw.model);
+    const exact = idx.exactMap.get(modelKey);
+    let status = 'unlaunched', match = null, leadMonths = null;
+    if(exact){
+      status = 'landed';
+      match = exact;
+      if(raw.marketYm && exact.firstYm){
+        const diff = ymDiffMonths(raw.marketYm, exact.firstYm);
+        if(diff != null && diff >= -6 && diff <= 36) leadMonths = diff;
+      }
+    }else{
+      const sList = idx.stemMap.get(stemKey);
+      if(sList){
+        const bKey = cachedBrandKey(raw.brand);
+        for(let j = 0; j < sList.length; j++){
+          const e = sList[j];
+          if((e.brandKey || cachedBrandKey(e.brand)) === bKey || (e.group && e.group === group)){
+            status = 'variant';
+            match = e;
+            break;
+          }
+        }
+      }
+    }
+    const segInfo = exact && exact.seg && exact.seg !== '(空)' && !raw.manualSeg
+      ? { seg: exact.seg, segg: exact.segg || guessSegGroup(exact.seg, ruleset), confidence: '高', reason: '来自 GfK 在售归类' }
+      : inferSegment(raw, ruleset);
+    const prevStatus = prev[raw.id];
+    const newlyLanded = status === 'landed' && (prevStatus === 'unlaunched' || prevStatus === 'variant');
+    nextStatuses[raw.id] = status;
+    if(status === 'landed' && leadMonths != null){
+      let arr = leadByGroup.get(group);
+      if(!arr){ arr = []; leadByGroup.set(group, arr); }
+      arr.push(leadMonths);
+    }
+    enriched[i] = Object.assign({}, raw, {
+      group, modelKey, stemKey, status, newlyLanded,
+      seg: segInfo.seg, segg: segInfo.segg, segConfidence: segInfo.confidence, segReason: segInfo.reason,
+      leadMonths,
+      gfkMatch: match ? {
+        model: match.model, brand: match.brand, firstYm: match.firstYm, lastYm: match.lastYm,
+        u: Math.round(match.u || 0), asp: match.asp, countries: match.countriesArr || [],
+      } : null,
+    });
+    if((i & 1023) === 0 && npdNowMs() - sliceT0 > 16){
+      if(onProgress) onProgress(i + 1, src.length);
+      await npdYield();
+      throwIfAborted(signal);
+      sliceT0 = npdNowMs();
+    }
+  }
+  const leadStats = {};
+  const allLeads = [];
+  for(const [g, arr] of leadByGroup.entries()){
+    let sum = 0, mn = Infinity, mx = -Infinity;
+    for(let i = 0; i < arr.length; i++){
+      const x = arr[i]; allLeads.push(x); sum += x;
+      if(x < mn) mn = x;
+      if(x > mx) mx = x;
+    }
+    leadStats[g] = {
+      group: g, count: arr.length,
+      median: Math.round((median(arr) || 0) * 10) / 10,
+      avg: Math.round((sum / arr.length) * 10) / 10,
+      min: mn, max: mx,
+    };
+  }
+  let overallLead;
+  if(allLeads.length){
+    let allSum = 0;
+    for(let i = 0; i < allLeads.length; i++) allSum += allLeads[i];
+    overallLead = { count: allLeads.length, median: Math.round((median(allLeads) || 0) * 10) / 10, avg: Math.round((allSum / allLeads.length) * 10) / 10 };
+  }else{
+    overallLead = { count: 0, median: null, avg: null };
+  }
+  if(onProgress) onProgress(src.length, src.length);
+  return { records: enriched, nextStatuses, leadStats, overallLead, gfkIndex: idx, groups: mapper.groupNames };
+}
+
 /* ============================== 同平台系列族聚类 ============================== */
 
 function clusterPlatforms(enrichedRecords){
@@ -2485,6 +3019,85 @@ function clusterPlatforms(enrichedRecords){
     if(db < da) return -1;
     return b.count - a.count;
   });
+  return out;
+}
+
+async function clusterPlatformsAsync(enrichedRecords, opt, onProgress){
+  const signal = opt && opt.signal;
+  throwIfAborted(signal);
+  const src = enrichedRecords || [];
+  const map = new Map();
+  let sliceT0 = npdNowMs();
+  for(let i = 0; i < src.length; i++){
+    const r = src[i];
+    const wBucket = r.widthCm ? Math.round(r.widthCm / 2) * 2 : 0;
+    const hBucket = r.heightCm ? Math.round(r.heightCm / 5) * 5 : 0;
+    const vBucket = r.vol ? Math.round(r.vol / 6) * 6 : 0;
+    const kBucket = r.kwh ? Math.round(r.kwh / 6) * 6 : 0;
+    const nBucket = r.noise ? Math.round(r.noise) : 0;
+    const key = (wBucket && vBucket)
+      ? `${r.group}|${r.fb}|${r.seg}|${wBucket}|${hBucket}|${vBucket}|${kBucket}|${nBucket}`
+      : `${r.group}|${r.fb}|${r.stemKey}`;
+    let fam = map.get(key);
+    if(!fam){
+      fam = {
+        platformId: 'pf_' + key.replace(/[^a-zA-Z0-9_|]/g, '_'),
+        group: r.group, brand: r.brand, fb: r.fb, seg: r.seg, segg: r.segg,
+        eec: r.eec, kwh: r.kwh, noise: r.noise, vol: r.vol,
+        widthMm: r.widthMm, heightMm: r.heightMm, depthMm: r.depthMm,
+        widthCm: r.widthCm, heightCm: r.heightCm,
+        members: [], brands: new Set(), latestDate: r.marketDate || '',
+        unlaunchedCount: 0, variantCount: 0, landedCount: 0,
+      };
+      map.set(key, fam);
+    }
+    fam.members.push(r);
+    fam.brands.add(r.brand);
+    if(r.marketDate > fam.latestDate) fam.latestDate = r.marketDate;
+    if(r.status === 'unlaunched') fam.unlaunchedCount++;
+    else if(r.status === 'variant') fam.variantCount++;
+    else fam.landedCount++;
+    if(r.eec && (!fam.eec || (EEC_RANK[r.eec] ?? 99) < (EEC_RANK[fam.eec] ?? 99))) fam.eec = r.eec;
+    if((i & 2047) === 0 && npdNowMs() - sliceT0 > 16){
+      if(onProgress) onProgress(i + 1, src.length);
+      await npdYield();
+      throwIfAborted(signal);
+      sliceT0 = npdNowMs();
+    }
+  }
+  const out = [];
+  let fi = 0;
+  for(const fam of map.values()){
+    fi++;
+    if(fam.members.length > 1){
+      fam.members.sort((a, b) => {
+        const da = a.marketDate || '', db = b.marketDate || '';
+        if(db > da) return 1;
+        if(db < da) return -1;
+        return a.model > b.model ? 1 : a.model < b.model ? -1 : 0;
+      });
+    }
+    fam.rep = fam.members[0];
+    fam.count = fam.members.length;
+    fam.brandsArr = [...fam.brands];
+    fam.status = fam.unlaunchedCount > 0 ? 'unlaunched' : (fam.variantCount > 0 ? 'variant' : 'landed');
+    fam.hasUnlaunched = fam.unlaunchedCount > 0;
+    out.push(fam);
+    if((fi & 4095) === 0 && npdNowMs() - sliceT0 > 16){
+      await npdYield();
+      throwIfAborted(signal);
+      sliceT0 = npdNowMs();
+    }
+  }
+  out.sort((a, b) => {
+    const hd = (b.hasUnlaunched - a.hasUnlaunched);
+    if(hd) return hd;
+    const da = a.latestDate || '', db = b.latestDate || '';
+    if(db > da) return 1;
+    if(db < da) return -1;
+    return b.count - a.count;
+  });
+  if(onProgress) onProgress(src.length, src.length);
   return out;
 }
 
@@ -2691,10 +3304,13 @@ function evaluateAlerts(diffResult, platforms, ds, ruleset, ruleCfg, opt){
     }
   }
 
-  // 规则 5：newly_landed —— 此前未上盘的 EPREL 型号在新导入的 GfK 月度数据中首次登陆
+  // 规则 5：newly_landed —— 此前未上盘的 EPREL 型号在新导入的 GfK 月度数据中首次登陆（超 60 款自动聚合防爆量）
   if(cfg.enabled.newly_landed){
     const landed = records.filter(r => r.newlyLanded);
-    for(const r of landed){
+    if(landed.length > 60) landed.sort((a, b) => ((b.gfkMatch?.u || 0) - (a.gfkMatch?.u || 0)) || (b.marketDate || '').localeCompare(a.marketDate || ''));
+    const limit = landed.length > 60 ? 50 : landed.length;
+    for(let i = 0; i < limit; i++){
+      const r = landed[i];
       alerts.push({
         id: `al_landed_${r.id}`,
         rule: 'newly_landed',
@@ -2708,6 +3324,24 @@ function evaluateAlerts(diffResult, platforms, ds, ruleset, ruleCfg, opt){
         models: [r.model],
         eprelIds: r.eprelId ? [r.eprelId] : [],
         date: r.marketDate,
+        actionLabel: '查看已登陆型号',
+      });
+    }
+    if(landed.length > 60){
+      const rest = landed.slice(50);
+      alerts.push({
+        id: `al_landed_summary_${rest.length}`,
+        rule: 'newly_landed',
+        ruleLabel: '批量登陆汇总',
+        severity: 'info',
+        title: `🚀 另有 ${rest.length} 款 EPREL 备案型号已在 GfK 零售监测中产生销量`,
+        detail: `已按销量展示前 50 款代表型号；点击「查看已登陆型号」可筛选全部 ${landed.length} 款。`,
+        group: rest[0]?.group || '',
+        seg: '',
+        fb: rest[0]?.fb || '',
+        models: rest.slice(0, 5).map(x => x.model),
+        eprelIds: [],
+        date: rest[0]?.marketDate || '',
         actionLabel: '查看已登陆型号',
       });
     }
@@ -2753,6 +3387,14 @@ function evaluateAlerts(diffResult, platforms, ds, ruleset, ruleCfg, opt){
   const sevRank = { high: 0, medium: 1, info: 2 };
   alerts.sort((a, b) => (sevRank[a.severity] - sevRank[b.severity]) || (b.date || '').localeCompare(a.date || '') || a.id.localeCompare(b.id));
   return alerts;
+}
+
+async function evaluateAlertsAsync(diffResult, platforms, ds, ruleset, ruleCfg, opt){
+  const signal = opt && opt.signal;
+  throwIfAborted(signal);
+  await npdYield();
+  throwIfAborted(signal);
+  return evaluateAlerts(diffResult, platforms, ds, ruleset, ruleCfg, opt);
 }
 
 /* ============================== 机会白点矩阵 & 三档目标规格 & 竞争力雷达 ============================== */
@@ -3268,17 +3910,24 @@ const api = {
   materializeEprelCsvAsync,
   countIndexedEprel,
   indexEprelColSheet,
+  indexEprelColSheetAsync,
   materializeEprelColSheet,
+  materializeEprelColSheetAsync,
   parseEprelColSheet,
   summarizeEprelCandidates,
   mergeEprelRecords,
+  mergeEprelRecordsAsync,
   extractModelsFromHtml,
   buildAgentBrowserPrompt,
   inferSegment,
   buildGfkModelIndex,
+  buildGfkModelIndexAsync,
   diffEprelAgainstGfk,
+  diffEprelAgainstGfkAsync,
   clusterPlatforms,
+  clusterPlatformsAsync,
   evaluateAlerts,
+  evaluateAlertsAsync,
   buildOpportunityMatrix,
   composeSpecTargets,
   scoreConcept,

@@ -140,3 +140,10 @@ Node 版 `scripts/html_bridge.mjs` 命令完全相同（加 `--no-launch` 可关
 未确认、找不到草稿或预览后数据/口径有变化时失败且不修改生效口径。相同已应用草稿重复应用不会增加版本。旧 setRuleset 仍不能直接代替此流程。口径历史可以回退；分类改变不重置集团和价位段。
 
 解释记录：`{"id":"rules-why-1","action":"explainClassification","row":1,"png":false}`。row 是当前数据中 1 起的记录位置，返回型号、结果、原始输入及状态、判断轨迹。来源差异也包含来源工作表行号，请勿把来源行号误作当前库记录索引。
+
+## 5.4+ 规划页全链路联动（getPlanContext / applyPlanInsights）
+
+用户在「规划」页点击 `✦ 智小能` 后，工作台会在 `AnyD联动/plan-request.json` 写出结构化规划事实包（市场、品类、统计周期、自定义价位段、选中对手品牌与各方在售/EPREL 机型）。智小能也可直接发指令读取或写回：
+
+- 读取规划事实：`{"id":"plan-ctx-1","action":"getPlanContext","png":false}`（可选传 `market`、`seg`、`periodMode: "ytd"|"full"|"mat"`、`priceEdges: [800,1000,1200,1400]`、`rivalGroups: ["BSH","SS"]`）。
+- 写回全链路结论：`{"id":"plan-apply-1","action":"applyPlanInsights","persona":[...],"conclusions":[{"bandLabel":"1400+","text":"...","tone":"high"}],"targetBar":"...","target27":"...","futureLineup":[{"bandLabel":"1400+","model":"...","price":"1499€","specs":"...","hrDate":"27.Q2"}],"issues":"...","show":true,"png":false}`。

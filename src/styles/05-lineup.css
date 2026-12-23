@@ -1,6 +1,6 @@
 /* AnyD v4 · 05-lineup.css — 产品对阵矩阵、参数 PK、图库与大图灯箱 */
 /* 产品对阵工作区 */
-.lu{--lu-paper:color-mix(in srgb,var(--surface) 70%,var(--page));--lu-violet:color-mix(in srgb,#7063c6 58%,var(--ink));padding:8px 16px 56px;display:flex;flex-direction:column;gap:7px;max-width:100%;min-width:0}
+.lu{--lu-paper:color-mix(in srgb,var(--surface) 70%,var(--page));--lu-violet:color-mix(in srgb,#7063c6 58%,var(--ink));padding:6px 14px 10px;display:flex;flex-direction:column;gap:7px;max-width:100%;min-width:0}
 .lu-toolbar{background:var(--surface);border:1px solid var(--border);border-radius:11px;padding:6px 11px;display:flex;flex-direction:column;gap:5px}
 .lu-row{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0}
 .lu-row-sub{padding-top:5px;border-top:1px solid var(--grid)}
@@ -314,15 +314,33 @@
 /* 全屏演示模式 */
 .lu-pres-bar{display:none}
 body.lu-present header.top,body.lu-present #taskGuide{display:none}
-body.lu-present .lu{padding:10px 14px 14px;height:100dvh;box-sizing:border-box}
+body.lu-present .lu{padding:6px 10px 6px;height:var(--lu-lock-h,100dvh);box-sizing:border-box;overflow:hidden}
+body.lu-present .lu-stage,body.lu-present .lu-board{flex:1 1 0;min-height:0;display:flex;flex-direction:column}
 body.lu-present .lu-toolbar,body.lu-present .lu-dock{display:none}
-body.lu-present .lu-pres-bar{display:flex;align-items:center;gap:8px;padding:6px 12px;border-radius:10px;background:var(--surface);border:1px solid var(--border);box-shadow:var(--shadow-sm)}
+body.lu-present .lu-pres-bar{display:flex;align-items:center;gap:8px;padding:6px 12px;border-radius:10px;background:var(--surface);border:1px solid var(--border);box-shadow:var(--shadow-sm);flex:none}
 body.lu-present .lu-pres-bar .sp{flex:1}
 body.lu-present .lu-pres-title{font-size:var(--fs-sm);font-weight:700;color:var(--ink)}
-body.lu-present .lu-scroll{overflow:auto;max-height:calc(100dvh - 120px)}
+body.lu-present .lu-scroll{flex:1 1 0;min-height:0;overflow:auto;max-height:none}
 body.lu-present .lu-pk-box{--pk-top:0px}
 body.lu-present .lu-cb,body.lu-present .lu-cacts,body.lu-present .lu-cell-add,body.lu-present .lu-opp-add,body.lu-present .lu-title-ic,body.lu-present .lu-hidden-chip,body.lu-present .lu-pk-rm,body.lu-present .lu-yhead-ic,body.lu-present .lu-cal-fab,body.lu-present .lu-stale-bar,body.lu-present .lu-xbar,body.lu-present .lu-xnav-rail,body.lu-present .lu-board-spot-acts{display:none}
-@media print{.lu-board-spot-acts{display:none!important}}
+/* 对阵矩阵视口贴合锁死：下边界框紧贴屏幕底边，消除外层双滚动条与底部留白（不改 .lu-card 卡片格式） */
+html.lu-fit-lock,body.lu-fit-lock{height:var(--lu-lock-h,100dvh);overflow:hidden}
+body.lu-fit-lock{display:flex;flex-direction:column}
+body.lu-fit-lock>header.top,body.lu-fit-lock>#taskGuide{flex:none}
+body.lu-fit-lock>#lineupView.lu-fit-viewport:not([hidden]){flex:1 1 0;min-height:0;overflow:hidden;padding:6px 14px 6px}
+.lu-fit-viewport .lu-toolbar{flex:none}
+.lu-fit-viewport .lu-stage{flex:1 1 0;min-height:0;display:flex;flex-direction:column}
+.lu-fit-viewport .lu-board{flex:1 1 0;min-height:0;display:flex;flex-direction:column}
+.lu-fit-viewport .lu-board-hd,.lu-fit-viewport .lu-stale-bar{flex:none}
+.lu-fit-viewport .lu-scroll{flex:1 1 0;min-height:0;max-height:none;height:auto}
+.lu-fit-viewport .lu-xbar{position:relative;bottom:auto;flex:none;width:100%;max-width:none;margin:0;padding:4px 96px 4px 12px;border-radius:0;border:0;border-top:1px solid var(--border);background:var(--surface);box-shadow:none;backdrop-filter:none}
+body.lu-fit-lock .lu-cal-fab{right:18px;bottom:9px;padding:4px 10px 4px 7px;font-size:var(--fs-xs)}
+body.lu-fit-lock .lu-dock{bottom:42px}
+@media print{
+  html.lu-fit-lock,body.lu-fit-lock,#lineupView.lu-fit-viewport{height:auto!important;overflow:visible!important;display:block!important}
+  .lu-fit-viewport .lu-scroll{overflow:visible!important;max-height:none!important}
+  .lu-board-spot-acts{display:none!important}
+}
 
 /* v4.11.0 我方卡片高亮、空白格机会带、字段调序、预设与 16:9 PPT 分页预览 */
 .lu-card.is-focus{--card-ink:var(--lu-brand,var(--lu-card-focus));background:color-mix(in srgb,var(--lu-brand,#015aaa) 4.5%,var(--surface));border-left:4px solid var(--lu-brand,#015aaa)}

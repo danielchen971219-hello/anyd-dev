@@ -10,6 +10,7 @@
 @media (max-width:1360px){
   .top{padding:8px 12px;gap:8px}
   .brand{gap:6px;flex:0 1 auto}
+  .seg-ctl button{padding:4px 8px;font-size:var(--fs-xs)}
   .actions{gap:4px}
   .actions .btn{padding:4px 8px;font-size:var(--fs-xs)}
 }
@@ -131,7 +132,7 @@ body.desktop-running #explore,body.desktop-running #board,body.desktop-running #
 #btnProject[data-save=dirty]{color:#986100}#btnProject[data-save=saving]{color:#2563eb}#btnProject[data-save=error]{color:#b42318}
 .desktop-health{padding:10px;border-radius:8px;background:#fff5df;color:#875100}
 
-body.html-task-running #explore,body.html-task-running #board,body.html-task-running #reportView,body.html-task-running #lineupView,body.html-task-running #overviewView,body.html-task-running .actions>button:not(#btnLink):not(#btnFolder),body.html-task-running .actions>.hdr-hist{pointer-events:none;opacity:.85}
+body.html-task-running #explore,body.html-task-running #board,body.html-task-running #reportView,body.html-task-running #lineupView,body.html-task-running #overviewView,body.html-task-running #planView,body.html-task-running .actions>button:not(#btnLink):not(#btnFolder),body.html-task-running .actions>.hdr-hist{pointer-events:none;opacity:.85}
 body.html-project-switching{pointer-events:none;cursor:progress}
 
 
@@ -391,7 +392,7 @@ body.has-welcome #explore,body.has-intro #explore{overflow:clip}
 @media (max-width:760px){.image-prefs-layout{grid-template-columns:1fr}.image-prefs-preview img{max-height:40vh}}
 /* 弹窗打开时固定背景；分析页口径公式的宽度不影响弹窗视口。 */
 body.has-modal{height:100dvh;overflow:hidden}
-body.has-modal #explore,body.has-modal #board,body.has-modal #reportView,body.has-modal #lineupView{overflow:clip}
+body.has-modal #explore,body.has-modal #board,body.has-modal #reportView,body.has-modal #lineupView,body.has-modal #planView{overflow:clip}
 /* 3.3.5：三步配置的当前位置、已完成结果与下一步。 */
 .wl-card[data-step]{--setup-accent:var(--wl-blue)}
 .wl-card[data-step="rules"]{--setup-accent:light-dark(#7450b7,#bd9af2)}
@@ -425,6 +426,9 @@ body.has-modal #explore,body.has-modal #board,body.has-modal #reportView,body.ha
 .loading .operation-meta{display:flex;justify-content:space-between;gap:12px;padding:0;background:none;box-shadow:none;border-radius:0;margin-top:9px;font-size:var(--fs-xs);color:var(--muted);font-variant-numeric:tabular-nums}
 .operation-stages{list-style:none;padding:0;margin:21px 0 0;display:grid;gap:10px}.operation-stages:empty{display:none}.operation-stages li{display:flex;align-items:center;gap:9px;font-size:var(--fs-xs);color:var(--muted)}.operation-stages li>span{width:19px;height:19px;display:grid;place-items:center;border:1px solid var(--border);border-radius:50%;font-size:var(--fs-xs)}.operation-stages li[data-state="current"]{color:var(--ink);font-weight:600}.operation-stages li[data-state="current"]>span{border-color:var(--accent);color:var(--accent)}.operation-stages li[data-state="done"]>span{background:color-mix(in srgb,#087b74 12%,var(--surface));border-color:transparent;color:light-dark(#087b74,#65c7b9)}
 .operation-hint{color:var(--muted);font-size:var(--fs-xs);line-height:1.8;margin:18px 0 0;border-top:1px solid var(--border);padding-top:13px}
+.operation-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:12px}
+.operation-actions[hidden]{display:none}
+#btnCancelOperation:hover{border-color:color-mix(in srgb,var(--down) 45%,var(--border));color:var(--down);background:color-mix(in srgb,var(--down) 7%,var(--surface))}
 @keyframes operationSpin{to{transform:rotate(360deg)}}@keyframes operationTravel{0%{transform:translateX(-105%)}100%{transform:translateX(420%)}}
 @media (max-width:760px){.wl-card[data-step] .wl-hero{padding:24px}.wl-card[data-step] .wl-headline{font-size:25px;margin:17px 0 9px}.wl-card[data-step] .wl-story{margin-bottom:0}.wl-setup-steps{margin-top:18px;gap:7px}.wl-setup-steps li{padding:10px}.wl-card[data-step] .wl-main{padding:25px 24px}.wl-current-heading{margin-bottom:16px}.wl-completion{margin-bottom:17px}.loading .operation-card{padding:22px}}
 @media(prefers-reduced-motion:reduce){.wl-card[data-step] .wl-main{animation:none}.operation-spinner{animation:none}.operation-progress.indeterminate span{animation:none;width:40%}.operation-progress span{transition:none}}

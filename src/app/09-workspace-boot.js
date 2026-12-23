@@ -254,6 +254,8 @@ async function validateBatch(commands){
    if(a==='saveNpdConcept'){if(!c.name||!String(c.name).trim())throw new Error('请给出新品立项草案名称（name）');if(!c.seg||!String(c.seg).trim())throw new Error('请给出目标分类（seg）');}
    if(a==='addWatchSite'){if(!c.url||!/^https?:\/\//i.test(String(c.url).trim()))throw new Error('addWatchSite 需要以 http:// 或 https:// 开头的 url');}
    if(a==='ingestWebModels'){if(!(Array.isArray(c.models)&&c.models.length)&&!(typeof c.html==='string'&&c.html.trim())&&!(typeof c.text==='string'&&c.text.trim()))throw new Error('ingestWebModels 需要提供 html、text 或非空 models 数组');}
+   if(a==='getPlanContext'&&c.priceEdges!=null&&(!Array.isArray(c.priceEdges)||c.priceEdges.some(n=>!Number.isFinite(+n)||+n<=0)))throw new Error('getPlanContext 的 priceEdges 须为正数数组');
+   if(a==='applyPlanInsights'&&!(c.persona||c.conclusions||c.targetBar||c.target27||c.futureLineup||c.issues))throw new Error('applyPlanInsights 需至少提供 persona / conclusions / targetBar / target27 / futureLineup / issues 中任意一项');
   }catch(e){bad(i,e.message);}
  }
  return {ok:errors.length===0,errors,warnings,dataSig:dataSig(),checked:commands.length};
@@ -262,7 +264,7 @@ async function validateBatch(commands){
 /* HTML 项目：主存储、队列、心跳与授权恢复。 */
 let WEB_SAVED_HANDLE=null,WEB_CONNECTING=false;
 const WEB_HANDLE_KEY=EMB?'anyd-html-export-dir-'+EMB.id:'anyd-html-v3-dir-'+NS;   // 2.9.0：按工作台位置各记各的文件夹
-function appSettings(){return {rulePolicy:RULE_POLICY?clone(RULE_POLICY):null,lib:clone(LIB),reports:clone(REPORTS),trash:clone(TRASH),lineups:clone(LINEUPS),lineupActive:LINEUP_ACTIVE,npd:typeof npdPersistState==='function'?npdPersistState():(typeof NPD!=='undefined'?clone(NPD):null),rulesets:clone(RULESETS),ruleset:RULESET&&RULESET.id,hideBuiltin:builtinHidden(),last:clone(STATE),market:CUR_MKT,unit:UNIT,btab:BT,reportSel:REPORT_SEL,boardFolder:BOARD_FOLDER,activeItem:ACTIVE_ITEM,tab:curTab(),importCheck:LAST_CHECK};}
+function appSettings(){return {rulePolicy:RULE_POLICY?clone(RULE_POLICY):null,lib:clone(LIB),reports:clone(REPORTS),trash:clone(TRASH),lineups:clone(LINEUPS),lineupActive:LINEUP_ACTIVE,npd:typeof npdPersistState==='function'?npdPersistState():(typeof NPD!=='undefined'?clone(NPD):null),plan:typeof planPersistState==='function'?planPersistState():null,rulesets:clone(RULESETS),ruleset:RULESET&&RULESET.id,hideBuiltin:builtinHidden(),last:clone(STATE),market:CUR_MKT,unit:UNIT,btab:BT,reportSel:REPORT_SEL,boardFolder:BOARD_FOLDER,activeItem:ACTIVE_ITEM,tab:curTab(),importCheck:LAST_CHECK};}
 /* 保存出错：任务队列先停住（已执行未保存的那一步留着待补存），轮询和心跳照常，心跳报 error。
    非冲突类错误自动重试 3 次（3、10、30 秒后）；冲突 / 写入权变化不自动重试，需要「重新载入已保存内容」。 */
 function webFault(e){if(!WEB)return;const w=WEB,msg=e.message||String(e);if(w.queue)w.queue.blocked=true;if(w.blocked&&w.error===msg)return;w.error=msg;w.blocked=true;w.save='error';updateLinkBtn();
@@ -280,12 +282,12 @@ function webSaved(p,s){if(!WEB)return;WEB.saved=Math.max(WEB.saved,s.epoch);if(s
 async function webFlush(force=false,retrying=false){const w=WEB;if(!w||w.restoring||w.busy||REPORT_DEPTH||(!force&&w.queue?.running))return;if(!retrying&&(w.blocked||w.queue?.blocked))throw new Error('项目保存异常，请在「工作文件夹」菜单里点「重新保存」');if(w.writing){await w.writing;return webFlush(force,retrying);}if(w.epoch<=w.saved&&w.dataEpoch<=w.dataSaved)return;const snapshot=webSnapshot();w.save='saving';updateFolderBtn();w.writing=w.project.commit(snapshot).then(p=>webSaved(p,snapshot));try{await w.writing;}finally{w.writing=null;}if(w.epoch>w.saved)return webFlush(force,retrying);}
 function webCacheSettings(settings){if(!EMB)return;for(const [k,v]of Object.entries(settings)){try{localStorage.setItem(LSP+k,JSON.stringify(v));}catch{}}}
 async function webRestore(settings,packed,preDecoded){const w=WEB;w.restoring=true;try{
- w.settings=clone(settings);RULE_POLICY=settings.rulePolicy?clone(settings.rulePolicy):null;webCacheSettings(settings);loadLib();loadReports();loadTrash();loadLineups();if(typeof loadNpd==='function')loadNpd();RULESETS=(settings.rulesets||[]).filter(rulesetValid);RULESET=activeRuleset();CUR_MKT=settings.market||'ALL';UNIT=settings.unit==='M'?'M':'auto';BT=settings.btab==='models'?'models':'table';BOARD_FOLDER=settings.boardFolder;REPORT_SEL=settings.reportSel||null;REPORT_LIVE=null;ACTIVE_ITEM=settings.activeItem||null;LAST_CHECK=settings.importCheck||null;
+ w.settings=clone(settings);RULE_POLICY=settings.rulePolicy?clone(settings.rulePolicy):null;webCacheSettings(settings);loadLib();loadReports();loadTrash();loadLineups();if(typeof loadNpd==='function')loadNpd();if(typeof loadPlanDeck==='function')loadPlanDeck();RULESETS=(settings.rulesets||[]).filter(rulesetValid);RULESET=activeRuleset();CUR_MKT=settings.market||'ALL';UNIT=settings.unit==='M'?'M':'auto';BT=settings.btab==='models'?'models':'table';BOARD_FOLDER=settings.boardFolder;REPORT_SEL=settings.reportSel||null;REPORT_LIVE=null;ACTIVE_ITEM=settings.activeItem||null;LAST_CHECK=settings.importCheck||null;
  if(packed){DS=preDecoded||decodePackedDataset(packed.meta,packed.bytes);packCache(DS,packed);prepare(DS);DATA_CONTENT_HASH=await AnyDVersion.data(packed.meta,packed.bytes);if(EMB)idb.set(DSKEY,{n:DS.n,ym:DS.ym,cols:DS.cols,source:DS.source,report:DS.report}).catch(()=>{});}
- const targetTab=settings.tab==='overview'?'overview':settings.tab==='board'?'board':settings.tab==='report'?'report':settings.tab==='lineup'?'lineup':settings.tab==='npd'?'npd':'explore';
+ const targetTab=settings.tab==='overview'?'overview':settings.tab==='board'?'board':settings.tab==='report'?'report':settings.tab==='lineup'?'lineup':settings.tab==='npd'?'npd':settings.tab==='plan'?'plan':'explore';
  STATE=normCfg(settings.last||clone(DEFAULT));if(settings.theme)document.documentElement.dataset.theme=settings.theme;setLayout(settings.layout||'B');$('#rulesName').textContent=RULESET.name;
  $$('.tab').forEach(b=>b.classList.toggle('on',b.dataset.tab===targetTab));
- $('#explore').hidden=targetTab!=='explore';$('#board').hidden=targetTab!=='board';$('#reportView').hidden=targetTab!=='report';$('#lineupView').hidden=targetTab!=='lineup';$('#overviewView').hidden=targetTab!=='overview';if($('#npdView'))$('#npdView').hidden=targetTab!=='npd';
+ $('#explore').hidden=targetTab!=='explore';$('#board').hidden=targetTab!=='board';$('#reportView').hidden=targetTab!=='report';$('#lineupView').hidden=targetTab!=='lineup';$('#overviewView').hidden=targetTab!=='overview';if($('#npdView'))$('#npdView').hidden=targetTab!=='npd';if($('#planView'))$('#planView').hidden=targetTab!=='plan';
  afterDataChange();setBT(BT);updateReportCount();updateLineupCount();setTab(targetTab);
  w.saved=w.epoch;w.dataSaved=w.dataEpoch;
  }finally{w.restoring=false;}}
@@ -686,7 +688,7 @@ async function init(){
   if(typeof syncDesktopTheme==='function') syncDesktopTheme();
   if(typeof loadAppZoom==='function') loadAppZoom();
   setIntroStatus('载入分析库、报告与对阵模型…');
-  loadLib(); loadReports(); updateReportCount(); loadTrash(); loadLineups(); if(typeof loadNpd==='function') loadNpd();
+  loadLib(); loadReports(); updateReportCount(); loadTrash(); loadLineups(); if(typeof loadNpd==='function') loadNpd(); if(typeof loadPlanDeck==='function') loadPlanDeck();
   RULESETS=(v=>Array.isArray(v)?v.filter(rulesetValid):[])(ls.get('rulesets',[]));
   CUR_MKT=(v=>typeof v==='string'&&v?v:'ALL')(ls.get('market','ALL'));
   UNIT=ls.get('unit','auto')==='M'?'M':'auto';

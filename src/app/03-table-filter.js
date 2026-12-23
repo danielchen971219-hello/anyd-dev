@@ -1001,11 +1001,12 @@ function renderPane(force){
 }
 function setMarket(v){
   CUR_MKT=v||'ALL'; ls.set('market',CUR_MKT); RANKS.clear(); schedule();
-  if(typeof markTabsDirty==='function') markTabsDirty(['board','report','lineup','overview','npd']);
+  if(typeof markTabsDirty==='function') markTabsDirty(['board','report','lineup','overview','npd','plan']);
   if(!$('#board').hidden){ if(typeof TAB_DIRTY!=='undefined') TAB_DIRTY.board=false; renderBoard(); }
   if(!$('#lineupView').hidden){ if(typeof TAB_DIRTY!=='undefined') TAB_DIRTY.lineup=false; renderLineupTab(); }
   if(!$('#overviewView').hidden){ if(typeof TAB_DIRTY!=='undefined') TAB_DIRTY.overview=false; renderOverviewTab(); }
   if($('#npdView')&&!$('#npdView').hidden){ if(typeof TAB_DIRTY!=='undefined') TAB_DIRTY.npd=false; if(typeof renderNpdTab==='function') renderNpdTab(); }
+  if($('#planView')&&!$('#planView').hidden){ if(typeof TAB_DIRTY!=='undefined') TAB_DIRTY.plan=false; if(typeof renderPlanTab==='function') renderPlanTab(); }
 }
 function addFilterField(key,scope){
   const f=F(key); if(!f) return;

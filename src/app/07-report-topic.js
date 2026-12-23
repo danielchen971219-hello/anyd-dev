@@ -280,7 +280,7 @@ async function exportOutInner(kind,name,blob,folder,opt){
 const XLSX_TYPE='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
 /* ---------- 逐个视图出图：报告、批量导出共用。临时切到浅色、分析页，结束后恢复原来的视图 ---------- */
-const curTab=()=>!$('#overviewView').hidden?'overview':!$('#board').hidden?'board':!$('#reportView').hidden?'report':!$('#lineupView').hidden?'lineup':($('#npdView')&&!$('#npdView').hidden)?'npd':'explore';
+const curTab=()=>!$('#overviewView').hidden?'overview':!$('#board').hidden?'board':!$('#reportView').hidden?'report':!$('#lineupView').hidden?'lineup':($('#npdView')&&!$('#npdView').hidden)?'npd':($('#planView')&&!$('#planView').hidden)?'plan':'explore';
 async function withViews(fn,opt){
   opt=opt||{};
   const root=document.documentElement, keep={st:clone(STATE),mkt:CUR_MKT,item:ACTIVE_ITEM,tab:curTab(),theme:root.dataset.theme,lock:PANE_LOCK,last:ls.get('last',null)};

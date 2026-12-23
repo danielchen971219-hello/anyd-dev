@@ -1,14 +1,39 @@
-# AnyD 多维数据分析工作台 · GfK（v5.4.0）
+# AnyD 多维数据分析工作台 · GfK（v5.5.0）
 
 **AnyD for GfK** 是一套面向家电 GfK 零售监测数据的**零安装、纯离线、全链路多维数据分析工作台**（支持浏览器单文件 HTML 版与 Windows / macOS Electron 桌面端，并可与智小能 AI 技能及 `agent-browser` 双向联动）。
 
-> 维护人：**陈贇豪**（工号：`20022510`） · 当前版本：**v5.4.0** · 架构详解见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+> 维护人：**陈贇豪**（工号：`20022510`） · 当前版本：**v5.5.0** · 架构详解见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 
 ---
 
 ## 一、完整更新日志（Changelog）
 
-### v5.4.0（最新）— EPREL 极速导入、展示遮挡清零与三大交互体验跃升
+### v5.5.0（最新）— 全新 16:9「规划」工作台、量/额双口径胶囊、对阵视口最大化与 EPREL 防卡死熔断
+
+#### 1. 全新 16:9「规划」（`plan`）汇报工作台
+- **Apple Keynote 极简交互与双标准母版**（[src/core/plan.js](src/core/plan.js)、[src/app/12-plan.js](src/app/12-plan.js)、[src/styles/08-plan.css](src/styles/08-plan.css)）：
+  - 单行 `44px` 毛玻璃顶栏 + 左侧可收起缩略图栏 + 默认收起的右侧「格式」检查器 + 悬浮上下文快捷条（零 `window.prompt()`）。
+  - 内置 `目标和规划`（8 栏全链路对齐）与 `盈利能力分析`（18 列公式联动 P&L，支持 Excel 粘贴与 GfK 骨架带出）双标准母版，并支持自由拖拉建框、8 手柄缩放、网格磁吸、原地双击直编、产品卡实时检索替换（GfK + 新品草案）及 `2× PNG` / 原生可编辑 16:9 `.pptx` 导出（[src/core/ppt.js](src/core/ppt.js)）。
+
+#### 2. 可调份额、量/额双口径胶囊与全栏价位段严格对齐
+- **统一口径中枢**：支持切换市场、品类、基准年份、统计周期（`YTD` / `Full` / `MAT`）、自定义价位段切分点与 1–3 个对标对手品牌；`年累份额`、`对手`、`Haier 现状`、`对标结论`、`27 年阵容` 5 栏共用 `22px` 副表头实现横向价位线像素级齐平，`用户` 栏按 `bandSpan` 比例对齐。
+- **量份额（`units`） / 额份额（`eur`）一键切换 + 口径由来悬浮胶囊**：
+  - 份额栏底部新增紧凑磨砂悬浮胶囊（`data-no-export="true"`），集成 `[量 | 额]` 分段开关与可点击 `GfK·YTD ...` 来源标签（支持展开详情气泡查看精确起止年月同比窗、价位切分、基数汇总与手动微调状态），并同步至口径弹层、悬浮快捷条与右侧检查器；支持双击份额单元格原地微调与 `↻ 恢复 GfK`。
+  - 导出 `.pptx` / `2× PNG` 时**自动排除**悬浮胶囊与口径标签，仅在份额栏蓝底列头体现 `·量 / ·额` 与分档基数（`K` / `€M`）。
+- **修复**：清理 `对标结论` 与 `27 年阵容` 非智小能态下原生 `wrap.append(..., null)` 渲染出字面量 `null` 的问题。
+
+#### 3. 智小能全链路规划联动
+- **官方桥接与离线双模**（[src/app/06-bridge-actions.js](src/app/06-bridge-actions.js)、[src/app/09-workspace-boot.js](src/app/09-workspace-boot.js)、[skill/SKILL.md](skill/SKILL.md)）：
+  - 新增 `getPlanContext` 与 `applyPlanInsights` 官方桥接动作，支持全链路（`用户 → 对标结论 → 27年目标 → 27年阵容 → 问题和需求`）与单栏指令派发（工作空间直写 `AnyD联动/plan-request.json` + 自动复制提示词）。
+  - 离线模式内置 **本地 GfK + EPREL 自动初判**（`generateLocalPlanDraft`）与 **JSON 粘贴回填弹窗**。
+
+#### 4. 对阵视口最大化与 EPREL 5 分钟防卡死熔断
+- **对阵页下边界与屏幕最大化贴合**（[src/styles/05-lineup.css](src/styles/05-lineup.css)、[src/app/08c-lineup-render.js](src/app/08c-lineup-render.js)）：消除多余外层滚动与底部留白，**严格保持 `.lu-card` 卡片格式零改动**。
+- **EPREL 全流程防卡死 + 5 分钟看门狗自动退出**（[src/core/npd.js](src/core/npd.js)、[src/app/11-npd.js](src/app/11-npd.js)、[src/app/05-data-export.js](src/app/05-data-export.js)）：全链路异步分片与 `AbortSignal` 支持，单次导入超过 5 分钟自动触发看门狗熔断退出后续步骤并释放界面。
+
+---
+
+### v5.4.0 — EPREL 极速导入、展示遮挡清零与三大交互体验跃升
 
 #### 1. EPREL 官方数据导入全链路深度提速
 - **SIMD `indexOf` 列跳跃 + 两阶段懒物化索引**（[src/core/npd.js](src/core/npd.js)）：

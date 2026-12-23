@@ -672,6 +672,155 @@ const sb = makeSandbox();
     assert.ok(cacheIdxMs < 5 && cacheMxMs < 5, `cached GfK index/matrix too slow: ${cacheIdxMs.toFixed(2)}ms / ${cacheMxMs.toFixed(2)}ms`);
     console.log(`[11d] WeakMap cache hit: buildGfkModelIndex=${cacheIdxMs.toFixed(3)}ms, buildOpportunityMatrix=${cacheMxMs.toFixed(3)}ms OK`);
   }
+
+  // 11f. Async abortable EPREL pipeline parity + mid-run AbortSignal cancellation
+  {
+    const N = 4000;
+    const ds = {
+      n: N,
+      ym: new Int32Array(N).fill(202601),
+      cols: {
+        MODEL: { kind: 'cat', labels: Array.from({ length: 500 }, (_, i) => 'MOD-' + i), codes: Int32Array.from({ length: N }, (_, i) => i % 500) },
+        BRAND: { kind: 'cat', labels: ['HAIER', 'BOSCH'], codes: Int32Array.from({ length: N }, (_, i) => i % 2) },
+        COUNTRY: { kind: 'cat', labels: ['德国', '法国'], codes: Int32Array.from({ length: N }, (_, i) => i % 2) },
+        UNITS: { kind: 'num', vals: new Float64Array(N).fill(10) },
+        EUR: { kind: 'num', vals: new Float64Array(N).fill(7000) },
+      },
+      dcols: {
+        SEG: { kind: 'cat', labels: ['Combi60', 'MD 90'], codes: Int32Array.from({ length: N }, (_, i) => i % 2) },
+        SEGG: { kind: 'cat', labels: ['BM', '多门'], codes: Int32Array.from({ length: N }, (_, i) => i % 2) },
+        GROUPF: { kind: 'cat', labels: ['Haier', 'BSH'], codes: Int32Array.from({ length: N }, (_, i) => i % 2) },
+        PB: { kind: 'cat', labels: ['600-700', '700-800'], codes: Int32Array.from({ length: N }, (_, i) => i % 2) },
+      },
+    };
+    const recs = [];
+    const prev = {};
+    for (let i = 0; i < 400; i++) {
+      recs.push({
+        id: 'ep_' + i, eprelId: String(900000 + i),
+        model: i < 120 ? ('MOD-' + i) : ('NEW-' + i),
+        modelKey: (i < 120 ? ('MOD-' + i) : ('NEW-' + i)).toUpperCase().replace(/[^A-Z0-9]/g, ''),
+        brand: i % 2 === 0 ? 'HAIER' : 'BOSCH',
+        group: i % 2 === 0 ? 'Haier' : 'BSH',
+        fb: 'FS', eec: ['A', 'B', 'C'][i % 3], vol: 360 + (i % 80), kwh: 120 + (i % 60),
+        noise: 34 + (i % 5), widthCm: 60, heightCm: 200, widthMm: 595, heightMm: 2000, depthMm: 660,
+        marketDate: '2026-01-15', marketYear: 2026, marketYm: 202601, sources: ['eprel'], sourceType: 'eprel',
+      });
+      if (i < 80) prev['ep_' + i] = 'unlaunched'; // triggers 80 newly_landed -> capped at 50 + 1 summary
+    }
+    const dSync = AnyDNpd.diffEprelAgainstGfk(recs, ds, null, prev);
+    const dAsync = await AnyDNpd.diffEprelAgainstGfkAsync(recs, ds, null, prev);
+    assert.equal(dAsync.records.length, dSync.records.length);
+    assert.equal(dAsync.overallLead.count, dSync.overallLead.count);
+    for (let i = 0; i < dSync.records.length; i += 11) {
+      assert.equal(dAsync.records[i].status, dSync.records[i].status);
+      assert.equal(dAsync.records[i].seg, dSync.records[i].seg);
+      assert.equal(dAsync.records[i].newlyLanded, dSync.records[i].newlyLanded);
+    }
+    const pSync = AnyDNpd.clusterPlatforms(dSync.records);
+    const pAsync = await AnyDNpd.clusterPlatformsAsync(dAsync.records);
+    assert.equal(pAsync.length, pSync.length);
+    assert.equal(pAsync[0].platformId, pSync[0].platformId);
+
+    const aSync = AnyDNpd.evaluateAlerts(dSync, pSync, ds, null, null, {});
+    const aAsync = await AnyDNpd.evaluateAlertsAsync(dAsync, pAsync, ds, null, null, {});
+    assert.equal(aAsync.length, aSync.length);
+    const landedAlerts = aAsync.filter(a => a.rule === 'newly_landed' || a.rule === 'newly_landed_summary' || a.id.startsWith('al_landed_'));
+    assert.equal(landedAlerts.length, 51, 'newly_landed > 60 must cap to 50 individual + 1 summary');
+
+    const mSync = AnyDNpd.mergeEprelRecords(recs.slice(0, 100), recs.slice(50, 200), null, [], { preMapped: true });
+    const mAsync = await AnyDNpd.mergeEprelRecordsAsync(recs.slice(0, 100), recs.slice(50, 200), null, [], { preMapped: true });
+    assert.equal(mAsync.records.length, mSync.records.length);
+    assert.equal(mAsync.added, mSync.added);
+    assert.equal(mAsync.updated, mSync.updated);
+
+    const ctrl = new AbortController();
+    const timeoutErr = Object.assign(new Error('timeout'), { code: 'OP_TIMEOUT' });
+    ctrl.abort(timeoutErr);
+    await assert.rejects(() => AnyDNpd.diffEprelAgainstGfkAsync(recs, ds, null, prev, { signal: ctrl.signal }), err => err && err.code === 'OP_TIMEOUT');
+    await assert.rejects(() => AnyDNpd.mergeEprelRecordsAsync(recs, recs, null, [], { signal: ctrl.signal }), err => err && err.code === 'OP_TIMEOUT');
+    console.log('[11f] Async pipeline parity + newly_landed cap(51) + AbortSignal OK');
+  }
+
+  // 11g. OOXML eprelColFilter prunes irrelevant columns in wide (>=40 col) EPREL XLSX
+  {
+    const app05 = fs.readFileSync(path.join(ROOT, 'src/app/05-data-export.js'), 'utf8');
+    const s0 = app05.indexOf('function buildImportWorkerSource'), s1 = app05.indexOf('function disposeImportWorker');
+    const bCtx = {}; vm.createContext(bCtx); vm.runInContext(app05.slice(s0, s1), bCtx);
+    const workerSrc = bCtx.buildImportWorkerSource('', '');
+    let posted = null;
+    const wCtx = {
+      console, TextDecoder, TextEncoder, Uint8Array, Uint16Array, Uint32Array, Int32Array, Float64Array, ArrayBuffer, DataView,
+      Blob, DecompressionStream,
+      Map, Set, Date, Math, RegExp, Error, Object, Array, String, Number, Boolean, JSON, parseInt, parseFloat, isNaN, isFinite,
+      postMessage(d) { posted = d; },
+    };
+    wCtx.self = wCtx; wCtx.globalThis = wCtx;
+    vm.createContext(wCtx);
+    vm.runInContext(workerSrc, wCtx, { filename: 'ooxml-eprel-wide-worker.js' });
+
+    const baseHdr = ['Supplier name', 'Brand or trademark', 'Model identifier', 'Registration identifier', 'Date of first placing on the market', 'Energy Efficiency Class', 'Total volume (dm³ or l)', 'Annual energy consumption (kWh/annum)', 'Airborne acoustical noise emissions (dB(A) re 1 pW)', 'Dimensions (Height) (mm)', 'Dimensions (Width) (mm)', 'Dimensions (Depth) (mm)', 'Design type'];
+    const fillerHdr = Array.from({ length: 50 }, (_, i) => `UnusedField_${i}`);
+    const hdr = baseHdr.concat(fillerHdr);
+    const aoa = [hdr];
+    for (let i = 0; i < 60; i++) {
+      aoa.push(['Haier Europe', 'Haier', `WMOD-${i}`, `${880000 + i}`, '2026-02-01', 'A', 380, 115, 34, 2000, 595, 660, 'Free-standing', ...fillerHdr.map(() => 'SKIP_' + i)]);
+    }
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(aoa), 'EPREL');
+    const xBuf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+    const ab = xBuf.buffer.slice(xBuf.byteOffset, xBuf.byteOffset + xBuf.byteLength);
+    await wCtx.onmessage({ data: { id: 2, kind: 'xlsx-fast', firstSheetOnly: true, eprelColFilter: true, buf: ab, fileName: 'wide.xlsx' } });
+    assert.equal(posted && posted.ok && posted.result.kind === 'xlsx-col', true);
+    const sh = posted.result.sheets[0];
+    assert.equal(sh.nCols, hdr.length, 'nCols must remain full header length for 1:1 alignment');
+    const keptCols = sh.cols.filter(Boolean).length;
+    const prunedCols = sh.cols.filter(c => c === null).length;
+    assert.ok(prunedCols >= 45 && keptCols <= 18, `expected wide unused cols pruned, got kept=${keptCols}, pruned=${prunedCols}`);
+    const idx = await AnyDNpd.indexEprelColSheetAsync(sh, posted.result.sst, { source: 'xlsx:wide' });
+    const recs = await AnyDNpd.materializeEprelColSheetAsync(idx, null, {});
+    assert.equal(recs.length, 60);
+    assert.equal(recs[0].model, 'WMOD-0');
+    assert.equal(recs[0].vol, 380);
+    assert.equal(recs[0].kwh, 115);
+    console.log(`[11g] OOXML eprelColFilter wide(63 cols -> kept=${keptCols}, pruned=${prunedCols}) OK`);
+  }
+
+  // 11h. Real 45.3MB EPREL CSV full async end-to-end pipeline
+  if (fs.existsSync(realCsvPath)) {
+    const csvText = fs.readFileSync(realCsvPath, 'utf8');
+    const t0 = performance.now();
+    const idx = await AnyDNpd.indexEprelCsvAsync(csvText, { source: 'real:async' });
+    const t1 = performance.now();
+    const mat = await AnyDNpd.materializeEprelCsvAsync(idx, null, {});
+    const t2 = performance.now();
+    const merged = await AnyDNpd.mergeEprelRecordsAsync([], mat, null, [], { deduped: true, preMapped: true });
+    const t3 = performance.now();
+    const fakeDs = {
+      n: 20000, ym: new Int32Array(20000).fill(202601),
+      cols: {
+        MODEL: { kind: 'cat', labels: Array.from({ length: 1000 }, (_, i) => 'MOD-' + i), codes: Int32Array.from({ length: 20000 }, (_, i) => i % 1000) },
+        BRAND: { kind: 'cat', labels: ['HAIER', 'BOSCH'], codes: Int32Array.from({ length: 20000 }, (_, i) => i % 2) },
+        COUNTRY: { kind: 'cat', labels: ['德国', '法国'], codes: Int32Array.from({ length: 20000 }, (_, i) => i % 2) },
+        UNITS: { kind: 'num', vals: new Float64Array(20000).fill(5) },
+        EUR: { kind: 'num', vals: new Float64Array(20000).fill(3500) },
+      },
+      dcols: {
+        SEG: { kind: 'cat', labels: ['Combi60', 'MD 90'], codes: Int32Array.from({ length: 20000 }, (_, i) => i % 2) },
+        SEGG: { kind: 'cat', labels: ['BM', '多门'], codes: Int32Array.from({ length: 20000 }, (_, i) => i % 2) },
+        GROUPF: { kind: 'cat', labels: ['Haier', 'BSH'], codes: Int32Array.from({ length: 20000 }, (_, i) => i % 2) },
+        PB: { kind: 'cat', labels: ['600-700', '700-800'], codes: Int32Array.from({ length: 20000 }, (_, i) => i % 2) },
+      },
+    };
+    const diff = await AnyDNpd.diffEprelAgainstGfkAsync(merged.records, fakeDs, null, {});
+    const t4 = performance.now();
+    const pfs = await AnyDNpd.clusterPlatformsAsync(diff.records);
+    const t5 = performance.now();
+    const als = await AnyDNpd.evaluateAlertsAsync(diff, pfs, fakeDs, null, null, {});
+    const t6 = performance.now();
+    console.log(`[11h] Real 45.3MB EPREL full ASYNC (all ${merged.records.length} rows): index=${(t1-t0).toFixed(1)}ms, mat=${(t2-t1).toFixed(1)}ms, merge=${(t3-t2).toFixed(1)}ms, diff=${(t4-t3).toFixed(1)}ms, cluster=${(t5-t4).toFixed(1)}ms, alerts=${(t6-t5).toFixed(1)}ms, total=${(t6-t0).toFixed(1)}ms (${als.length} alerts)`);
+    assert.ok(t6 - t0 < 5000, `full async EPREL pipeline too slow: ${(t6-t0).toFixed(1)}ms`);
+  }
 }
 
 console.log('ALL PERF & PARITY CHECKS PASSED');

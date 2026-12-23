@@ -14,6 +14,7 @@ const NPD_UI = {
   pulseGran: 'month',       // 'month' | 'quarter'
   pulseBy: 'group',         // 'group' | 'eec'
   alertFilter: 'all',       // 'all' | 'high' | 'medium' | 'info' | 'starred'
+  alertLimit: 60,
   catGroup: 'ALL',
   catStatus: 'unlaunched',  // 'unlaunched' | 'variant' | 'landed' | 'ALL'
   catSource: 'ALL',         // 'ALL' | 'eprel' | 'brand_site' | 'retail' | 'custom' | 'cross'
@@ -35,6 +36,8 @@ const NPD_UI = {
   syncing: false,
   syncText: '',
   syncPct: 0,
+  syncAbortCtrl: null,
+  syncStartedAt: 0,
   autoSyncChecked: false,
   siteFormOpen: false,
   editingSiteId: null,
@@ -42,7 +45,9 @@ const NPD_UI = {
 };
 
 const NPD_IDB_THRESHOLD = 300;
-let NPD_LOAD_SEQ = 0;
+const EPREL_WATCHDOG_MS = 5 * 60 * 1000;
+const getEprelWatchdogMs = () => (typeof window !== 'undefined' && Number.isFinite(window.__ANYD_EPREL_TIMEOUT_MS__) && window.__ANYD_EPREL_TIMEOUT_MS__ > 0) ? window.__ANYD_EPREL_TIMEOUT_MS__ : EPREL_WATCHDOG_MS;
+let NPD_LOAD_SEQ = 0, NPD_IDB_WRITE_SEQ = 0, NPD_IDB_TIMER = 0;
 const npdIdbKey = () => 'npd-records-' + (typeof NS !== 'undefined' && NS ? NS : (typeof EMB !== 'undefined' && EMB ? EMB.id : 'default'));
 
 function npdRecordYear(r){
@@ -133,14 +138,28 @@ function npdPersistState(){
   return clean;
 }
 
-function saveNpd(){
+function saveNpd(opts){
   NPD_LOAD_SEQ++;
   const big = Array.isArray(NPD.records) && NPD.records.length > NPD_IDB_THRESHOLD && typeof idb !== 'undefined' && idb.set;
   if(big){
-    // 大规模 EPREL 库与 prevStatuses 走 IndexedDB 存储，避免撑爆 localStorage (5MB) 和工作空间项目文件
-    idb.set(npdIdbKey(), { records: NPD.records, prevStatuses: NPD.prevStatuses || {} }).catch(() => {});
+    // 大规模 EPREL 库走延迟合并 IndexedDB 持久化，避免 57k 对象 structuredClone 阻塞主线程与 UI 解锁
+    const writeSeq = ++NPD_IDB_WRITE_SEQ;
+    const key = npdIdbKey();
+    const recs = NPD.records;
+    const prev = NPD.prevStatuses || {};
+    clearTimeout(NPD_IDB_TIMER);
+    const flushIdb = () => {
+      NPD_IDB_TIMER = 0;
+      if(writeSeq !== NPD_IDB_WRITE_SEQ) return;
+      idb.set(key, { records: recs, prevStatuses: prev }).catch(() => {});
+    };
+    if(opts && opts.immediate) flushIdb();
+    else NPD_IDB_TIMER = setTimeout(flushIdb, 60);
     ls.set('npd', npdPersistState());
   }else{
+    clearTimeout(NPD_IDB_TIMER);
+    NPD_IDB_TIMER = 0;
+    NPD_IDB_WRITE_SEQ++;
     ls.set('npd', npdPersistState());
     if(typeof idb !== 'undefined' && idb.del) idb.del(npdIdbKey()).catch(() => {});
   }
@@ -270,6 +289,105 @@ function computeNpdCache(opts){
     }
   }
   return NPD_CACHE;
+}
+
+async function computeNpdCacheAsync(opts){
+  opts = opts || {};
+  const signal = opts.signal;
+  const check = () => { if(signal && signal.aborted) throw signal.reason || Object.assign(new Error('操作已取消'), { code: 'OP_CANCELLED' }); };
+  check();
+  if(typeof AnyDNpd === 'undefined' || !DS) return null;
+  const hasOverride = Array.isArray(opts.recordsOverride);
+  if(!hasOverride) ensureDemoEprelIfEmpty();
+  const baseRecords = hasOverride ? opts.recordsOverride : NPD.records;
+  const basePrev = opts.prevStatusesOverride || NPD.prevStatuses;
+  const yearStats = npdComputeYearStats(baseRecords);
+  const activeYears = hasOverride ? [] : (NPD_UI.years || []).filter(y => {
+    if(y === 0) return yearStats.noDate > 0;
+    return yearStats.list.some(x => x.year === y);
+  });
+  const scopedRecords = (!hasOverride && activeYears.length)
+    ? baseRecords.filter(r => { const y = npdRecordYear(r); return y ? activeYears.includes(y) : activeYears.includes(0); })
+    : baseRecords;
+
+  const prog = opts.onProgress;
+  if(prog) prog('正在匹配 GfK 在售库…', 10);
+  const diff = typeof AnyDNpd.diffEprelAgainstGfkAsync === 'function'
+    ? await AnyDNpd.diffEprelAgainstGfkAsync(scopedRecords, DS, RULESET, basePrev, { signal }, (d, t) => {
+        if(prog) prog(`匹配 GfK 在售库（${nf0.format(d)} / ${nf0.format(t)}）…`, 10 + Math.round((d / Math.max(1, t)) * 45));
+      })
+    : AnyDNpd.diffEprelAgainstGfk(scopedRecords, DS, RULESET, basePrev);
+  check();
+
+  if(prog) prog('正在聚类同平台系列族…', 60);
+  const platforms = typeof AnyDNpd.clusterPlatformsAsync === 'function'
+    ? await AnyDNpd.clusterPlatformsAsync(diff.records, { signal }, (d, t) => {
+        if(prog) prog(`聚类同平台系列族（${nf0.format(d)} / ${nf0.format(t)}）…`, 60 + Math.round((d / Math.max(1, t)) * 20));
+      })
+    : AnyDNpd.clusterPlatforms(diff.records);
+  check();
+
+  if(prog) prog('正在计算主动盯盘预警…', 82);
+  const alerts = typeof AnyDNpd.evaluateAlertsAsync === 'function'
+    ? await AnyDNpd.evaluateAlertsAsync(diff, platforms, DS, RULESET, NPD.rules, { activeYears, signal })
+    : AnyDNpd.evaluateAlerts(diff, platforms, DS, RULESET, NPD.rules, { activeYears });
+  check();
+
+  if(prog) prog('正在更新机会白点矩阵…', 92);
+  await new Promise(rs => setTimeout(rs, 0));
+  check();
+  const matrix = AnyDNpd.buildOpportunityMatrix(DS, RULESET, diff, platforms, {
+    ourGroup: NPD.rules.ourGroup || 'Haier',
+    market: NPD_UI.defMarket,
+  });
+
+  const isFullScope = !activeYears.length;
+  const hadPrev = Object.keys(basePrev || {}).length > 0;
+  const shouldCommitStatuses = isFullScope && Object.keys(diff.nextStatuses).length > 0 && (!!opts.commitStatuses || !hadPrev);
+  const newlyLanded = diff.records.filter(r => r.newlyLanded);
+  const activeAlerts = alerts.filter(a => NPD.alertStates[a.id] !== 'dismissed');
+  const unreadHigh = activeAlerts.filter(a => !NPD.alertStates[a.id] && a.severity === 'high').length;
+  const unreadAll = activeAlerts.filter(a => !NPD.alertStates[a.id]).length;
+  const cache = { diff, platforms, alerts, activeAlerts, matrix, unreadHigh, unreadAll, newlyLanded, yearStats, totalAllRecords: baseRecords.length };
+
+  if(!hasOverride){
+    if(shouldCommitStatuses) NPD.prevStatuses = diff.nextStatuses;
+    NPD_CACHE = cache;
+    updateNpdBadge();
+    return cache;
+  }
+  return { cache, nextStatuses: shouldCommitStatuses ? diff.nextStatuses : basePrev, shouldCommitStatuses };
+}
+
+function openEprelAbortModal(err, fileNames){
+  const box = $('#modalBody'), shell = $('#modal .modal-box');
+  if(!box || !shell){ toast((err && err.message) || 'EPREL 导入已自动退出，原有数据未变动', { ms: 6000 }); return; }
+  closePop();
+  disposeCharts(box);
+  shell.classList.remove('cmdk-box', 'card-sheet', 'lu-cal-sheet', 'lu-photo-sheet', 'xl');
+  const secs = Math.max(0, Math.round(((err && err.elapsedMs) || 0) / 1000));
+  const durTxt = secs < 60 ? `${secs} 秒` : `${Math.floor(secs / 60)} 分 ${secs % 60} 秒`;
+  const stageTxt = (err && err.stageName) || '当前处理阶段';
+  const detailTxt = (err && err.detail) || '';
+  box.innerHTML = '';
+  box.append(
+    h('div', { style: 'padding-right:28px' },
+      h('h2', { style: 'margin:0 0 6px;color:var(--down)' }, 'EPREL 导入超时，已自动退出'),
+      h('p', { class: 'note', style: 'margin:0 0 12px;line-height:1.6' },
+        `文件「${fileNames || 'EPREL 文件'}」在「${stageTxt}」阶段累计耗时 ${durTxt}（超过 5 分钟保护阈值），系统已自动终止后台任务与后续步骤。`)),
+    h('div', { style: 'padding:10px 12px;border-radius:10px;border:1px solid var(--border);background:var(--surface-2);font-size:var(--fs-sm);line-height:1.65;margin-bottom:12px' },
+      h('b', { style: 'color:var(--up)' }, '✓ 原有数据已完整保留'),
+      h('div', { class: 'note', style: 'margin-top:4px' }, '本次未写入任何半成品记录，当前新品池、预警与撤销记录均保持导入前状态。'),
+      detailTxt ? h('div', { class: 'note', style: 'margin-top:4px' }, `中断位置：${detailTxt}`) : null),
+    h('div', { style: 'font-size:var(--fs-xs);color:var(--ink-2);line-height:1.75;margin-bottom:14px' },
+      h('b', { style: 'color:var(--ink)' }, '建议排查方式：'),
+      h('ul', { style: 'margin:6px 0 0;padding-left:18px' },
+        h('li', null, '若导入的是全量 .xlsx 大文件，推荐从欧盟 EPREL 官网直接导出 .csv 文件（解析快数倍、内存占用更低）。'),
+        h('li', null, '在预筛弹窗中选择「仅 9 大集团」并收窄至「近 3 年」或「近 1 年」，可显著缩短匹配与渲染耗时。'),
+        h('li', null, '也可分批按年份/品牌导出多个小文件导入，系统会自动按 EPREL 编号去重合并。'))),
+    h('div', { style: 'display:flex;justify-content:flex-end;gap:8px' },
+      h('button', { type: 'button', class: 'btn primary', onclick: closeModal }, '知道了')));
+  showModalBox();
 }
 
 function updateNpdBadge(){
@@ -573,12 +691,21 @@ async function importEprelFiles(files, opt){
   opt = opt || {};
   const list = [...(files || [])].filter(Boolean);
   if(!list.length) return { added: 0, updated: 0, total: NPD.records.length };
-  const run = async () => {
+  const fileNames = list.map(f => f.name).join('、');
+  const watchdogMs = getEprelWatchdogMs();
+  const run = async ctx => {
+    const signal = ctx && ctx.signal;
+    const checkAborted = () => {
+      if(ctx && typeof ctx.checkAborted === 'function') ctx.checkAborted();
+      else if(signal && signal.aborted) throw signal.reason || Object.assign(new Error('操作已取消'), { code: 'OP_CANCELLED' });
+    };
     const sources = [];
     for(const [fi, f] of list.entries()){
+      checkAborted();
       const name = String(f.name || '').toLowerCase();
       if(!opt.silent && typeof operationStage === 'function') operationStage(0, `读取并建立 ${f.name} 索引…`, { completed: fi, total: list.length, unit: '个文件' });
       await tick();
+      checkAborted();
       if(name.endsWith('.xlsx') || name.endsWith('.xls')){
         const progCb = d => {
           if(!opt.silent && typeof showLoading === 'function'){
@@ -587,39 +714,54 @@ async function importEprelFiles(files, opt){
         };
         let parsedRes = null;
         if(typeof parseTableFileAsync === 'function'){
-          parsedRes = await parseTableFileAsync(f, { forEprel: true }, progCb);
+          parsedRes = await parseTableFileAsync(f, { forEprel: true, signal, timeoutMs: watchdogMs }, progCb);
         }
+        checkAborted();
         if(parsedRes && parsedRes.kind === 'xlsx-col' && parsedRes.sheets && parsedRes.sheets[0] && typeof AnyDNpd.indexEprelColSheet === 'function'){
-          const idx = AnyDNpd.indexEprelColSheet(parsedRes.sheets[0], parsedRes.sst, { ruleset: RULESET, source: 'file:' + f.name });
+          if(!opt.silent && typeof operationStage === 'function') operationStage(1, `快速索引 ${f.name}…`);
+          const idx = typeof AnyDNpd.indexEprelColSheetAsync === 'function'
+            ? await AnyDNpd.indexEprelColSheetAsync(parsedRes.sheets[0], parsedRes.sst, { ruleset: RULESET, source: 'file:' + f.name, signal }, (done, total, rowsCount) => {
+                if(!opt.silent && typeof showLoading === 'function'){
+                  showLoading(`索引 ${f.name}（已扫描 ${nf0.format(rowsCount)} 行）…`, { completed: Math.round((done / Math.max(1, total)) * 100), total: 100, unit: '%' });
+                }
+              })
+            : AnyDNpd.indexEprelColSheet(parsedRes.sheets[0], parsedRes.sst, { ruleset: RULESET, source: 'file:' + f.name });
           if(idx.count) sources.push(idx);
         }else{
           let rows;
           if(parsedRes) rows = parsedRes.rows || [];
           else{
+            if(f.size > 12 * 1024 * 1024){
+              throw new Error(`该 XLSX 文件较大（${(f.size / 1048576).toFixed(1)} MB），为防止界面假死已中止；建议导出 CSV 后导入`);
+            }
             if(typeof ensureXLSX === 'function') await ensureXLSX();
             const buf = await f.arrayBuffer();
+            checkAborted();
             const wb = XLSX.read(buf, { type: 'array', dense: true, cellStyles: false, cellHTML: false, cellNF: false });
             const sheet = wb.Sheets[wb.SheetNames[0]];
             rows = XLSX.utils.sheet_to_json(sheet, { defval: '' });
           }
           if(!opt.silent && typeof operationStage === 'function') operationStage(1, `规范化 ${f.name}…`);
           await tick();
+          checkAborted();
           const parsed = AnyDNpd.parseEprelPayload(rows, { ruleset: RULESET, source: 'file:' + f.name });
           if(parsed.records.length) sources.push({ kind: 'records', records: parsed.records, summary: AnyDNpd.summarizeEprelCandidates(parsed.records) });
         }
       }else{
         const text = await f.text();
+        checkAborted();
         const ch0 = firstNonWsCharCode(text);
         if(ch0 < 0) continue;
         // 123 = '{', 91 = '['：避免对 45MB CSV 执行整串 text.trim() 拷贝
         if(ch0 === 123 || ch0 === 91){
           if(!opt.silent && typeof operationStage === 'function') operationStage(1, `解析 JSON ${f.name}…`);
           await tick();
+          checkAborted();
           const parsed = AnyDNpd.parseEprelPayload(text, { ruleset: RULESET, source: 'file:' + f.name });
           if(parsed.records.length) sources.push({ kind: 'records', records: parsed.records, summary: AnyDNpd.summarizeEprelCandidates(parsed.records) });
         }else if(typeof AnyDNpd.indexEprelCsvAsync === 'function'){
           if(!opt.silent && typeof operationStage === 'function') operationStage(1, `快速扫描 ${f.name}…`);
-          const idx = await AnyDNpd.indexEprelCsvAsync(text, { ruleset: RULESET, source: 'file:' + f.name }, (done, total, rowsCount) => {
+          const idx = await AnyDNpd.indexEprelCsvAsync(text, { ruleset: RULESET, source: 'file:' + f.name, signal }, (done, total, rowsCount) => {
             if(!opt.silent && typeof showLoading === 'function'){
               showLoading(`扫描 ${f.name}（已索引 ${nf0.format(rowsCount)} 行）…`, { completed: Math.round((done / Math.max(1, total)) * 100), total: 100, unit: '%' });
             }
@@ -631,6 +773,7 @@ async function importEprelFiles(files, opt){
         }
       }
     }
+    checkAborted();
     const agg = mergeEprelIndexSummaries(sources);
     const sum = agg.summary;
     if(!sum.total) throw new Error('未能从文件中解析出 EPREL 型号记录（请确认为官网导出的 CSV / JSON / XLSX，含 Model identifier / 型号列）');
@@ -645,20 +788,23 @@ async function importEprelFiles(files, opt){
         countSelected: st => AnyDNpd.countIndexedEprel(agg, st),
       };
       const choice = typeof pauseOperation === 'function'
-        ? await pauseOperation(() => openEprelImportPreviewModal(bundle, list.map(f => f.name).join('、')))
-        : await openEprelImportPreviewModal(bundle, list.map(f => f.name).join('、'));
+        ? await pauseOperation(() => openEprelImportPreviewModal(bundle, fileNames))
+        : await openEprelImportPreviewModal(bundle, fileNames);
       if(!choice) return { added: 0, updated: 0, total: NPD.records.length, cancelled: true };
       filter = choice.filter || null;
       replaceExisting = !!choice.replaceExisting;
     }
 
+    checkAborted();
     if(!opt.silent && typeof operationStage === 'function') operationStage(2, '仅物化并合并所选备案记录…');
     await tick();
+    checkAborted();
     const totalIncoming = [];
     for(const s of sources){
+      checkAborted();
       if(s.kind === 'csv-index'){
         const recs = typeof AnyDNpd.materializeEprelCsvAsync === 'function'
-          ? await AnyDNpd.materializeEprelCsvAsync(s, filter, { ruleset: RULESET }, (done, total, outCnt) => {
+          ? await AnyDNpd.materializeEprelCsvAsync(s, filter, { ruleset: RULESET, signal }, (done, total, outCnt) => {
               if(!opt.silent && typeof showLoading === 'function'){
                 showLoading(`提取所选字段（已生成 ${nf0.format(outCnt)} 款）…`, { completed: Math.round((done / Math.max(1, total)) * 100), total: 100, unit: '%' });
               }
@@ -666,7 +812,13 @@ async function importEprelFiles(files, opt){
           : AnyDNpd.materializeEprelCsv(s, filter, { ruleset: RULESET });
         for(let i = 0; i < recs.length; i++) totalIncoming.push(recs[i]);
       }else if(s.kind === 'col-index'){
-        const recs = AnyDNpd.materializeEprelColSheet(s, filter, { ruleset: RULESET });
+        const recs = typeof AnyDNpd.materializeEprelColSheetAsync === 'function'
+          ? await AnyDNpd.materializeEprelColSheetAsync(s, filter, { ruleset: RULESET, signal }, (done, total, outCnt) => {
+              if(!opt.silent && typeof showLoading === 'function'){
+                showLoading(`提取所选字段（已生成 ${nf0.format(outCnt)} 款）…`, { completed: Math.round((done / Math.max(1, total)) * 100), total: 100, unit: '%' });
+              }
+            })
+          : AnyDNpd.materializeEprelColSheet(s, filter, { ruleset: RULESET });
         for(let i = 0; i < recs.length; i++) totalIncoming.push(recs[i]);
       }else if(Array.isArray(s.records)){
         if(!filter){
@@ -691,24 +843,64 @@ async function importEprelFiles(files, opt){
       }
     }
 
-    npdPushUndo('导入 EPREL 备案数据');
+    checkAborted();
     const base = replaceExisting ? [] : NPD.records;
-    const merged = AnyDNpd.mergeEprelRecords(base, totalIncoming, RULESET, NPD.ignoredModels, {
-      deduped: sources.length === 1,
-      preMapped: true,
+    const mergeOpt = { deduped: sources.length === 1, preMapped: true, signal };
+    const merged = typeof AnyDNpd.mergeEprelRecordsAsync === 'function'
+      ? await AnyDNpd.mergeEprelRecordsAsync(base, totalIncoming, RULESET, NPD.ignoredModels, mergeOpt, (d, t) => {
+          if(!opt.silent && typeof showLoading === 'function'){
+            showLoading(`去重合并备案记录（${nf0.format(d)} / ${nf0.format(t)}）…`, { completed: Math.round((d / Math.max(1, t)) * 100), total: 100, unit: '%' });
+          }
+        })
+      : AnyDNpd.mergeEprelRecords(base, totalIncoming, RULESET, NPD.ignoredModels, mergeOpt);
+    checkAborted();
+
+    if(!opt.silent && typeof operationStage === 'function') operationStage(3, '匹配 GfK 在售库与刷新雷达…', { completed: 5, total: 100, unit: '%' });
+    await tick();
+    checkAborted();
+    // 在独立副本上完成全部匹配、聚类与预警计算；仅在 100% 成功后原子提交，确保超时/取消零污染
+    const staging = await computeNpdCacheAsync({
+      recordsOverride: merged.records,
+      prevStatusesOverride: replaceExisting ? {} : NPD.prevStatuses,
+      commitStatuses: true,
+      notifyDesktop: false,
+      fromSync: true,
+      signal,
+      onProgress: (txt, pct) => {
+        if(!opt.silent && typeof showLoading === 'function'){
+          showLoading(txt, { completed: pct, total: 100, unit: '%' });
+        }
+      },
     });
+    checkAborted();
+
+    npdPushUndo('导入 EPREL 备案数据');
     NPD.records = merged.records;
-    if(replaceExisting) NPD.prevStatuses = {};
+    NPD.prevStatuses = staging ? staging.nextStatuses : (replaceExisting ? {} : NPD.prevStatuses);
     NPD.lastSyncAt = new Date().toISOString();
-    NPD.syncSource = `本地导入（${list.map(f => f.name).join('、')}）`;
+    NPD.syncSource = `本地导入（${fileNames}）`;
     NPD_UI.years = [];
     NPD_UI.catLimit = 200;
-    NPD_CACHE = null;
-    if(!opt.silent && typeof operationStage === 'function') operationStage(3, '匹配 GfK 在售库与刷新雷达…');
-    await tick();
-    const cache = computeNpdCache({ commitStatuses: true, notifyDesktop: true, fromSync: true });
-    // 在 computeNpdCache 提交 prevStatuses 之后一次持久化，避免导入时重复写入过期快照
+    NPD_UI.alertLimit = 60;
+    const cache = staging ? staging.cache : null;
+    NPD_CACHE = cache;
+    updateNpdBadge();
     saveNpd();
+
+    if(cache && NPD.desktopNotify && window.__ANYD_DESKTOP__?.notify){
+      if(cache.newlyLanded.length){
+        window.__ANYD_DESKTOP__.notify(
+          'AnyD 新品雷达 · 竞品已登陆市场',
+          `${cache.newlyLanded.slice(0, 2).map(r => `${r.group} ${r.model}`).join('、')} 等 ${cache.newlyLanded.length} 款 EPREL 备案型号已在最新 GfK 数据中产生销量。`
+        );
+      }else if(cache.unreadHigh > 0){
+        window.__ANYD_DESKTOP__.notify(
+          `AnyD 新品雷达 · 发现 ${cache.unreadHigh} 条高危预警`,
+          cache.activeAlerts.find(a => !NPD.alertStates[a.id] && a.severity === 'high')?.title || '点击查看欧盟 EPREL 未上盘新品动态'
+        );
+      }
+    }
+
     if(!opt.silent){
       const unl = cache ? cache.diff.records.filter(r => r.status === 'unlaunched').length : 0;
       const lnd = cache ? cache.diff.records.filter(r => r.status === 'landed').length : 0;
@@ -721,7 +913,7 @@ async function importEprelFiles(files, opt){
       const topG = [...grpCnt.entries()].sort((a, b) => b[1] - a[1])[0] || null;
       const highAl = cache ? cache.activeAlerts.filter(a => a.severity === 'high').length : 0;
       NPD_UI.lastImportBrief = {
-        files: list.map(f => f.name).join('、'),
+        files: fileNames,
         added: merged.added,
         updated: merged.updated,
         total: merged.records.length,
@@ -734,13 +926,32 @@ async function importEprelFiles(files, opt){
         highAlerts: highAl,
       };
       toast(`EPREL 导入完成：新增 ${nf0.format(merged.added)} 款，更新 ${nf0.format(merged.updated)} 款（库内 ${nf0.format(merged.records.length)} 款 · 未上盘 ${nf0.format(unl)} · 已在售 ${nf0.format(lnd)}）`);
-      if(typeof curActiveTab === 'function' && curActiveTab() === 'npd') renderNpdTab();
+      if(typeof curActiveTab === 'function' && curActiveTab() === 'npd'){
+        requestAnimationFrame(() => renderNpdTab());
+      }
     }
     return { added: merged.added, updated: merged.updated, total: merged.records.length };
   };
-  return (!opt.silent && typeof withOperation === 'function')
-    ? withOperation('导入 EPREL 新品数据', ['读取文件', '快速索引备案', '预筛与提取', '匹配 GfK 在售库'], run)
-    : run();
+  try{
+    return (!opt.silent && typeof withOperation === 'function')
+      ? await withOperation('导入 EPREL 新品数据', ['读取文件', '快速索引备案', '预筛与提取', '匹配 GfK 在售库'], run, {
+          timeoutMs: watchdogMs,
+          cancellable: true,
+          cancelLabel: '取消导入',
+          onAbort: () => { if(typeof disposeImportWorker === 'function') disposeImportWorker(); },
+        })
+      : await run(null);
+  }catch(err){
+    if(err && err.code === 'OP_TIMEOUT'){
+      openEprelAbortModal(err, fileNames);
+      return { added: 0, updated: 0, total: NPD.records.length, timedOut: true, aborted: true };
+    }
+    if(err && err.code === 'OP_CANCELLED'){
+      if(!opt.silent) toast('已取消 EPREL 导入，原有数据未变动');
+      return { added: 0, updated: 0, total: NPD.records.length, cancelled: true, aborted: true };
+    }
+    throw err;
+  }
 }
 
 async function syncEprelFromDesktop(opt){
@@ -749,7 +960,22 @@ async function syncEprelFromDesktop(opt){
     throw new Error('直接拉取欧盟 EPREL API 需使用本地 AnyD 桌面版（浏览器版请从 EPREL 官网导出 CSV/JSON 后拖拽导入）');
   }
   if(NPD_UI.syncing) return;
-  NPD_UI.syncing = true;
+  const startMs = Date.now();
+  const watchdogMs = getEprelWatchdogMs();
+  if(!opt.nested){
+    NPD_UI.syncing = true;
+    NPD_UI.syncStartedAt = startMs;
+    NPD_UI.syncAbortCtrl = typeof AbortController === 'function' ? new AbortController() : { signal: { aborted: false }, abort(){ this.signal.aborted = true; } };
+  }
+  const signal = opt.signal || NPD_UI.syncAbortCtrl?.signal;
+  const checkSyncAbort = stageName => {
+    if(signal && signal.aborted){
+      throw signal.reason || Object.assign(new Error(`已取消「${stageName}」`), { code: 'OP_CANCELLED', stageName, elapsedMs: Date.now() - startMs });
+    }
+    if(Date.now() - startMs >= watchdogMs){
+      throw Object.assign(new Error(`在「${stageName}」阶段耗时超过 5 分钟，已自动退出后续步骤`), { code: 'OP_TIMEOUT', stageName, elapsedMs: Date.now() - startMs });
+    }
+  };
   NPD_UI.syncPct = 8;
   NPD_UI.syncText = '准备连接欧盟 EPREL 官方接口…';
   if(!opt.silent && curActiveTab() === 'npd') renderNpdTab();
@@ -768,6 +994,7 @@ async function syncEprelFromDesktop(opt){
     }
     const fetched = [];
     for(let i = 0; i < brands.length; i++){
+      checkSyncAbort('EPREL API 同步');
       const brand = brands[i];
       NPD_UI.syncPct = Math.round(10 + ((i + 1) / Math.max(1, brands.length)) * 82);
       NPD_UI.syncText = `正在同步 EPREL：${brand}（${i + 1}/${brands.length}）…`;
@@ -777,24 +1004,37 @@ async function syncEprelFromDesktop(opt){
       if(barEl) barEl.style.width = NPD_UI.syncPct + '%';
 
       const res = await window.__ANYD_DESKTOP__.eprelFetch({ supplierOrTrademark: brand, limit: 50, page: 1 });
+      checkSyncAbort('EPREL API 同步');
       const parsed = AnyDNpd.parseEprelPayload(res, { ruleset: RULESET, source: 'eprel-api' });
       fetched.push(...parsed.records);
     }
+    checkSyncAbort('合并与匹配 GfK');
     const base = NPD.records.every(r => r.source === 'demo') ? [] : NPD.records;
-    const merged = AnyDNpd.mergeEprelRecords(base, fetched, RULESET, NPD.ignoredModels);
+    const merged = typeof AnyDNpd.mergeEprelRecordsAsync === 'function'
+      ? await AnyDNpd.mergeEprelRecordsAsync(base, fetched, RULESET, NPD.ignoredModels, { signal })
+      : AnyDNpd.mergeEprelRecords(base, fetched, RULESET, NPD.ignoredModels);
+    const staging = await computeNpdCacheAsync({ recordsOverride: merged.records, commitStatuses: true, fromSync: true, signal });
+    checkSyncAbort('合并与匹配 GfK');
     NPD.records = merged.records;
+    if(staging) NPD.prevStatuses = staging.nextStatuses;
     NPD.lastSyncAt = new Date().toISOString();
     NPD.syncSource = `EPREL 官方 API 增量同步（${brands.length} 品牌）`;
+    NPD_CACHE = staging ? staging.cache : null;
+    updateNpdBadge();
     saveNpd();
-    NPD_CACHE = null;
-    computeNpdCache({ commitStatuses: true, notifyDesktop: !opt.nested, fromSync: true });
     if(!opt.silent) toast(`EPREL 同步完成：新增 ${merged.added} 款，更新 ${merged.updated} 款`);
     return merged;
+  }catch(err){
+    if(opt.nested) throw err;
+    if(err && err.code === 'OP_TIMEOUT'){ openEprelAbortModal(err, 'EPREL 官方 API 同步'); return { aborted: true, timedOut: true }; }
+    if(err && err.code === 'OP_CANCELLED'){ if(!opt.silent) toast('已取消 EPREL API 同步，原有数据未变动'); return { aborted: true, cancelled: true }; }
+    throw err;
   }finally{
     if(!opt.nested){
       NPD_UI.syncing = false;
       NPD_UI.syncPct = 0;
       NPD_UI.syncText = '';
+      NPD_UI.syncAbortCtrl = null;
       if(curActiveTab() === 'npd') renderNpdTab();
     }
   }
@@ -957,7 +1197,20 @@ async function refreshAllNpdSources(opt){
     return;
   }
 
+  const startMs = Date.now();
+  const watchdogMs = getEprelWatchdogMs();
+  const abortCtrl = typeof AbortController === 'function' ? new AbortController() : { signal: { aborted: false }, abort(){ this.signal.aborted = true; } };
+  const checkRefreshAbort = stageName => {
+    if(abortCtrl.signal.aborted){
+      throw abortCtrl.signal.reason || Object.assign(new Error(`已取消「${stageName}」`), { code: 'OP_CANCELLED', stageName, elapsedMs: Date.now() - startMs });
+    }
+    if(Date.now() - startMs >= watchdogMs){
+      throw Object.assign(new Error(`在「${stageName}」阶段耗时超过 5 分钟，已自动退出后续步骤`), { code: 'OP_TIMEOUT', stageName, elapsedMs: Date.now() - startMs });
+    }
+  };
   NPD_UI.syncing = true;
+  NPD_UI.syncStartedAt = startMs;
+  NPD_UI.syncAbortCtrl = abortCtrl;
   NPD_UI.syncPct = 5;
   NPD_UI.syncText = opt.onlyFailed ? `正在重试 ${enabledSites.length} 个失败站点…` : '启动全量巡检（关注网站 + EPREL + GfK 对撞）…';
   renderNpdTab();
@@ -971,9 +1224,11 @@ async function refreshAllNpdSources(opt){
 
     if(enabledSites.length) npdPushUndo(opt.onlyFailed ? '重试失败关注网站' : '全量刷新关注网站');
     for(const site of enabledSites){
+      checkRefreshAbort('巡检关注网站');
       step++;
       setNpdProgress(Math.round((step / totalSteps) * 85), `正在巡检关注站点 (${step}/${enabledSites.length})：${site.name}…`);
       const r = await crawlWatchSite(site, { silent: true, skipUndo: true });
+      checkRefreshAbort('巡检关注网站');
       if(r.blocked){ blockedCnt++; failedIds.push(site.id); }
       else if(r.error){ failedIds.push(site.id); }
       else{ siteOk++; totalAdded += (r.added || 0); totalUpdated += (r.updated || 0); }
@@ -981,26 +1236,40 @@ async function refreshAllNpdSources(opt){
     NPD_UI.lastFailedSiteIds = failedIds;
 
     if(hasEprelKey){
-      step++;
-      setNpdProgress(Math.round((step / totalSteps) * 90), '正在同步欧盟 EPREL 官方 API…');
-      try{
-        const er = await syncEprelFromDesktop({ silent: true, nested: true });
-        if(er){ totalAdded += (er.added || 0); totalUpdated += (er.updated || 0); }
-      }catch{}
+      checkSyncLoop: {
+        checkRefreshAbort('EPREL 官方 API 同步');
+        step++;
+        setNpdProgress(Math.round((step / totalSteps) * 90), '正在同步欧盟 EPREL 官方 API…');
+        try{
+          const er = await syncEprelFromDesktop({ silent: true, nested: true, signal: abortCtrl.signal });
+          if(er){ totalAdded += (er.added || 0); totalUpdated += (er.updated || 0); }
+        }catch(e){
+          if(e && (e.code === 'OP_TIMEOUT' || e.code === 'OP_CANCELLED')) throw e;
+          break checkSyncLoop;
+        }
+      }
     }
 
+    checkRefreshAbort('匹配 GfK 在售库');
     setNpdProgress(98, '正在与当前 GfK 数据库重新三级对撞并更新预警…');
-    NPD_CACHE = null;
-    const cache = computeNpdCache({ commitStatuses: true, notifyDesktop: true, fromSync: true });
+    const staging = await computeNpdCacheAsync({ commitStatuses: true, notifyDesktop: true, fromSync: true, signal: abortCtrl.signal });
+    checkRefreshAbort('匹配 GfK 在售库');
+    const cache = staging && staging.cache ? staging.cache : staging;
+    if(staging && staging.cache){ NPD.prevStatuses = staging.nextStatuses; NPD_CACHE = staging.cache; updateNpdBadge(); }
     NPD.lastSyncAt = new Date().toISOString();
     NPD.syncSource = `${opt.onlyFailed ? '失败重试' : '全量刷新'}（${siteOk}/${enabledSites.length} 站点${hasEprelKey ? ' + EPREL' : ''}）`;
     saveNpd();
     toast(`刷新完成：新入池 ${totalAdded} 款，跨源补全 ${totalUpdated} 款${failedIds.length ? `（${failedIds.length} 站失败/受限）` : ''}，活跃预警 ${cache ? cache.activeAlerts.length : 0} 条`,
       failedIds.length ? { ms: 7000, action: { label: `重试 ${failedIds.length} 个失败站`, fn: () => refreshAllNpdSources({ onlyFailed: true }) } } : undefined);
+  }catch(err){
+    if(err && err.code === 'OP_TIMEOUT'){ openEprelAbortModal(err, '全量巡检刷新'); }
+    else if(err && err.code === 'OP_CANCELLED'){ toast('已取消巡检刷新，后续步骤已停止'); }
+    else throw err;
   }finally{
     NPD_UI.syncing = false;
     NPD_UI.syncPct = 0;
     NPD_UI.syncText = '';
+    NPD_UI.syncAbortCtrl = null;
     if(curActiveTab() === 'npd') renderNpdTab();
   }
 }
@@ -1561,7 +1830,9 @@ function renderNpdRadarPane(rootEl, cache){
       alertList.append(h('div', { class: 'note', style: 'padding:28px;text-align:center' }, '当前筛选下无待处理预警。可点击右上角「接入 / 规则」调整盯盘阈值或导入最新 EPREL 数据。'));
       return;
     }
-    filteredAlerts.forEach(a => {
+    const maxShow = Math.max(60, NPD_UI.alertLimit || 60);
+    const shownAlerts = filteredAlerts.slice(0, maxShow);
+    shownAlerts.forEach(a => {
       const st = NPD.alertStates[a.id] || '';
       const sevTxt = a.severity === 'high' ? '高危' : a.severity === 'medium' ? '中危' : '提示';
       const firstModel = a.models && a.models[0];
@@ -1634,6 +1905,13 @@ function renderNpdRadarPane(rootEl, cache){
             }, '忽略'))));
       alertList.append(card);
     });
+    if(filteredAlerts.length > shownAlerts.length){
+      const remain = filteredAlerts.length - shownAlerts.length;
+      alertList.append(h('button', {
+        type: 'button', class: 'btn sm', style: 'margin:8px auto 4px;display:block',
+        onclick: () => { NPD_UI.alertLimit = maxShow + 60; redrawAlerts(); },
+      }, `加载更多预警（剩余 ${nf0.format(remain)} 条）`));
+    }
     alertList.scrollTop = keepScroll;
   };
   redrawAlerts();
@@ -1791,7 +2069,12 @@ function renderNpdParetoFrontierChart(el, platforms, ourGroup, existingChart){
   }
 
   const palette = ['#0150ff', '#e3642f', '#0d9488', '#d99100', '#d86996', '#0b7a35', '#5242b3', '#d63e3e', '#0099c2'];
-  const groups = [...new Set(pts.map(p => p.group || 'other'))].sort((a, b) => (b === ourGroup) - (a === ourGroup) || pts.filter(x => x.group === b).length - pts.filter(x => x.group === a).length);
+  const grpCntMap = new Map();
+  for(let i = 0; i < pts.length; i++){
+    const g = pts[i].group || 'other';
+    grpCntMap.set(g, (grpCntMap.get(g) || 0) + 1);
+  }
+  const groups = [...grpCntMap.keys()].sort((a, b) => (b === ourGroup) - (a === ourGroup) || (grpCntMap.get(b) - grpCntMap.get(a)));
   const topGroups = groups.slice(0, 8);
   const grpColor = g => {
     if(g === ourGroup) return dark ? '#38d9f5' : '#0150ff';
@@ -2936,7 +3219,14 @@ function renderNpdTab(){
       h('button', { type: 'button', class: 'btn sm', onclick: openNpdConfigModal }, '导入 EPREL / 规则')));
 
   const progBanner = NPD_UI.syncing ? h('div', { class: 'npd-panel', style: 'padding:10px 14px;gap:6px' },
-    h('div', { id: 'npdSyncProg', class: 'note' }, NPD_UI.syncText || '正在巡检…'),
+    h('div', { style: 'display:flex;align-items:center;justify-content:space-between;gap:10px' },
+      h('div', { id: 'npdSyncProg', class: 'note' }, NPD_UI.syncText || '正在巡检…'),
+      h('button', {
+        type: 'button', class: 'btn sm ghost',
+        onclick: () => {
+          if(NPD_UI.syncAbortCtrl) NPD_UI.syncAbortCtrl.abort(Object.assign(new Error('已手动取消'), { code: 'OP_CANCELLED', stageName: '巡检同步' }));
+        },
+      }, '取消')),
     h('div', { class: 'npd-progress' }, h('i', { id: 'npdSyncBar', style: `width:${NPD_UI.syncPct}%` }))) : null;
 
   // 全局上市年份筛选条（联动盯盘雷达 / 未上盘新品池 / 辅助新品定义）

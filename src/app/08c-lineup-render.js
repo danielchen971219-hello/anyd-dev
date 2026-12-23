@@ -2213,11 +2213,29 @@ function renderLineupPK(host,lu,mr,matrix){
   }
 }
 
-/* ---------- 全屏演示开关 ---------- */
+/* ---------- 全屏演示开关与视口贴合锁 ---------- */
+function syncLineupViewportLock(){
+  const lv=$('#lineupView');
+  const root=document.documentElement, body=document.body;
+  const activeTab=typeof curActiveTab==='function'?curActiveTab():'';
+  const lock=!!(activeTab==='lineup'&&lv&&!lv.hidden&&LINEUP_VIEW!=='pk'&&lv.querySelector&&lv.querySelector('.lu-board'));
+  if(lv&&lv.classList) lv.classList.toggle('lu-fit-viewport',lock);
+  if(root&&root.classList) root.classList.toggle('lu-fit-lock',lock);
+  if(body&&body.classList) body.classList.toggle('lu-fit-lock',lock);
+  if(root&&root.style){
+    const z=typeof APP_ZOOM!=='undefined'&&Number.isFinite(APP_ZOOM.applied)&&APP_ZOOM.applied>0?APP_ZOOM.applied:1;
+    if(lock&&Math.abs(z-1)>0.001) root.style.setProperty('--lu-lock-h',`calc(100dvh / ${z})`);
+    else root.style.removeProperty('--lu-lock-h');
+  }
+  if(lock&&typeof syncLineupXBar==='function'&&typeof requestAnimationFrame==='function'){
+    requestAnimationFrame(()=>{ if(typeof syncLineupXBar==='function') syncLineupXBar(); });
+  }
+}
 function setLineupPresent(on){
   LINEUP_PRESENT=!!on;
   document.body.classList.toggle('lu-present',LINEUP_PRESENT);
   const el=$('#lineupView'); if(el) el.classList.toggle('present',LINEUP_PRESENT);
+  syncLineupViewportLock();
   if(LINEUP_PRESENT&&LINEUP_PK_CHART&&!LINEUP_PK_CHART.isDisposed()) setTimeout(()=>LINEUP_PK_CHART.resize(),60);
 }
 window.addEventListener('keydown',e=>{
@@ -2799,9 +2817,11 @@ function renderLineupTab(){
     onclick:()=>openLineupCaliberModal(lu,matrix,null),
   },h('i',{class:'lu-cal-fab-ic','aria-hidden':'true'},'?'),h('span',null,'口径')));
   if(typeof applyContentZoom==='function') applyContentZoom('lineup',null,{skipSave:true,announce:false});
+  syncLineupViewportLock();
   if(typeof TAB_DIRTY!=='undefined'){ TAB_DIRTY.lineup=false; TAB_RENDERED.lineup=true; }
   }catch(err){
     console.error('renderLineupTab failed',err);
+    syncLineupViewportLock();
     if(typeof TAB_DIRTY!=='undefined') TAB_DIRTY.lineup=true;
     root.replaceChildren(h('div',{class:'lu-empty compact'},
       h('h3',null,'对阵视图加载遇到异常'),

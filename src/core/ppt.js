@@ -238,11 +238,29 @@ function paragraphXml(p){
 }
 
 function rectShape(id, name, o){
-  const geom = o.round ? `<a:prstGeom prst="roundRect"><a:avLst><a:gd name="adj" fmla="val ${o.adj ?? 4000}"/></a:avLst></a:prstGeom>` : '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>';
+  const geom = o.prst
+    ? (o.prst === 'homePlate'
+      ? `<a:prstGeom prst="homePlate"><a:avLst><a:gd name="adj" fmla="val ${o.adj ?? 14000}"/></a:avLst></a:prstGeom>`
+      : `<a:prstGeom prst="${xmlEsc(o.prst)}"><a:avLst/></a:prstGeom>`)
+    : (o.round ? `<a:prstGeom prst="roundRect"><a:avLst><a:gd name="adj" fmla="val ${o.adj ?? 4000}"/></a:avLst></a:prstGeom>` : '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>');
   const padL = inEmu(o.padX ?? 0.12), padT = inEmu(o.padY ?? 0.08);
   const anchor = o.valign || 't';
   const paras = (o.paragraphs || []).map(paragraphXml).join('') || '<a:p><a:endParaRPr lang="zh-CN"/></a:p>';
   return `<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="${xmlEsc(name)}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="${o.x}" y="${o.y}"/><a:ext cx="${o.w}" cy="${o.h}"/></a:xfrm>${geom}${fillXml(o.fill)}${lineXml(o.stroke, o.strokeW, o.strokeDash)}</p:spPr><p:txBody><a:bodyPr wrap="square" lIns="${padL}" tIns="${padT}" rIns="${padL}" bIns="${padT}" anchor="${anchor}"/><a:lstStyle/>${paras}</p:txBody></p:sp>`;
+}
+
+function lineShape(id, name, o){
+  const x1 = Math.round(o.x1 || 0), y1 = Math.round(o.y1 || 0);
+  const x2 = Math.round(o.x2 || 0), y2 = Math.round(o.y2 || 0);
+  const x = Math.min(x1, x2), y = Math.min(y1, y2);
+  const w = Math.max(1270, Math.abs(x2 - x1)), h = Math.max(1270, Math.abs(y2 - y1));
+  const flipH = x2 < x1 ? ' flipH="1"' : '';
+  const flipV = y2 < y1 ? ' flipV="1"' : '';
+  const lw = Math.round((o.strokeW || 1.5) * 12700);
+  const clr = o.stroke || 'C00000';
+  const dash = o.strokeDash ? `<a:prstDash val="${o.strokeDash}"/>` : '';
+  const tail = o.arrowEnd ? '<a:tailEnd type="triangle" w="med" len="med"/>' : '';
+  return `<p:cxnSp><p:nvCxnSpPr><p:cNvPr id="${id}" name="${xmlEsc(name)}"/><p:cNvCxnSpPr/><p:nvPr/></p:nvCxnSpPr><p:spPr><a:xfrm${flipH}${flipV}><a:off x="${x}" y="${y}"/><a:ext cx="${w}" cy="${h}"/></a:xfrm><a:prstGeom prst="line"><a:avLst/></a:prstGeom><a:ln w="${lw}"><a:solidFill><a:srgbClr val="${clr}"/></a:solidFill>${dash}${tail}</a:ln></p:spPr></p:cxnSp>`;
 }
 
 function picShape(id, name, rId, o){
@@ -275,23 +293,31 @@ function tableShape(id, name, o){
     const tcXml = row.map((val, ci) => {
       const txt = String(val == null ? '—' : val);
       const isLeft = o.leftCols ? o.leftCols.has(ci) : (ci === 0);
-      const align = isLeft ? 'l' : 'r';
-      let color = isHead ? PALETTE.gradDark : PALETTE.tableInk;
-      if(!isHead && (/^[+]/.test(txt) && /(%|pp)$/.test(txt) || txt === '✓ 有')) color = PALETTE.up;
-      else if(!isHead && /^[-−]/.test(txt) && /(%|pp)$/.test(txt)) color = PALETTE.down;
-      else if(!isHead && txt === '–') color = PALETTE.muted;
+      const isCenter = o.centerCols ? o.centerCols.has(ci) : false;
+      const align = isCenter ? 'ctr' : (isLeft ? 'l' : 'r');
+      const customColor = o.cellColors && o.cellColors[ri] && o.cellColors[ri][ci];
+      let color = customColor || (isHead ? (o.headColor || PALETTE.gradDark) : PALETTE.tableInk);
+      if(!customColor && !isHead && (/^[+]/.test(txt) && /(%|pp)$/.test(txt) || txt === '✓ 有')) color = PALETTE.up;
+      else if(!customColor && !isHead && /^[-−]/.test(txt) && /(%|pp)$/.test(txt)) color = PALETTE.down;
+      else if(!customColor && !isHead && txt === '–') color = PALETTE.muted;
       const isGrpRow = !isHead && ci === 0 && /^【.+】$/.test(txt);
-      if(isGrpRow) color = PALETTE.titleBlue;
-      const cellPara = paragraphXml({
-        text: txt,
-        size: isHead ? Math.max(9, fontSize - 0.5) : fontSize,
-        bold: isHead || ci === 0 || txt === '✓ 有' || isGrpRow,
-        color,
+      if(!customColor && isGrpRow) color = PALETTE.titleBlue;
+      const cellLines = txt.split('\n');
+      const paras = cellLines.map((ln, li) => paragraphXml({
+        text: ln,
+        size: isHead ? Math.max(6.5, fontSize - 0.3) : fontSize,
+        bold: isHead || (o.boldFirstCol !== false && ci === 0) || txt === '✓ 有' || isGrpRow,
+        color: (!customColor && !isHead && li > 0 && /^▲/.test(ln)) ? '008037' : ((!customColor && !isHead && li > 0 && /^▼/.test(ln)) ? 'C93333' : color),
         align,
-      });
-      const bClr = PALETTE.border;
-      const botBdr = isHead ? cellBorderXml('lnB', PALETTE.gradDark, 19050) : cellBorderXml('lnB', bClr);
-      return `<a:tc><a:txBody><a:bodyPr wrap="square" lIns="54000" tIns="36000" rIns="54000" bIns="36000" anchor="ctr"/><a:lstStyle/>${cellPara}</a:txBody><a:tcPr anchor="ctr">${cellBorderXml('lnL', bClr)}${cellBorderXml('lnR', bClr)}${cellBorderXml('lnT', bClr)}${botBdr}<a:noFill/></a:tcPr></a:tc>`;
+      })).join('');
+      const bClr = o.borderColor || PALETTE.border;
+      const botBdr = isHead ? cellBorderXml('lnB', o.headBorder || PALETTE.gradDark, o.headBorderW || 19050) : cellBorderXml('lnB', bClr, o.borderW || 6350);
+      const colFillHex = (!isHead && o.colFills) ? (Array.isArray(o.colFills) ? o.colFills[ci] : o.colFills[ci]) : null;
+      const cellFillHex = (o.cellFills && o.cellFills[ri] && o.cellFills[ri][ci]) || (isHead ? o.headFill : colFillHex) || ((!isHead && o.zebraFill && ri % 2 === 0) ? o.zebraFill : null);
+      const fillNode = cellFillHex ? `<a:solidFill><a:srgbClr val="${String(cellFillHex).replace(/^#/,'').toUpperCase()}"/></a:solidFill>` : '<a:noFill/>';
+      const padH = o.cellPadX != null ? o.cellPadX : 54000;
+      const padV = o.cellPadY != null ? o.cellPadY : 36000;
+      return `<a:tc><a:txBody><a:bodyPr wrap="square" lIns="${padH}" tIns="${padV}" rIns="${padH}" bIns="${padV}" anchor="ctr"/><a:lstStyle/>${paras}</a:txBody><a:tcPr anchor="ctr">${cellBorderXml('lnL', bClr, o.borderW || 6350)}${cellBorderXml('lnR', bClr, o.borderW || 6350)}${cellBorderXml('lnT', bClr, o.borderW || 6350)}${botBdr}${fillNode}</a:tcPr></a:tc>`;
     }).join('');
     return `<a:tr h="${rh}">${tcXml}</a:tr>`;
   }).join('');
@@ -398,6 +424,7 @@ function makeSlideBuilder(mediaList){
   const rels = [];
   const attachHelpers = target => ({
     addRect(name, o){ target.push(rectShape(nextId++, name, o)); },
+    addLine(name, o){ target.push(lineShape(nextId++, name, o)); },
     addTable(name, o){ const xml = tableShape(nextId++, name, o); if(xml) target.push(xml); },
     addImage(name, dataUrl, box){
       const img = decodeDataUrl(dataUrl);
@@ -2845,7 +2872,409 @@ function buildNpdPortfolioPptxBlob(portfolio){
   return { blob: new Blob([res.bytes], { type: PPTX_MIME }), slides: res.slides, images: res.images };
 }
 
-const api = {PPTX_MIME, planLineupSlides, buildReportPptxBytes, buildReportPptxBlob, buildStrategyPptxBytes, buildStrategyPptxBlob, buildLineupPptxBytes, buildLineupPptxBlob, buildOverviewPptxBytes, buildOverviewPptxBlob, buildNpdConceptPptxBytes, buildNpdConceptPptxBlob, buildBoardPptxBytes, buildBoardPptxBlob, buildNpdPortfolioPptxBytes, buildNpdPortfolioPptxBlob};
+/* ============================== 5.4.1：规划页多页 16:9 原生可编辑 PPTX ============================== */
+const planHex = (c, fb) => {
+  const s = String(c || fb || 'FFFFFF').trim().replace(/^#/, '').toUpperCase();
+  return /^[0-9A-F]{6}$/.test(s) ? s : (String(fb || 'FFFFFF').replace(/^#/, '').toUpperCase());
+};
+const planClamp = (v, lo, hi) => Math.max(lo, Math.min(hi, Number(v) || 0));
+const planPxX = px => Math.round((Math.max(0, Math.min(1280, Number(px) || 0)) / 1280) * SLIDE_W);
+const planPxY = px => Math.round((Math.max(0, Math.min(720, Number(px) || 0)) / 720) * SLIDE_H);
+const planPxW = px => Math.max(12000, Math.round((Math.max(0, Math.min(1280, Number(px) || 0)) / 1280) * SLIDE_W));
+const planPxH = px => Math.max(12000, Math.round((Math.max(0, Math.min(720, Number(px) || 0)) / 720) * SLIDE_H));
+
+function addPlanHeaderBar(sb, x, y, w, text, bgHex){
+  if(!text) return 0;
+  const hh = 24;
+  sb.addRect('PlanColHd', {
+    x: planPxX(x), y: planPxY(y), w: planPxW(w), h: planPxH(hh),
+    fill: planHex(bgHex, '1E4E79'), padX: 0.03, padY: 0.01, valign: 'ctr',
+    paragraphs: [{ text: String(text), size: 9.5, bold: true, color: 'FFFFFF', align: 'ctr' }],
+  });
+  return hh;
+}
+
+function buildPlanDeckPptxBytes(deck, opt){
+  const o = opt || {};
+  const appVer = o.appVer || (deck && deck.appVer) || '5.4.0';
+  const slidesSrc = (deck && Array.isArray(deck.slides) && deck.slides.length) ? deck.slides : [];
+  const brandColor = planHex(deck && deck.brandColor, '0057A8');
+  const brandText = (deck && deck.brandText) || 'Haier';
+  const brandLogo = (deck && deck.brandLogo) || '';
+  const deckTitle = (slidesSrc[0] && slidesSrc[0].title) || 'AnyD 规划汇报';
+  const mediaList = [];
+  const slides = [];
+
+  for(let si = 0; si < slidesSrc.length; si++){
+    const sl = slidesSrc[si];
+    const sb = makeSlideBuilder(mediaList);
+    // 白底
+    sb.addRect('PlanBg', { x: 0, y: 0, w: SLIDE_W, h: SLIDE_H, fill: 'FFFFFF', padX: 0, padY: 0 });
+    // 海尔蓝斜切顶栏 + 市场目标横条
+    if(sl.showChrome !== false){
+      sb.addRect('PlanBanner', {
+        x: 0, y: 0, w: planPxW(1068), h: planPxH(62), prst: 'homePlate', adj: 14500,
+        fill: brandColor, padX: 0.28, padY: 0.05, valign: 'ctr',
+        paragraphs: [{ text: String(sl.title || ''), size: 22, bold: true, color: 'FFFFFF', align: 'l' }],
+      });
+      if(brandLogo && /^data:image\//.test(brandLogo)){
+        sb.addImage('PlanLogo', brandLogo, { x: planPxX(1110), y: planPxY(10), w: planPxW(154), h: planPxH(42), dedup: true });
+      }else{
+        sb.addRect('PlanBrandTxt', {
+          x: planPxX(1108), y: planPxY(8), w: planPxW(158), h: planPxH(46),
+          fill: null, padX: 0.02, padY: 0.01, valign: 'ctr',
+          paragraphs: [{ text: brandText, size: 24, bold: true, color: brandColor, align: 'r' }],
+        });
+      }
+      if(sl.targetBar){
+        sb.addRect('PlanTargetBar', {
+          x: planPxX(10), y: planPxY(66), w: planPxW(1260), h: planPxH(30),
+          fill: 'FFFFFF', stroke: '475569', strokeW: 1.0, padX: 0.14, padY: 0.02, valign: 'ctr',
+          paragraphs: [{ text: `□ ${sl.targetBar}`, size: 11.5, bold: true, color: '0F172A', align: 'l' }],
+        });
+      }
+    }
+
+    const els = Array.isArray(sl.elements) ? sl.elements : [];
+    for(let ei = 0; ei < els.length; ei++){
+      const el = els[ei];
+      if(!el) continue;
+      const d = el.data || {};
+      const x = planClamp(el.x, 0, 1268), y = planClamp(el.y, 0, 708);
+      const w = planClamp(el.w, 16, 1280 - x), h = planClamp(el.h, 14, 720 - y);
+
+      if(el.type === 'arrow'){
+        sb.addLine(`PlanArrow_${ei}`, {
+          x1: planPxX(d.x1 != null ? d.x1 : x), y1: planPxY(d.y1 != null ? d.y1 : y),
+          x2: planPxX(d.x2 != null ? d.x2 : x + w), y2: planPxY(d.y2 != null ? d.y2 : y + h),
+          stroke: planHex(d.color, 'C00000'), strokeW: d.strokeW || 1.6,
+          strokeDash: d.dash || '', arrowEnd: !!d.arrowEnd,
+        });
+        continue;
+      }
+
+      if(el.type === 'callout_box'){
+        const bg = (d.bg && d.bg !== 'transparent') ? planHex(d.bg, 'FFFFFF') : null;
+        const pos = d.labelPos === 'top-left' ? 't' : 'ctr';
+        const aln = d.labelPos === 'top-left' ? 'l' : 'ctr';
+        sb.addRect(`PlanCallout_${ei}`, {
+          x: planPxX(x), y: planPxY(y), w: planPxW(w), h: planPxH(h),
+          fill: bg, stroke: planHex(d.border, 'C00000'), strokeW: d.strokeW || 1.6, strokeDash: d.dash || 'dashDot',
+          padX: 0.05, padY: 0.04, valign: pos,
+          paragraphs: d.label ? [{ text: String(d.label), size: d.fontSize || 11, bold: true, color: planHex(d.color, 'C00000'), align: aln }] : [],
+        });
+        continue;
+      }
+
+      if(el.type === 'badge'){
+        const sz = 20;
+        sb.addRect(`PlanBadgeDot_${ei}`, {
+          x: planPxX(x), y: planPxY(y), w: planPxW(sz), h: planPxH(sz), prst: 'ellipse',
+          fill: planHex(d.color, 'ED7D31'), padX: 0, padY: 0, valign: 'ctr',
+          paragraphs: [{ text: String(d.num || '1'), size: 10, bold: true, color: 'FFFFFF', align: 'ctr' }],
+        });
+        if(d.label && w > sz + 8){
+          sb.addRect(`PlanBadgeTxt_${ei}`, {
+            x: planPxX(x + sz + 4), y: planPxY(y - 2), w: planPxW(w - sz - 4), h: planPxH(Math.max(sz + 4, h)),
+            fill: null, padX: 0.02, padY: 0, valign: 't',
+            paragraphs: String(d.label).split('\n').map(ln => ({ text: ln, size: d.fontSize || 9.5, bold: true, color: planHex(d.textColor, '0057A8'), align: 'l' })),
+          });
+        }
+        continue;
+      }
+
+      if(el.type === 'image'){
+        if(d.src && /^data:image\//.test(d.src)){
+          sb.addImage(`PlanImg_${ei}`, d.src, { x: planPxX(x), y: planPxY(y), w: planPxW(w), h: planPxH(h), stroke: planHex(d.border, 'CBD5E1'), strokeW: 0.5, dedup: true });
+        }else{
+          sb.addRect(`PlanImgPh_${ei}`, {
+            x: planPxX(x), y: planPxY(y), w: planPxW(w), h: planPxH(h),
+            fill: 'F8FAFC', stroke: 'CBD5E1', strokeW: 0.75, strokeDash: 'dash', valign: 'ctr',
+            paragraphs: [{ text: d.caption || '图片占位', size: 9, color: '64748B', align: 'ctr' }],
+          });
+        }
+        continue;
+      }
+
+      if(el.type === 'persona'){
+        const hh = addPlanHeaderBar(sb, x, y, w, d.header || '用户', d.headerColor);
+        const blocks = Array.isArray(d.blocks) && d.blocks.length ? d.blocks : [];
+        let cy = y + hh + 2;
+        const availH = Math.max(40, h - hh - 2);
+        const totalSpan = blocks.reduce((s, b) => s + (Number(b.bandSpan) || 0), 0);
+        blocks.forEach((blk, bi) => {
+          const frac = totalSpan > 0 ? (Number(blk.bandSpan) || 1) / totalSpan : (blk.ratio || (1 / blocks.length));
+          const bh = Math.round(availH * frac) - 2;
+          const barW = 24;
+          sb.addRect(`PlanPerLbl_${ei}_${bi}`, {
+            x: planPxX(x), y: planPxY(cy), w: planPxW(barW), h: planPxH(bh),
+            fill: 'F0F6FC', stroke: '94A3B8', strokeW: 0.6, padX: 0.01, padY: 0.02, valign: 'ctr',
+            paragraphs: String(blk.title || '').split('').map(ch => ({ text: ch, size: 9.5, bold: true, color: '0057A8', align: 'ctr' })),
+          });
+          const paras = [];
+          if(blk.sub) paras.push({ text: blk.sub, size: 7.5, bold: true, color: '0057A8', spaceAfter: 2 });
+          String(blk.body || '').split('\n').forEach(ln => {
+            if(ln.trim()) paras.push({ text: ln, size: 7, color: '1E293B', lineHeight: 1.15 });
+          });
+          sb.addRect(`PlanPerBody_${ei}_${bi}`, {
+            x: planPxX(x + barW + 2), y: planPxY(cy), w: planPxW(w - barW - 2), h: planPxH(bh),
+            fill: 'FFFFFF', stroke: 'CBD5E1', strokeW: 0.6, padX: 0.04, padY: 0.04, valign: 't',
+            paragraphs: paras,
+          });
+          cy += bh + 4;
+        });
+        continue;
+      }
+
+      if(el.type === 'share_table'){
+        const hh = addPlanHeaderBar(sb, x, y, w, d.header || '份额', d.headerColor);
+        const mx = d.matrix || { groups: [], groupTotals: [], rows: [] };
+        const grps = mx.groups || [];
+        const tRows = [['价位', '结构', ...grps.map((g, gi) => `${g}\n${(mx.groupTotals && mx.groupTotals[gi] ? mx.groupTotals[gi].sharePct : 0)}%`)]];
+        (mx.rows || []).forEach(r => {
+          const sPp = r.structPp ? `\n${r.structPp > 0 ? '▲' : '▼'}${Math.abs(r.structPp)}%` : '';
+          const cells = (r.cells || []).map(c => `${c.sharePct}%${c.pp ? `\n${c.pp > 0 ? '▲' : '▼'}${Math.abs(c.pp)}%` : ''}`);
+          tRows.push([`${r.label}\n${r.bandTotalText || `${r.volK}K`}`, `${r.structPct}%${sPp}`, ...cells]);
+        });
+        const colW = [Math.round(planPxW(w) * 0.24)];
+        const remW = planPxW(w) - colW[0];
+        const eq = Math.floor(remW / (1 + grps.length));
+        for(let c = 0; c < 1 + grps.length; c++) colW.push(eq);
+        const bodyH = Math.max(0.45, ((h - hh - 4) / 96 - 0.44) / Math.max(1, tRows.length - 1));
+        sb.addTable(`PlanShareTbl_${ei}`, {
+          x: planPxX(x), y: planPxY(y + hh + 2), w: planPxW(w), h: planPxH(h - hh - 2),
+          colWidths: colW, rows: tRows, fontSize: 7.2, headerH: 0.42, rowH: bodyH,
+          centerCols: new Set(Array.from({ length: tRows[0].length }, (_, k) => k)),
+          headFill: 'E2E8F0', headColor: '0F172A', headBorder: '64748B', headBorderW: 9525,
+          colFills: { 2: 'FBE5D6' }, borderColor: 'CBD5E1', cellPadX: 20000, cellPadY: 16000,
+        });
+        continue;
+      }
+
+      if(el.type === 'product_lane'){
+        const hh = addPlanHeaderBar(sb, x, y, w, d.header || '产品', d.headerColor);
+        const lanes = Array.isArray(d.lanes) && d.lanes.length ? d.lanes : [];
+        const bands = Array.isArray(d.bands) && d.bands.length ? d.bands : [{ idx: 0, label: '' }];
+        const nLanes = Math.max(1, lanes.length);
+        const laneW = w / nLanes;
+        const bodyY = y + hh + 2;
+        const bodyH = Math.max(40, h - hh - 2);
+        const bandH = bodyH / Math.max(1, bands.length);
+
+        // 画档位参考淡横线
+        for(let bi = 1; bi < bands.length; bi++){
+          sb.addLine(`PlanLaneGrid_${ei}_${bi}`, {
+            x1: planPxX(x), y1: planPxY(bodyY + bi * bandH), x2: planPxX(x + w), y2: planPxY(bodyY + bi * bandH),
+            stroke: 'CBD5E1', strokeW: 0.6, strokeDash: 'dash',
+          });
+        }
+        lanes.forEach((ln, li) => {
+          const lx = x + li * laneW;
+          let topOff = 0;
+          if(ln.label){
+            sb.addRect(`PlanLaneLbl_${ei}_${li}`, {
+              x: planPxX(lx + 2), y: planPxY(bodyY), w: planPxW(laneW - 4), h: planPxH(18),
+              fill: null, padX: 0, padY: 0, valign: 'ctr',
+              paragraphs: [{ text: ln.label, size: 8.5, bold: true, color: '0057A8', align: 'ctr' }],
+            });
+            topOff = 18;
+          }
+          const availBandH = (bodyH - topOff) / Math.max(1, bands.length);
+          (ln.byBand || []).forEach((cards, bi) => {
+            if(!Array.isArray(cards) || !cards.length) return;
+            const slotH = availBandH / cards.length;
+            cards.forEach((c, ci) => {
+              const cy = bodyY + topOff + bi * availBandH + ci * slotH + 2;
+              const ch = Math.max(24, slotH - 4);
+              const imgW = Math.min(28, Math.round(laneW * 0.24));
+              if(c.image && /^data:image\//.test(c.image)){
+                sb.addImage(`PlanCardImg_${ei}_${li}_${bi}_${ci}`, c.image, { x: planPxX(lx + 3), y: planPxY(cy), w: planPxW(imgW), h: planPxH(ch - 2), dedup: true });
+              }else{
+                sb.addRect(`PlanCardWf_${ei}_${li}_${bi}_${ci}`, {
+                  x: planPxX(lx + 4), y: planPxY(cy + 2), w: planPxW(imgW - 2), h: planPxH(Math.max(14, ch - 6)),
+                  fill: 'E2E8F0', stroke: '94A3B8', strokeW: 0.4, padX: 0, padY: 0,
+                });
+              }
+              const txtParas = [
+                { text: c.model || '', size: 6.4, bold: true, color: '0F172A' },
+                ...(c.vol || c.eec ? [{ text: `${c.eec ? c.eec + '/' : ''}${c.vol ? c.vol + 'L' : ''}`, size: 6, color: '047857', bold: true }] : []),
+                ...(c.asp ? [{ text: `ASP:${c.asp}€`, size: 6, color: '0057A8', bold: true }] : []),
+                ...(c.unitsText ? [{ text: `Units:${c.unitsText}`, size: 5.8, color: 'C2410C' }] : []),
+              ];
+              sb.addRect(`PlanCardTxt_${ei}_${li}_${bi}_${ci}`, {
+                x: planPxX(lx + imgW + 5), y: planPxY(cy), w: planPxW(Math.max(20, laneW - imgW - 8)), h: planPxH(ch),
+                fill: null, padX: 0.01, padY: 0, valign: 'ctr', paragraphs: txtParas,
+              });
+            });
+          });
+        });
+        continue;
+      }
+
+      if(el.type === 'conclusion' && Array.isArray(d.rows) && d.rows.length){
+        const hh = addPlanHeaderBar(sb, x, y, w, d.header || '对标结论', d.headerColor);
+        const subH = 22;
+        const bodyY = y + hh + 2 + subH;
+        const bandH = (h - hh - 2 - subH) / Math.max(1, d.rows.length);
+        sb.addRect(`PlanConcSub_${ei}`, {
+          x: planPxX(x), y: planPxY(y + hh + 2), w: planPxW(w), h: planPxH(subH),
+          fill: 'F8FAFC', stroke: 'CBD5E1', strokeW: 0.5, padX: 0, padY: 0, valign: 'ctr',
+          paragraphs: [{ text: d.subHeader || '分档差距', size: 7.5, bold: true, color: '475569', align: 'ctr' }],
+        });
+        const toneClr = { high: 'C00000', warn: 'B45309', ok: '0A7A3E', muted: '64748B' };
+        d.rows.forEach((row, bi) => {
+          sb.addRect(`PlanConcBand_${ei}_${bi}`, {
+            x: planPxX(x), y: planPxY(bodyY + bi * bandH), w: planPxW(w), h: planPxH(bandH),
+            fill: 'FFFFFF', stroke: 'CBD5E1', strokeW: 0.5, strokeDash: 'dash',
+            padX: 0.03, padY: 0.02, valign: 'ctr',
+            paragraphs: String(row.text || '').split('\n').map(ln => ({
+              text: ln || ' ', size: d.fontSize || 7.2, bold: row.tone === 'high' || row.tone === 'ok',
+              color: toneClr[row.tone] || planHex(d.color, 'C00000'), align: 'ctr', lineHeight: 1.15,
+            })),
+          });
+        });
+        continue;
+      }
+
+      if(el.type === 'future_lane'){
+        const hh = addPlanHeaderBar(sb, x, y, w, d.header || '27 年阵容', d.headerColor);
+        if(Array.isArray(d.byBand) && d.byBand.length){
+          const subH = 22;
+          const bodyY = y + hh + 2 + subH;
+          const bandH = (h - hh - 2 - subH) / Math.max(1, d.byBand.length);
+          sb.addRect(`PlanFutSub_${ei}`, {
+            x: planPxX(x), y: planPxY(y + hh + 2), w: planPxW(w), h: planPxH(subH),
+            fill: 'F8FAFC', stroke: 'CBD5E1', strokeW: 0.5, padX: 0, padY: 0, valign: 'ctr',
+            paragraphs: [{ text: d.subHeader || '分档规划', size: 7.5, bold: true, color: '0057A8', align: 'ctr' }],
+          });
+          d.byBand.forEach((bandCards, bi) => {
+            const by = bodyY + bi * bandH;
+            if(bi > 0){
+              sb.addLine(`PlanFutGrid_${ei}_${bi}`, {
+                x1: planPxX(x), y1: planPxY(by), x2: planPxX(x + w), y2: planPxY(by),
+                stroke: 'CBD5E1', strokeW: 0.6, strokeDash: 'dash',
+              });
+            }
+            const list = Array.isArray(bandCards) ? bandCards : [];
+            const slotH = list.length ? (bandH - 4) / list.length : bandH;
+            list.forEach((c, ci) => {
+              const cy = by + 2 + ci * slotH;
+              const ch = Math.max(22, slotH - 3);
+              const imgW = 28;
+              if(c.image && /^data:image\//.test(c.image)){
+                sb.addImage(`PlanFutImg_${ei}_${bi}_${ci}`, c.image, { x: planPxX(x + 4), y: planPxY(cy + 2), w: planPxW(imgW), h: planPxH(Math.max(16, ch - 4)), dedup: true });
+              }else{
+                sb.addRect(`PlanFutWf_${ei}_${bi}_${ci}`, {
+                  x: planPxX(x + 4), y: planPxY(cy + 2), w: planPxW(imgW - 2), h: planPxH(Math.max(16, ch - 4)),
+                  fill: 'DBEAFE', stroke: '64748B', strokeW: 0.4, padX: 0, padY: 0,
+                });
+              }
+              const paras = [
+                { text: `${c.model || ''} ${c.price || ''}`.trim(), size: 6.8, bold: true, color: '0F172A' },
+                ...(c.specs ? [{ text: String(c.specs).replace(/\n/g, ' '), size: 5.8, color: '334155' }] : []),
+                ...(c.hrDate ? [{ text: `HR：${c.hrDate}`, size: 5.8, bold: true, color: '15803D' }] : []),
+              ];
+              sb.addRect(`PlanFutTxt_${ei}_${bi}_${ci}`, {
+                x: planPxX(x + imgW + 6), y: planPxY(cy), w: planPxW(Math.max(30, w - imgW - 10)), h: planPxH(ch),
+                fill: null, padX: 0.01, padY: 0, valign: 'ctr', paragraphs: paras,
+              });
+            });
+          });
+          continue;
+        }
+        const cards = Array.isArray(d.cards) ? d.cards : [];
+        const bodyY = y + hh + 6;
+        const slotH = cards.length ? (h - hh - 12) / cards.length : 80;
+        cards.forEach((c, ci) => {
+          const cy = bodyY + ci * slotH + 4;
+          const ch = Math.max(40, slotH - 10);
+          const imgW = 36;
+          if(c.image && /^data:image\//.test(c.image)){
+            sb.addImage(`PlanFutImg_${ei}_${ci}`, c.image, { x: planPxX(x + 4), y: planPxY(cy + 14), w: planPxW(imgW), h: planPxH(Math.max(26, ch - 18)), dedup: true });
+          }else{
+            sb.addRect(`PlanFutWf_${ei}_${ci}`, {
+              x: planPxX(x + 6), y: planPxY(cy + 18), w: planPxW(imgW - 4), h: planPxH(Math.max(24, ch - 22)),
+              fill: 'CBD5E1', stroke: '64748B', strokeW: 0.5, padX: 0, padY: 0,
+            });
+          }
+          const paras = [
+            { text: `${c.model || ''}  ${c.price || ''}`.trim(), size: 7, bold: true, color: '0F172A' },
+            ...String(c.specs || '').split('\n').map(ln => ({ text: ln, size: 6.2, color: '334155' })),
+            ...(c.hrDate ? [{ text: `HR：${c.hrDate}`, size: 6.2, bold: true, color: '15803D' }] : []),
+          ];
+          sb.addRect(`PlanFutTxt_${ei}_${ci}`, {
+            x: planPxX(x + imgW + 8), y: planPxY(cy + 10), w: planPxW(Math.max(30, w - imgW - 12)), h: planPxH(ch - 10),
+            fill: null, padX: 0.02, padY: 0, valign: 't', paragraphs: paras,
+          });
+        });
+        continue;
+      }
+
+      if(el.type === 'profit_table'){
+        const colsMeta = (typeof root !== 'undefined' && root.AnyDPlan && root.AnyDPlan.PROFIT_COLS) ? root.AnyDPlan.PROFIT_COLS : [];
+        const headRow = colsMeta.length
+          ? colsMeta.map(c => c.label)
+          : ['平台', '型号', '产地', '销量', '收入(万欧)', '材料成本', '材料毛利率', '制造费率', '全流程利润率', '环节费率', '环节目标', '零售价', '单台成本', '实际NSV', '目标NSV', '目标成本', '目标毛利', '目标利润率'];
+        const rows = Array.isArray(d.rows) ? d.rows : [];
+        const tRows = [headRow];
+        let prevPlat = '';
+        rows.forEach(r => {
+          const plat = r.platform === prevPlat ? '' : (r.platform || '');
+          if(r.platform) prevPlat = r.platform;
+          tRows.push([
+            plat, r.model || '', r.origin || '', String(r.units ?? ''),
+            String(r.revWan ?? ''), String(r.matCostWan ?? ''), `${r.matMarginPct ?? ''}%`,
+            `${r.mfgRate ?? ''}%`, `${r.fullProfitPct ?? ''}%`, `${r.channelRate ?? ''}%`,
+            `${r.channelRateTarget ?? ''}%`, String(r.retailPrice ?? ''), String(r.unitCost ?? ''),
+            String(r.actualNsv ?? ''), String(r.targetNsv ?? ''), String(r.targetCost ?? ''),
+            `${r.targetMargin ?? ''}%`, `${r.targetProfitRate ?? ''}%`,
+          ]);
+        });
+        const totalW = planPxW(w);
+        const colW = colsMeta.length ? colsMeta.map(c => Math.round((c.w / colsMeta.reduce((s, x) => s + x.w, 0)) * totalW)) : null;
+        const bodyH = Math.max(0.24, Math.min(0.42, ((h / 96) - 0.36) / Math.max(1, tRows.length - 1)));
+        const colFills = { 5: 'FCE4D6', 7: 'FCE4D6', 8: 'FCE4D6', 11: 'FCE4D6' };
+        sb.addTable(`PlanProfitTbl_${ei}`, {
+          x: planPxX(x), y: planPxY(y), w: totalW, h: planPxH(h),
+          colWidths: colW, rows: tRows, fontSize: 6.8, headerH: 0.34, rowH: bodyH,
+          leftCols: new Set([0, 1]), centerCols: new Set([2]),
+          headFill: 'FCE4D6', headColor: '0F172A', headBorder: '334155', headBorderW: 9525,
+          colFills, borderColor: '94A3B8', borderW: 6350, cellPadX: 16000, cellPadY: 12000,
+        });
+        continue;
+      }
+
+      // 通用文本/对标结论/问题需求框
+      const hh = addPlanHeaderBar(sb, x, y, w, d.header || '', d.headerColor);
+      const bodyTop = y + hh + (hh ? 2 : 0);
+      const bodyH = Math.max(14, h - hh - (hh ? 2 : 0));
+      const paras = [];
+      if(el.type === 'issue_box' && d.jumpLabel){
+        paras.push({ text: `↗ ${d.jumpLabel}`, size: 8.5, bold: true, color: '0057A8', spaceAfter: 6 });
+      }
+      String(d.text || '').split('\n').forEach(ln => {
+        paras.push({ text: ln || ' ', size: d.fontSize || 10, bold: !!d.bold, color: planHex(d.color, '0F172A'), align: d.align || 'l', lineHeight: 1.25 });
+      });
+      sb.addRect(`PlanBox_${ei}`, {
+        x: planPxX(x), y: planPxY(bodyTop), w: planPxW(w), h: planPxH(bodyH),
+        fill: (d.bg && d.bg !== 'transparent') ? planHex(d.bg, 'FFFFFF') : null,
+        stroke: (d.border && d.border !== 'transparent') ? planHex(d.border, 'CBD5E1') : null,
+        strokeW: d.strokeW || 0.75, strokeDash: d.dash || '',
+        padX: 0.06, padY: 0.05, valign: 't', paragraphs: paras,
+      });
+    }
+
+    slides.push(sb.render());
+  }
+  return packagePptxSlides(slides, mediaList, deckTitle, appVer);
+}
+
+function buildPlanDeckPptxBlob(deck, opt){
+  const res = buildPlanDeckPptxBytes(deck, opt);
+  return { blob: new Blob([res.bytes], { type: PPTX_MIME }), slides: res.slides, images: res.images };
+}
+
+const api = {PPTX_MIME, planLineupSlides, buildReportPptxBytes, buildReportPptxBlob, buildStrategyPptxBytes, buildStrategyPptxBlob, buildLineupPptxBytes, buildLineupPptxBlob, buildOverviewPptxBytes, buildOverviewPptxBlob, buildNpdConceptPptxBytes, buildNpdConceptPptxBlob, buildBoardPptxBytes, buildBoardPptxBlob, buildNpdPortfolioPptxBytes, buildNpdPortfolioPptxBlob, buildPlanDeckPptxBytes, buildPlanDeckPptxBlob};
 if(typeof module !== 'undefined' && module.exports) module.exports = api;
 else root.AnyDPPT = api;
 })(globalThis);

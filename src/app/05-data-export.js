@@ -4,29 +4,114 @@
 /* 前台长操作共享进度面板；嵌套导出不能提前关闭父操作。百分比只来自实际完成数。 */
 const OPERATIONS=[];
 let LEGACY_OPERATION=null,OPERATION_CLOCK=null;
+function opActiveMs(op){
+ if(!op)return 0;
+ const base=Number.isFinite(op.activeMs)?op.activeMs:0;
+ const start=Number.isFinite(op.resumedAt)?op.resumedAt:(op.started||performance.now());
+ return op.paused?base:Math.max(0,base+(performance.now()-start));
+}
+function opAbortError(op,reason){
+ const isTimeout=reason==='timeout';
+ const stageName=(op&&op.stages&&op.stages[op.stage])||'当前步骤';
+ const elapsed=Math.round(opActiveMs(op)/1000);
+ const err=new Error(isTimeout?`在「${stageName}」阶段耗时超过 ${Math.max(1,Math.round((op.timeoutMs||300000)/60000))} 分钟，已自动退出后续步骤并保留原有数据`:`已取消「${stageName}」`);
+ err.code=isTimeout?'OP_TIMEOUT':'OP_CANCELLED';
+ err.stageIndex=op?op.stage:0;
+ err.stageName=stageName;
+ err.detail=op?(op.detail||''):'';
+ err.elapsedMs=elapsed*1000;
+ return err;
+}
 function operationView(){
  const top=OPERATIONS.at(-1)||LEGACY_OPERATION,op=top?.suspended?null:top,box=$('#loading');if(!box)return;
+ if(top&&top.timeoutMs>0&&!top.paused&&!top.aborted&&opActiveMs(top)>=top.timeoutMs){
+  top.abort?.('timeout');
+  return;
+ }
  box.hidden=!op;document.body.toggleAttribute('data-operation-busy',!!op);
  if(!op){clearInterval(OPERATION_CLOCK);OPERATION_CLOCK=null;return;}
  if($('#loadingTitle').textContent!==op.title)$('#loadingTitle').textContent=op.title;const detail=op.detail||'正在处理…';if($('#loadingText').textContent!==detail)$('#loadingText').textContent=detail;
- const seconds=Math.floor((performance.now()-op.started)/1000);$('#loadingElapsed').textContent='已用 '+(seconds<60?seconds+' 秒':Math.floor(seconds/60)+' 分 '+seconds%60+' 秒');
- $('#loadingHint').textContent=seconds>=10?'这一步耗时较长，请保持页面打开；完成后会显示结果。':'正在处理，请稍候。';
+ const seconds=Math.floor(opActiveMs(op)/1000);$('#loadingElapsed').textContent='已用 '+(seconds<60?seconds+' 秒':Math.floor(seconds/60)+' 分 '+seconds%60+' 秒');
+ $('#loadingHint').textContent=op.timeoutMs>0&&seconds>=15
+  ?`若单次流程累计超过 ${Math.max(1,Math.round(op.timeoutMs/60000))} 分钟将自动退出并保留原数据，也可随时点击下方取消。`
+  :(seconds>=10?'这一步耗时较长，请保持页面打开；完成后会显示结果。':'正在处理，请稍候。');
+ const actBox=$('#loadingActions'),cancelBtn=$('#btnCancelOperation');
+ if(actBox&&cancelBtn){
+  actBox.hidden=!op.cancellable;
+  cancelBtn.disabled=!!op.aborted;
+  const lbl=op.cancelLabel||'取消操作';
+  if(cancelBtn.textContent!==lbl)cancelBtn.textContent=lbl;
+  cancelBtn.onclick=op.cancellable?()=>{if(!op.aborted)op.abort?.('user');}:null;
+ }
  const measured=Number.isFinite(op.total)&&op.total>0,progress=$('#loadingProgress');
  progress.classList.toggle('indeterminate',!measured);progress.setAttribute('aria-valuetext',measured?`已完成 ${op.completed} / ${op.total} ${op.unit||'项'}`:'正在处理，完成比例暂不可测');
  if(measured){progress.setAttribute('aria-valuenow',Math.round(op.completed/op.total*100));$('#loadingFill').style.width=(op.completed/op.total*100)+'%';}else{progress.removeAttribute('aria-valuenow');$('#loadingFill').style.width='';}
  $('#loadingCount').textContent=measured?`已完成 ${op.completed} / ${op.total} ${op.unit||'项'}`:'处理中';
  $('#loadingStages').replaceChildren(...op.stages.map((name,i)=>h('li',{'data-state':i<op.stage?'done':i===op.stage?'current':'pending','aria-current':i===op.stage?'step':null},h('span',{'aria-hidden':'true'},i<op.stage?'✓':i+1),name)));
- if(!OPERATION_CLOCK)OPERATION_CLOCK=setInterval(operationView,1000);
+ if(!OPERATION_CLOCK)OPERATION_CLOCK=setInterval(operationView,500);
 }
 function operationStage(index,detail,counts){const op=OPERATIONS.at(-1)||LEGACY_OPERATION;if(!op)return;op.stage=index;op.detail=detail;op.completed=null;op.total=null;if(counts)Object.assign(op,counts);operationView();}
-async function withOperation(title,stages,fn){
+async function withOperation(title,stages,fn,opts){
  if(!OPERATIONS.length)LEGACY_OPERATION=null;
- const op={title,stages,stage:0,detail:stages[0]+'…',started:performance.now()},previous=document.activeElement;
- OPERATIONS.push(op);operationView();$('#loading').focus({preventScroll:true});
- try{await tick();return await fn();}
- finally{const i=OPERATIONS.indexOf(op);if(i>=0)OPERATIONS.splice(i,1);operationView();if(!OPERATIONS.length&&previous?.isConnected&&document.activeElement===$('#loading'))previous.focus({preventScroll:true});}
+ opts=opts||{};
+ const now=performance.now();
+ const ctrl=typeof AbortController==='function'?new AbortController():{signal:{aborted:false,reason:null,addEventListener(){},removeEventListener(){}},abort(r){this.signal.aborted=true;this.signal.reason=r;}};
+ let rejectAbort=null,watchdog=0;
+ const abortPromise=new Promise((_,rej)=>{rejectAbort=rej;});
+ abortPromise.catch(()=>{});
+ const op={
+  title,stages,stage:0,detail:stages[0]+'…',started:now,activeMs:0,resumedAt:now,paused:false,
+  timeoutMs:Number.isFinite(opts.timeoutMs)&&opts.timeoutMs>0?opts.timeoutMs:0,
+  cancellable:!!opts.cancellable,cancelLabel:opts.cancelLabel||'取消导入',aborted:false,
+  abort(reason){
+   if(op.aborted)return;
+   op.aborted=true;
+   const err=opAbortError(op,reason);
+   try{ctrl.abort(err);}catch{}
+   if(typeof opts.onAbort==='function'){try{opts.onAbort(err,op);}catch{}}
+   if(rejectAbort)rejectAbort(err);
+  },
+ };
+ const checkAborted=()=>{if(ctrl.signal.aborted)throw ctrl.signal.reason||opAbortError(op,'user');};
+ const armWatchdog=()=>{
+  clearTimeout(watchdog);watchdog=0;
+  if(!op.timeoutMs||op.paused||op.aborted)return;
+  const remain=Math.max(10,op.timeoutMs-opActiveMs(op));
+  watchdog=setTimeout(()=>{if(!op.paused&&!op.aborted&&opActiveMs(op)>=op.timeoutMs)op.abort('timeout');else armWatchdog();},remain);
+ };
+ op._armWatchdog=armWatchdog;
+ const previous=document.activeElement;
+ OPERATIONS.push(op);operationView();armWatchdog();$('#loading').focus({preventScroll:true});
+ try{
+  await tick();
+  checkAborted();
+  const work=Promise.resolve().then(()=>fn({signal:ctrl.signal,op,checkAborted}));
+  return await (op.timeoutMs>0||op.cancellable?Promise.race([work,abortPromise]):work);
+ }finally{
+  clearTimeout(watchdog);watchdog=0;
+  const i=OPERATIONS.indexOf(op);if(i>=0)OPERATIONS.splice(i,1);
+  operationView();
+  if(!OPERATIONS.length&&previous?.isConnected&&document.activeElement===$('#loading'))previous.focus({preventScroll:true});
+ }
 }
-async function pauseOperation(fn){const op=OPERATIONS.at(-1);if(op)op.suspended=true;operationView();try{return await fn();}finally{if(op)op.suspended=false;operationView();}}
+async function pauseOperation(fn){
+ const op=OPERATIONS.at(-1);
+ if(op){
+  if(!op.paused){op.activeMs=opActiveMs(op);op.paused=true;}
+  op.suspended=true;
+  op._armWatchdog?.();
+ }
+ operationView();
+ try{return await fn();}
+ finally{
+  if(op){
+   op.suspended=false;
+   if(op.paused){op.resumedAt=performance.now();op.paused=false;}
+   op._armWatchdog?.();
+  }
+  operationView();
+ }
+}
 function showLoading(t,counts){
  if(WEB?.busy)WEB.queue.progress(t).catch(webFault);
  let op=OPERATIONS.at(-1)||LEGACY_OPERATION;if(!op)op=LEGACY_OPERATION={title:'正在处理',stages:[],stage:0,started:performance.now()};op.detail=t;
@@ -292,7 +377,8 @@ function materializeCell(tag,nums,row,sst,extraStrs,errs){
   if(tag<=-10)return {error:errs[-10-tag]||'#ERR'};
   return tag<sst.length?sst[tag]:extraStrs[tag-sst.length];
 }
-async function parseSheetColStream(u8,entry,sst,onProgress){
+var EPREL_NEED_HDR_RE=/model|brand|supplier|trademark|eprel|registration|energy|eec|kwh|consumption|height|width|depth|dimension|volume|total|frozen|fresh|chill|noise|acoustic|airborne|design|install|mount|freestand|built|category|door|freezer|placing|market|date|end|wine|lownoise|gtin|ean|commercial|seg|price|url|compartment|型号|品牌|集团|能效|能耗|耗电|容积|冷冻|冷藏|噪音|宽度|高度|深度|上市|酒柜|链接/i;
+async function parseSheetColStream(u8,entry,sst,onProgress,opt){
   var comp=getZipSlice(u8,entry);
   if(entry.method!==0&&entry.method!==8)throw new Error('fallback-method');
   var stream=entry.method===0
@@ -302,6 +388,7 @@ async function parseSheetColStream(u8,entry,sst,onProgress){
   var carry='',nRows=0,nCols=0;
   var colTags=[],colNums=[],extraStrs=[],extraMap=new Map(),errs=[],errMap=new Map();
   var sstLen=sst.length;
+  var filterEprel=!!(opt&&opt.eprelColFilter),keepMask=null,hdrChecked=false;
   var internExtra=function(s){
     var idx=extraMap.get(s);
     if(idx===undefined){idx=sstLen+extraStrs.length;extraStrs.push(s);extraMap.set(s,idx);}
@@ -400,6 +487,7 @@ async function parseSheetColStream(u8,entry,sst,onProgress){
         if(cr)colIdx=colRefToIdx(cr,0,cr.length);
         colAuto=colIdx+1;
         if(colIdx+1>nCols)nCols=colIdx+1;
+        if(keepMask&&rowIdx>0&&!keepMask[colIdx]){cp=cE+4;continue;}
         var cType=0;
         var ct=xmlAttr(text,cS+2,cTagEnd,'t');
         if(ct){
@@ -442,6 +530,27 @@ async function parseSheetColStream(u8,entry,sst,onProgress){
           }
         }
         cp=cE+4;
+      }
+      if(filterEprel&&!hdrChecked&&rowIdx===0){
+        hdrChecked=true;
+        if(nCols>40){
+          var mask=new Uint8Array(nCols),hasModel=false,kept=0;
+          for(var hc=0;hc<nCols;hc++){
+            var hCol=colTags[hc];
+            if(!hCol)continue;
+            var hv=materializeCell(hCol[0],colNums[hc],0,sst,extraStrs,errs);
+            var hs=hv==null?'':String(hv);
+            var hcCompact=hs.toLowerCase().replace(/[^a-z0-9\\u4e00-\\u9fa5]/g,'');
+            if(hs&&EPREL_NEED_HDR_RE.test(hcCompact)){
+              mask[hc]=1;kept++;
+              if(/modelidentifier|modelname|productmodel|^model$|型号/.test(hcCompact))hasModel=true;
+            }
+          }
+          if(hasModel&&kept>0&&kept<nCols){
+            keepMask=mask;
+            for(var kc=0;kc<colTags.length;kc++){if(!keepMask[kc]){colTags[kc]=null;colNums[kc]=null;}}
+          }
+        }
       }
       p=rowE+6;
     }
@@ -511,7 +620,7 @@ async function parseXlsxNative(buf,id,opt){
     var res=await parseSheetColStream(u8,shEntry,sst,function(frac,rowsNow){
       var pct=Math.min(99,Math.round(((doneComp+shComp*frac)/totalComp)*100));
       self.postMessage({id:id,progress:true,text:'解析「'+sd.name+'」（已读 '+rowsNow+' 行）…',completed:pct,total:100});
-    });
+    },{eprelColFilter:!!(opt&&opt.eprelColFilter)});
     doneComp+=shComp;
     res.sheet.name=sd.name;
     sheets.push(res.sheet);
@@ -533,7 +642,7 @@ self.onmessage=async function(e){
     }
     if(msg.kind==='xlsx-fast'){
       try{
-        var fast=await parseXlsxNative(msg.buf,id,{firstSheetOnly:!!msg.firstSheetOnly});
+        var fast=await parseXlsxNative(msg.buf,id,{firstSheetOnly:!!msg.firstSheetOnly,eprelColFilter:!!msg.eprelColFilter});
         if(fast.fallbackSheetJS){self.postMessage({id:id,ok:true,result:{kind:'fallback-sheetjs'}});return;}
         self.postMessage({id:id,ok:true,result:fast.result},fast.transfers);
       }catch(fe){
@@ -617,20 +726,39 @@ function getImportWorker(needXlsx){
   }
 }
 function runImportWorker(kind,buf,fileName,onProgress,extra){
+  const signal=extra&&extra.signal;
+  if(signal&&signal.aborted)return Promise.reject(signal.reason||Object.assign(new Error('操作已取消'),{code:'OP_CANCELLED'}));
   const needXlsx=kind!=='csv'&&kind!=='xlsx-fast';
   const st=getImportWorker(needXlsx);
   if(!st)return Promise.reject(new Error('no-worker'));
   clearTimeout(st.idleTimer);
   const id=++st.seq;
+  const timeoutMs=extra&&Number.isFinite(extra.timeoutMs)&&extra.timeoutMs>0?Math.min(300000,extra.timeoutMs):180000;
   return new Promise((resolve,reject)=>{
-    const timer=setTimeout(()=>{
+    let settled=false;
+    const onAbort=()=>{
+      if(settled)return;settled=true;
+      clearTimeout(timer);
       st.pending.delete(id);
       if(IMPORT_WORKER_STATE===st)disposeImportWorker();
-      reject(new Error('worker-timeout'));
-    },180000);
-    st.pending.set(id,{resolve,reject,timer,onProgress});
-    try{st.worker.postMessage({id,kind,buf,fileName,firstSheetOnly:!!(extra&&extra.firstSheetOnly)},[buf]);}
-    catch(e){st.pending.delete(id);clearTimeout(timer);reject(e);}
+      reject((signal&&signal.reason)||Object.assign(new Error('操作已取消'),{code:'OP_CANCELLED'}));
+    };
+    const cleanup=()=>{if(signal&&signal.removeEventListener)try{signal.removeEventListener('abort',onAbort);}catch{}};
+    const timer=setTimeout(()=>{
+      if(settled)return;settled=true;
+      cleanup();
+      st.pending.delete(id);
+      if(IMPORT_WORKER_STATE===st)disposeImportWorker();
+      reject(Object.assign(new Error('worker-timeout'),{code:'OP_TIMEOUT'}));
+    },timeoutMs);
+    if(signal&&signal.addEventListener)signal.addEventListener('abort',onAbort,{once:true});
+    st.pending.set(id,{
+      resolve:v=>{if(settled)return;settled=true;cleanup();resolve(v);},
+      reject:e=>{if(settled)return;settled=true;cleanup();reject(e);},
+      timer,onProgress,
+    });
+    try{st.worker.postMessage({id,kind,buf,fileName,firstSheetOnly:!!(extra&&extra.firstSheetOnly),eprelColFilter:!!(extra&&extra.eprelColFilter)},[buf]);}
+    catch(e){if(!settled){settled=true;cleanup();st.pending.delete(id);clearTimeout(timer);reject(e);}}
   });
 }
 async function readXlsxWorkbookAsync(buf,fileName){
@@ -639,30 +767,51 @@ async function readXlsxWorkbookAsync(buf,fileName){
   return XLSX.read(buf,{type:'array',dense:true,cellStyles:false,cellHTML:false,cellNF:false,cellDates:false,sheetStubs:false});
 }
 async function parseTableFileAsync(f,opt,onProgress){
+  const signal=opt&&opt.signal;
+  const check=()=>{if(signal&&signal.aborted)throw signal.reason||Object.assign(new Error('操作已取消'),{code:'OP_CANCELLED'});};
+  check();
   const isXlsx=/\.xlsx?$/i.test(f.name);
   const isStrictXlsx=/\.xlsx$/i.test(f.name);
   const kind=opt&&opt.forEprel?(isXlsx?'eprel-xlsx':'csv'):(isXlsx?'xlsx':'csv');
   const buf=await f.arrayBuffer();
+  check();
   if((kind==='xlsx'||kind==='eprel-xlsx')&&isStrictXlsx&&typeof DecompressionStream==='function'){
     try{
-      const fast=await runImportWorker('xlsx-fast',buf,f.name,onProgress,{firstSheetOnly:kind==='eprel-xlsx'});
+      const fast=await runImportWorker('xlsx-fast',buf,f.name,onProgress,{
+        firstSheetOnly:kind==='eprel-xlsx',
+        eprelColFilter:kind==='eprel-xlsx',
+        signal,
+        timeoutMs:opt&&opt.timeoutMs,
+      });
+      check();
       if(fast&&fast.kind==='xlsx-col') return fast;
     }catch(e){
+      if(e&&(e.code==='OP_CANCELLED'||(signal&&signal.aborted))) throw e;
       console.warn('原生流式 OOXML 降级到 SheetJS Worker:',f.name,e);
     }
   }
   const buf2=buf.byteLength?buf:await f.arrayBuffer();
+  check();
   try{
-    return await runImportWorker(kind,buf2,f.name,onProgress);
+    const res=await runImportWorker(kind,buf2,f.name,onProgress,{signal,timeoutMs:opt&&opt.timeoutMs});
+    check();
+    return res;
   }catch(e){
+    if(e&&(e.code==='OP_CANCELLED'||(signal&&signal.aborted))) throw e;
     console.warn('Worker 解析降级为主线程:',f.name,e);
   }
   await tick();
+  check();
   const fbBuf=buf2.byteLength?buf2:await f.arrayBuffer();
+  check();
   if(kind==='csv'){
     return {kind:'csv',rows:parseCSV(decodeBuf(fbBuf))};
   }
+  if(opt&&opt.forEprel&&fbBuf.byteLength>12*1024*1024){
+    throw new Error(`该 XLSX 文件较大（${(fbBuf.byteLength/1048576).toFixed(1)} MB）且后台解析未成功，为防止界面假死已中止；建议在 EPREL 官网直接导出 CSV 后拖入导入`);
+  }
   await ensureXLSX();
+  check();
   const wb=XLSX.read(fbBuf,{type:'array',dense:true,cellStyles:false,cellHTML:false,cellNF:false,cellDates:false,sheetStubs:false});
   const names=wb.SheetNames||[];
   if(kind==='eprel-xlsx'){
@@ -1225,6 +1374,7 @@ function applyAppZoom(next,opt){
   }
   if(!opt.skipSave) ls.set('appZoom',{mode:APP_ZOOM.mode, factor:APP_ZOOM.factor});
   syncZoomBtn();
+  if(typeof syncLineupViewportLock==='function') syncLineupViewportLock();
   if(typeof hideTip==='function'&&$('#tip')) hideTip();
   const popEl=$('#pop');
   if(popEl&&!popEl.hidden&&typeof POP_ANCHOR!=='undefined'&&POP_ANCHOR&&typeof placePop==='function') placePop(popEl,POP_ANCHOR);
@@ -1323,6 +1473,7 @@ function curActiveTab(){
   if($('#reportView')&&!$('#reportView').hidden) return 'report';
   if($('#lineupView')&&!$('#lineupView').hidden) return 'lineup';
   if($('#npdView')&&!$('#npdView').hidden) return 'npd';
+  if($('#planView')&&!$('#planView').hidden) return 'plan';
   return 'explore';
 }
 const HIST_ADAPTERS={};
@@ -1433,6 +1584,10 @@ function triggerCurrentTabQuickExport(kind){
   if(t==='npd'){
     if(kind==='ppt'&&typeof exportNpdPortfolioPptx==='function') return exportNpdPortfolioPptx();
     if(typeof refreshAllNpdSources==='function') return refreshAllNpdSources();
+  }
+  if(t==='plan'){
+    if(kind==='png'&&typeof exportPlanSlidePng==='function') return exportPlanSlidePng();
+    if(typeof exportPlanPptx==='function') return exportPlanPptx();
   }
   if(kind==='copy'&&typeof copyChartPng==='function') return copyChartPng();
   if(kind==='xlsx'&&$('#btnXlsx')) return $('#btnXlsx').click();

@@ -713,5 +713,37 @@ const ACTIONS={
     if(c.show!==false){ NPD_UI.subtab='catalog'; NPD_UI.catStatus='unlaunched'; setTab('npd'); }
     return Object.assign({message:`已从「${site.name}」摘取 ${stat.total} 款，其中库中无同款新品 ${stat.novel} 款（新入池 ${stat.added}，跨源补全 ${stat.updated}）`,site:site.name},stat);
   },
+  /* ---- 16:9 规划页（智小能全链路规划事实读取与结论自动写回） ---- */
+  getPlanContext:c=>{
+    if(typeof ensurePlanLoaded==='function') ensurePlanLoaded();
+    if(typeof AnyDPlan==='undefined'||!PLAN) throw new Error('规划页模块未加载');
+    if(c&&(c.market||c.seg||c.year||c.periodMode||Array.isArray(c.rivalGroups)||Array.isArray(c.priceEdges))){
+      const sc=PLAN.scope||(PLAN.scope=AnyDPlan.pickScopeDefaults(DS));
+      if(c.market) sc.market=c.market;
+      if(c.seg) sc.seg=c.seg;
+      if(c.year) sc.year=Number(c.year)||sc.year;
+      if(['ytd','full','mat'].includes(c.periodMode)) sc.periodMode=c.periodMode;
+      if(Array.isArray(c.priceEdges)&&c.priceEdges.length) sc.priceEdges=c.priceEdges.map(Number).filter(n=>Number.isFinite(n)&&n>0).sort((a,b)=>a-b);
+      if(Array.isArray(c.rivalGroups)&&c.rivalGroups.length){ sc.rivalGroups=c.rivalGroups.filter(Boolean).slice(0,3); sc.groups=[sc.ourGroup||'Haier',...sc.rivalGroups]; }
+      const sl=planActiveSlide();
+      if(sl&&sl.template==='roadmap') AnyDPlan.syncRoadmapSlideToScope(sl,DS,RULESET,NPD,sc,{applyLocalDraft:false});
+      if(typeof savePlanDeck==='function') savePlanDeck();
+    }
+    const factPack=AnyDPlan.buildPlanFactPack(PLAN,DS,RULESET,NPD);
+    return {message:`已导出规划事实包：${factPack.market} · ${factPack.seg} · ${factPack.periodLabel}（${factPack.priceBands.length} 价位段，对手 ${factPack.rivalGroups.join('/')}）`,factPack};
+  },
+  applyPlanInsights:c=>{
+    if(typeof ensurePlanLoaded==='function') ensurePlanLoaded();
+    if(typeof AnyDPlan==='undefined'||!PLAN) throw new Error('规划页模块未加载');
+    const sl=(c.slideId&&PLAN.slides.find(x=>x.id===c.slideId))||PLAN.slides.find(x=>x.template==='roadmap')||planActiveSlide();
+    if(!sl) throw new Error('未找到可写回的规划页');
+    if(typeof planPushUndo==='function') planPushUndo('智小能写回规划结论');
+    const updated=AnyDPlan.applyPlanInsightsPayload(sl,c,{ds:DS,ruleset:RULESET,npd:NPD});
+    if(!updated.length) throw new Error('请至少提供 persona / conclusions / targetBar / target27 / futureLineup / issues 中任意一项');
+    PLAN.activeSlideId=sl.id;
+    if(typeof savePlanDeck==='function') savePlanDeck();
+    if(c.show!==false){ setTab('plan'); if(typeof renderPlanTab==='function') renderPlanTab(); }
+    return {message:`已由智小能写回规划页「${sl.name}」：${updated.join('、')}`,slideId:sl.id,updated};
+  },
 };
 /* ===== END 06-bridge-actions.js ===== */
