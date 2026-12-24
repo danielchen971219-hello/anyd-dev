@@ -717,14 +717,16 @@ const ACTIONS={
   getPlanContext:c=>{
     if(typeof ensurePlanLoaded==='function') ensurePlanLoaded();
     if(typeof AnyDPlan==='undefined'||!PLAN) throw new Error('规划页模块未加载');
-    if(c&&(c.market||c.seg||c.year||c.periodMode||Array.isArray(c.rivalGroups)||Array.isArray(c.priceEdges))){
+    if(c&&(c.market||c.seg||c.year||c.periodMode||c.entityAxis||c.ourGroup||Array.isArray(c.rivalGroups)||Array.isArray(c.priceEdges))){
       const sc=PLAN.scope||(PLAN.scope=AnyDPlan.pickScopeDefaults(DS));
       if(c.market) sc.market=c.market;
       if(c.seg) sc.seg=c.seg;
       if(c.year) sc.year=Number(c.year)||sc.year;
       if(['ytd','full','mat'].includes(c.periodMode)) sc.periodMode=c.periodMode;
+      if(['group','brand'].includes(c.entityAxis)) sc.entityAxis=c.entityAxis;
+      if(c.ourGroup) sc.ourGroup=String(c.ourGroup).trim();
       if(Array.isArray(c.priceEdges)&&c.priceEdges.length) sc.priceEdges=c.priceEdges.map(Number).filter(n=>Number.isFinite(n)&&n>0).sort((a,b)=>a-b);
-      if(Array.isArray(c.rivalGroups)&&c.rivalGroups.length){ sc.rivalGroups=c.rivalGroups.filter(Boolean).slice(0,3); sc.groups=[sc.ourGroup||'Haier',...sc.rivalGroups]; }
+      if(Array.isArray(c.rivalGroups)&&c.rivalGroups.length){ sc.rivalGroups=c.rivalGroups.filter(Boolean); sc.groups=[sc.ourGroup||'Haier',...sc.rivalGroups]; }
       const sl=planActiveSlide();
       if(sl&&sl.template==='roadmap') AnyDPlan.syncRoadmapSlideToScope(sl,DS,RULESET,NPD,sc,{applyLocalDraft:false});
       if(typeof savePlanDeck==='function') savePlanDeck();

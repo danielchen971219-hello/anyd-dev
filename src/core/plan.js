@@ -102,26 +102,41 @@ function detectDatasetSegs(ds){
   return S.labels.filter(l => l && l !== '(空)');
 }
 
-function detectAllGroups(ds, scope){
-  const G = getCol(ds, 'GROUPF', 'GROUP'), U = getCol(ds, 'UNITS'), MKT = getCol(ds, 'COUNTRY'), S = getCol(ds, 'SEG', 'CAT1');
-  if(!ds || !ds.n || !G || !U) return ['Haier', 'HX', 'SS', 'BSH', 'Beko', 'LG'];
+function getEntityCol(ds, axis){
+  if(axis === 'brand') return getCol(ds, 'BRAND', 'GROUPF', 'GROUP');
+  return getCol(ds, 'GROUPF', 'GROUP', 'BRAND');
+}
+
+function detectAllEntities(ds, scope, axis){
+  const ax = axis === 'brand' || (scope && scope.entityAxis === 'brand') ? 'brand' : 'group';
+  const E = getEntityCol(ds, ax), U = getCol(ds, 'UNITS'), MKT = getCol(ds, 'COUNTRY'), S = getCol(ds, 'SEG', 'CAT1');
+  if(!ds || !ds.n || !E || !U) return ax === 'brand' ? ['Haier', 'Hisense', 'Samsung', 'Bosch', 'Beko', 'LG'] : ['Haier', 'HX', 'SS', 'BSH', 'Beko', 'LG'];
   const mkt = scope && scope.market && scope.market !== 'ALL' ? scope.market : '';
   const seg = scope && scope.seg && scope.seg !== 'ALL' ? scope.seg : '';
-  const byG = new Map();
+  const byE = new Map();
   for(let i = 0; i < ds.n; i++){
     if(mkt && MKT && MKT.labels[MKT.codes[i]] !== mkt) continue;
     if(seg && S && S.labels[S.codes[i]] !== seg) continue;
-    const g = G.labels[G.codes[i]];
+    const g = E.labels[E.codes[i]];
     if(!g || g === '(空)' || g === 'other') continue;
     const u = Number.isFinite(U.vals[i]) ? U.vals[i] : 0;
-    byG.set(g, (byG.get(g) || 0) + u);
+    byE.set(g, (byE.get(g) || 0) + u);
   }
-  const ranked = [...byG.entries()].sort((a, b) => b[1] - a[1]).map(x => x[0]);
-  return ranked.length ? ranked : ['Haier', 'HX', 'SS'];
+  const ranked = [...byE.entries()].sort((a, b) => b[1] - a[1]).map(x => x[0]);
+  return ranked.length ? ranked : (ax === 'brand' ? ['Haier', 'Hisense', 'Samsung'] : ['Haier', 'HX', 'SS']);
 }
 
-function detectTopGroups(ds, scope, maxCount){
-  const ranked = detectAllGroups(ds, scope);
+function detectAllGroups(ds, scope){
+  return detectAllEntities(ds, scope, 'group');
+}
+
+function detectAllBrands(ds, scope){
+  return detectAllEntities(ds, scope, 'brand');
+}
+
+function detectTopEntities(ds, scope, maxCount, axis){
+  const ax = axis === 'brand' || (scope && scope.entityAxis === 'brand') ? 'brand' : 'group';
+  const ranked = detectAllEntities(ds, scope, ax);
   const limit = maxCount || 3;
   const out = [];
   if(ranked.includes('Haier')) out.push('Haier');
@@ -129,7 +144,11 @@ function detectTopGroups(ds, scope, maxCount){
     if(out.length >= limit) break;
     if(!out.includes(g)) out.push(g);
   }
-  return out.length ? out : ['Haier', 'HX', 'SS'];
+  return out.length ? out : (ax === 'brand' ? ['Haier', 'Hisense', 'Samsung'] : ['Haier', 'HX', 'SS']);
+}
+
+function detectTopGroups(ds, scope, maxCount){
+  return detectTopEntities(ds, scope, maxCount, 'group');
 }
 
 function pickScopeDefaults(ds){
@@ -143,12 +162,13 @@ function pickScopeDefaults(ds){
     year: years[0] || new Date().getFullYear(),
     periodMode: 'ytd',
     shareMetric: 'units',
+    entityAxis: 'group',
     priceEdges: DEFAULT_PRICE_EDGES.slice(),
     ourGroup: 'Haier',
     rivalGroups: [],
     groups: ['Haier', 'HX', 'SS'],
   };
-  const top = detectTopGroups(ds, scope, 3);
+  const top = detectTopEntities(ds, scope, 3, 'group');
   if(!top.includes(scope.ourGroup) && top[0]) scope.ourGroup = top[0];
   scope.rivalGroups = top.filter(g => g !== scope.ourGroup).slice(0, 2);
   scope.groups = [scope.ourGroup, ...scope.rivalGroups];
@@ -226,20 +246,30 @@ function resolvePeriodWindows(ds, sc){
 }
 
 function resolveScopeGroups(sc){
+  const entityAxis = (sc && sc.entityAxis === 'brand') ? 'brand' : 'group';
   const our = (sc && sc.ourGroup) || 'Haier';
-  const rivals = (sc && Array.isArray(sc.rivalGroups) && sc.rivalGroups.length)
-    ? sc.rivalGroups.filter(g => g && g !== our).slice(0, 3)
-    : ((sc && Array.isArray(sc.groups) ? sc.groups : []).filter(g => g && g !== our).slice(0, 3));
-  return { ourGroup: our, rivalGroups: rivals, groups: [our, ...rivals] };
+  const rawRivals = (sc && Array.isArray(sc.rivalGroups))
+    ? sc.rivalGroups
+    : (sc && Array.isArray(sc.groups) ? sc.groups : []);
+  const seen = new Set([our]);
+  const rivals = [];
+  for(const g of rawRivals){
+    const s = String(g || '').trim();
+    if(!s || seen.has(s)) continue;
+    seen.add(s);
+    rivals.push(s);
+  }
+  return { entityAxis, ourGroup: our, rivalGroups: rivals, groups: [our, ...rivals] };
 }
 
 /* ============================== GfK 价位段份额 × 同比矩阵 ============================== */
 function computeShareMatrix(ds, ruleset, scope){
-  const sc = Object.assign({ market: 'ALL', seg: 'ALL', periodMode: 'ytd', shareMetric: 'units', priceEdges: DEFAULT_PRICE_EDGES, ourGroup: 'Haier', groups: ['Haier', 'HX', 'SS'] }, scope || {});
+  const sc = Object.assign({ market: 'ALL', seg: 'ALL', periodMode: 'ytd', shareMetric: 'units', entityAxis: 'group', priceEdges: DEFAULT_PRICE_EDGES, ourGroup: 'Haier', groups: ['Haier', 'HX', 'SS'] }, scope || {});
   const metric = sc.shareMetric === 'eur' ? 'eur' : 'units';
   const metricLabel = metric === 'eur' ? '额份额' : '量份额';
   const bands = buildBandsFromEdges(sc.priceEdges);
-  const { groups } = resolveScopeGroups(sc);
+  const { entityAxis, groups } = resolveScopeGroups(sc);
+  const entityAxisLabel = entityAxis === 'brand' ? '品牌' : '集团';
   const win = resolvePeriodWindows(ds, Object.assign({}, sc, { shareMetric: metric }));
   const mkt = sc.market && sc.market !== 'ALL' ? sc.market : '';
   const seg = sc.seg && sc.seg !== 'ALL' ? sc.seg : '';
@@ -248,6 +278,8 @@ function computeShareMatrix(ds, ruleset, scope){
     source: 'GfK 实销',
     metric,
     metricLabel,
+    entityAxis,
+    entityAxisLabel,
     market: mkt || '全部市场',
     seg: seg || '全品类',
     periodMode: win.mode,
@@ -269,11 +301,11 @@ function computeShareMatrix(ds, ruleset, scope){
   if(!ds || !ds.n){
     return {
       year: win.curYear, prevYear: win.prevYear, periodMode: win.mode, periodLabel: win.periodLabel,
-      metric, metricLabel, bands, groups, groupTotals: groups.map(g => ({ group: g, sharePct: 0 })),
+      metric, metricLabel, entityAxis, entityAxisLabel, bands, groups, groupTotals: groups.map(g => ({ group: g, sharePct: 0 })),
       totalUnits: 0, totalEur: 0, rows: emptyRows, origin: makeOrigin(0, 0, 0), manualEdited: false,
     };
   }
-  const MKT = getCol(ds, 'COUNTRY'), S = getCol(ds, 'SEG', 'CAT1'), G = getCol(ds, 'GROUPF', 'GROUP');
+  const MKT = getCol(ds, 'COUNTRY'), S = getCol(ds, 'SEG', 'CAT1'), G = getEntityCol(ds, entityAxis);
   const U = getCol(ds, 'UNITS'), E = getCol(ds, 'EUR'), A = getCol(ds, 'ASP');
   const ymArr = ds.ym;
 
@@ -351,6 +383,8 @@ function computeShareMatrix(ds, ruleset, scope){
     periodLabel: win.periodLabel,
     metric,
     metricLabel,
+    entityAxis,
+    entityAxisLabel,
     bands,
     groups,
     groupTotals,
@@ -376,46 +410,49 @@ function fmtUnitsShort(u){
 
 function extractLineupCardsForPlan(ds, ruleset, scope, opt){
   const o = opt || {};
-  const sc = Object.assign({ market: 'ALL', seg: 'ALL', periodMode: 'ytd', priceEdges: DEFAULT_PRICE_EDGES, ourGroup: 'Haier', groups: ['Haier', 'HX', 'SS'] }, scope || {});
+  const sc = Object.assign({ market: 'ALL', seg: 'ALL', periodMode: 'ytd', entityAxis: 'group', priceEdges: DEFAULT_PRICE_EDGES, ourGroup: 'Haier', groups: ['Haier', 'HX', 'SS'] }, scope || {});
   const bands = buildBandsFromEdges(sc.priceEdges);
-  const { ourGroup, rivalGroups } = resolveScopeGroups(sc);
-  const rivals = rivalGroups.length ? rivalGroups : ['HX', 'SS'];
+  const { entityAxis, ourGroup, rivalGroups } = resolveScopeGroups(sc);
+  const rivals = rivalGroups.length ? rivalGroups : (Array.isArray(sc.rivalGroups) && sc.rivalGroups.length === 0 && sc._allowZeroRivals ? [] : (entityAxis === 'brand' ? ['Hisense', 'Samsung'] : ['HX', 'SS']));
   const perBandRival = o.perBandRival || 2;
   const perBandOur = o.perBandOur || 3;
 
-  const emptyLane = g => ({ group: g, label: `${g}`, byBand: bands.map(() => []) });
+  const emptyLane = g => ({ group: g, entity: g, entityAxis, label: `${g}`, widthRatio: 1, byBand: bands.map(() => []) });
   if(!ds || !ds.n){
-    return { bands, rivalLanes: rivals.map(emptyLane), ourByBand: bands.map(() => []), emptyOurBands: bands.map((_, i) => i) };
+    return { bands, entityAxis, rivalLanes: rivals.map(emptyLane), ourByBand: bands.map(() => []), emptyOurBands: bands.map((_, i) => i) };
   }
 
   const win = resolvePeriodWindows(ds, sc);
   const MKT = getCol(ds, 'COUNTRY'), S = getCol(ds, 'SEG', 'CAT1'), G = getCol(ds, 'GROUPF', 'GROUP');
+  const ENT = getEntityCol(ds, entityAxis);
   const B = getCol(ds, 'BRAND'), M = getCol(ds, 'MODEL'), EEC = getCol(ds, 'EEC');
   const VOL = getCol(ds, 'VOL'), W = getCol(ds, 'WIDTH'), D = getCol(ds, 'DEPTH'), H = getCol(ds, 'HEIGHT');
   const U = getCol(ds, 'UNITS'), E = getCol(ds, 'EUR'), A = getCol(ds, 'ASP');
   const ymArr = ds.ym;
   const mkt = sc.market && sc.market !== 'ALL' ? sc.market : '';
   const seg = sc.seg && sc.seg !== 'ALL' ? sc.seg : '';
-  const targetGroups = new Set([ourGroup, ...rivals]);
+  const targetEntities = new Set([ourGroup, ...rivals]);
   const agg = new Map();
 
   for(let i = 0; i < ds.n; i++){
     if(mkt && MKT && MKT.labels[MKT.codes[i]] !== mkt) continue;
     if(seg && S && S.labels[S.codes[i]] !== seg) continue;
     if(ymArr && !win.inCur(ymArr[i])) continue;
-    const grp = G ? G.labels[G.codes[i]] : '';
-    if(!targetGroups.has(grp)) continue;
+    const ent = ENT ? ENT.labels[ENT.codes[i]] : '';
+    if(!targetEntities.has(ent)) continue;
     const model = M ? M.labels[M.codes[i]] : '';
     if(!model || model === '(空)') continue;
     const u = U && Number.isFinite(U.vals[i]) ? U.vals[i] : 0;
     const e = E && Number.isFinite(E.vals[i]) ? E.vals[i] : 0;
     const a = A && Number.isFinite(A.vals[i]) && A.vals[i] > 0 ? A.vals[i] : (u > 0 && e > 0 ? e / u : 0);
-    const key = `${grp}\0${model}`;
+    const key = `${ent}\0${model}`;
     let cur = agg.get(key);
     if(!cur){
       cur = {
-        group: grp, model,
-        brand: B ? B.labels[B.codes[i]] : grp,
+        entity: ent,
+        group: G ? G.labels[G.codes[i]] : ent,
+        model,
+        brand: B ? B.labels[B.codes[i]] : ent,
         eec: EEC ? EEC.labels[EEC.codes[i]] : '',
         vol: VOL && VOL.kind === 'num' && Number.isFinite(VOL.vals[i]) ? Math.round(VOL.vals[i]) : null,
         w: W && W.kind === 'num' && Number.isFinite(W.vals[i]) ? Math.round(W.vals[i]) : null,
@@ -438,11 +475,11 @@ function extractLineupCardsForPlan(ds, ruleset, scope, opt){
     const asp = Math.round(it.e > 0 && it.u > 0 ? it.e / it.u : (it.aspN ? it.aspSum / it.aspN : 0));
     const bi = bandIndexOfPrice(asp, bands);
     const dims = (it.w && it.h) ? `${it.w}*${it.d || '?'}*${it.h}` : '';
-    bucket.get(it.group)[bi].push({
+    bucket.get(it.entity)[bi].push({
       id: puid('card'),
       model: it.model,
-      brand: it.brand || it.group,
-      group: it.group,
+      brand: it.brand || it.entity,
+      group: it.group || it.entity,
       eec: it.eec && it.eec !== '(空)' ? it.eec : '',
       vol: it.vol,
       dims,
@@ -460,31 +497,77 @@ function extractLineupCardsForPlan(ds, ruleset, scope, opt){
   const sortTop = (list, lim) => list.sort((a, b) => b.units - a.units).slice(0, lim);
   const rivalLanes = rivals.map(g => ({
     group: g,
+    entity: g,
+    entityAxis,
     label: `${g}`,
+    widthRatio: 1,
     byBand: bucket.get(g).map(l => sortTop(l, perBandRival)),
   }));
   const ourByBand = bucket.get(ourGroup).map(l => sortTop(l, perBandOur));
   const emptyOurBands = [];
   ourByBand.forEach((l, bi) => { if(!l.length) emptyOurBands.push(bi); });
-  return { bands, rivalLanes, ourByBand, emptyOurBands };
+  return { bands, entityAxis, rivalLanes, ourByBand, emptyOurBands };
+}
+
+function normalizeNpdConcept(c, fallbackSeg){
+  if(!c || typeof c !== 'object') return null;
+  const t = (c.target && typeof c.target === 'object') ? c.target : {};
+  const vol = c.vol != null && c.vol !== '' ? Number(c.vol) : (t.vol != null && t.vol !== '' ? Number(t.vol) : null);
+  const eec = String(c.eec || t.eec || '').trim();
+  const noise = c.noise != null && c.noise !== '' ? Number(c.noise) : (t.noise != null && t.noise !== '' ? Number(t.noise) : null);
+  const kwh = c.kwh != null && c.kwh !== '' ? Number(c.kwh) : (t.kwh != null && t.kwh !== '' ? Number(t.kwh) : null);
+  const targetAsp = Number(c.targetAsp ?? c.asp ?? t.asp ?? 0) || 0;
+  const notes = String(c.notes || c.sellingPoints || t.notes || '').trim();
+  const brand = String(c.brand || c.ourGroup || c.group || 'Haier').trim();
+  const group = String(c.ourGroup || c.group || brand || 'Haier').trim();
+  const seg = String(c.seg || fallbackSeg || '').trim();
+  const targetLaunch = String(c.targetLaunch || '27.Q2').trim();
+  const w = Number(c.widthMm || t.widthMm || 0) || null;
+  const d = Number(c.depthMm || t.depthMm || 0) || null;
+  const h = Number(c.heightMm || t.heightMm || 0) || null;
+  const dims = (w && h) ? `${w}*${d || '?'}*${h}` : '';
+  const specBits = [];
+  if(Number.isFinite(vol) && vol > 0) specBits.push(`${Math.round(vol)}L`);
+  if(eec) specBits.push(`NEL:${eec}`);
+  if(Number.isFinite(noise) && noise > 0) specBits.push(`${Math.round(noise)}dB`);
+  const specLine = specBits.join(' · ');
+  const specs = specLine && notes ? `${specLine}\n${notes.slice(0, 60)}` : (specLine || notes || '高能效 / 零嵌 / 静音升级');
+  return {
+    name: String(c.name || '').trim(),
+    brand,
+    group,
+    seg,
+    fb: String(c.fb || 'FS'),
+    vol: Number.isFinite(vol) && vol > 0 ? Math.round(vol) : null,
+    eec,
+    noise: Number.isFinite(noise) && noise > 0 ? Math.round(noise) : null,
+    kwh: Number.isFinite(kwh) && kwh > 0 ? Math.round(kwh) : null,
+    dims,
+    targetAsp: Math.round(targetAsp),
+    targetLaunch,
+    notes,
+    specs,
+  };
 }
 
 function extractNpdFutureCards(npdState, scope){
   const sc = scope || {};
   const out = [];
   const concepts = (npdState && Array.isArray(npdState.concepts)) ? npdState.concepts : [];
-  for(let i = 0; i < Math.min(6, concepts.length); i++){
-    const c = concepts[i];
-    const t = c.target || {};
+  for(let i = 0; i < Math.min(8, concepts.length); i++){
+    const nc = normalizeNpdConcept(concepts[i], sc.seg);
+    if(!nc) continue;
     out.push({
       id: puid('fc'),
-      model: c.name || `新平台 ${i + 1}`,
-      price: c.targetAsp ? `${c.targetAsp}€` : '待定',
-      specs: `${t.vol ? t.vol + 'L+' : ''}${t.eec ? ' · NEL:' + t.eec : ''}${t.noise ? ' · ' + t.noise + 'dB' : ''}`.replace(/^ · /, '') || (c.sellingPoints || '高能效 / 零嵌 / 静音升级'),
-      hrDate: c.targetLaunch || '27.Q2',
+      model: nc.name || `新平台 ${i + 1}`,
+      brand: nc.brand,
+      group: nc.group,
+      price: nc.targetAsp ? `${nc.targetAsp}€` : '待定',
+      specs: nc.specs,
+      hrDate: nc.targetLaunch || '27.Q2',
       bandIdx: i < 2 ? 0 : (i < 4 ? 1 : 2),
       badgeNo: i === 0 ? '1' : '',
-      tag: c.seg || sc.seg || '',
+      tag: nc.seg || sc.seg || '',
       image: '',
     });
   }
@@ -740,9 +823,9 @@ function buildPlanFactPack(plan, ds, ruleset, npdState){
   const sc = (plan && plan.scope) || pickScopeDefaults(ds);
   const share = computeShareMatrix(ds, ruleset, sc);
   const lineup = extractLineupCardsForPlan(ds, ruleset, sc);
-  const { ourGroup, rivalGroups } = resolveScopeGroups(sc);
+  const { entityAxis, ourGroup, rivalGroups } = resolveScopeGroups(sc);
   const eprelTop = (npdState && Array.isArray(npdState.records) ? npdState.records : [])
-    .filter(r => r && r.group && (r.group === ourGroup || rivalGroups.includes(r.group)))
+    .filter(r => r && ((entityAxis === 'brand' ? r.brand : r.group) === ourGroup || rivalGroups.includes(entityAxis === 'brand' ? r.brand : r.group)))
     .slice(0, 24)
     .map(r => ({ group: r.group, brand: r.brand, model: r.model, eec: r.eec, vol: r.vol, noise: r.noise, marketDate: r.marketDate }));
   return {
@@ -753,6 +836,8 @@ function buildPlanFactPack(plan, ds, ruleset, npdState){
     periodLabel: share.periodLabel,
     shareMetric: share.metric,
     shareMetricLabel: share.metricLabel,
+    entityAxis,
+    entityAxisLabel: entityAxis === 'brand' ? '品牌' : '集团',
     ourGroup,
     rivalGroups,
     priceBands: share.bands.map((b, bi) => ({
@@ -914,11 +999,56 @@ function applyPlanInsightsPayload(slide, payload, opt){
   return updated;
 }
 
+/* ============================== 自动空档提示同步与清理（绝不遮挡加品 + 按钮） ============================== */
+function reconcileAutoGapCallouts(slide){
+  if(!slide || !Array.isArray(slide.elements)) return slide;
+  // 清理旧的自动空档框
+  slide.elements = slide.elements.filter(el => !(el && el.type === 'callout_box' && el.data && el.data.autoGap));
+  const ourEl = slide.elements.find(e => e.type === 'product_lane' && e.data && e.data.role === 'our');
+  if(!ourEl || !ourEl.data) return slide;
+  const bands = Array.isArray(ourEl.data.bands) ? ourEl.data.bands : [];
+  const ln = Array.isArray(ourEl.data.lanes) ? ourEl.data.lanes[0] : null;
+  if(!bands.length || !ln || !Array.isArray(ln.byBand)) return slide;
+
+  // 仅在顶部连续空档（高端 1-2 档）放置提示框，留出右侧 30px 绝不遮挡「+」按钮
+  const topEmpty = [];
+  for(let bi = 0; bi < Math.min(2, bands.length); bi++){
+    const list = ln.byBand[bi];
+    if(!Array.isArray(list) || !list.length) topEmpty.push(bi);
+    else break;
+  }
+  if(!topEmpty.length) return slide;
+
+  const topOffset = 24 + 22; // 24px col header + 22px lane label
+  const bodyH = Math.max(40, ourEl.h - topOffset);
+  const bandH = bodyH / bands.length;
+  const firstBi = topEmpty[0];
+  const spanCount = topEmpty.length;
+  const cx = Math.round(ourEl.x + 6);
+  const cy = Math.round(ourEl.y + topOffset + firstBi * bandH + 6);
+  const cw = Math.max(60, Math.round(ourEl.w - 30));
+  const ch = Math.max(36, Math.round(spanCount * bandH - 12));
+
+  slide.elements.push(createElement('callout_box', { x: cx, y: cy, w: cw, h: ch }, {
+    label: '无产品',
+    labelPos: 'center',
+    border: '#C00000',
+    strokeW: 1.8,
+    dash: 'dashDot',
+    color: '#C00000',
+    fontSize: 12,
+    autoGap: true,
+    gapBands: topEmpty.slice(),
+  }));
+  return slide;
+}
+
 function syncRoadmapSlideToScope(slide, ds, ruleset, npdState, scope, opt){
   if(!slide || !Array.isArray(slide.elements)) return slide;
   const o = opt || {};
   const sc = scope || pickScopeDefaults(ds);
-  const { ourGroup, rivalGroups } = resolveScopeGroups(sc);
+  const { entityAxis, ourGroup, rivalGroups } = resolveScopeGroups(sc);
+  sc.entityAxis = entityAxis;
   sc.groups = [ourGroup, ...rivalGroups];
   const share = computeShareMatrix(ds, ruleset, sc);
   const lineup = extractLineupCardsForPlan(ds, ruleset, sc);
@@ -934,11 +1064,14 @@ function syncRoadmapSlideToScope(slide, ds, ruleset, npdState, scope, opt){
       el.data.header = share.periodLabel;
       el.data.matrix = share;
     }else if(el.type === 'product_lane' && el.data.role === 'rival'){
+      el.data.header = entityAxis === 'brand' ? '竞品品牌' : '对手';
+      el.data.entityAxis = entityAxis;
       el.data.lanes = lineup.rivalLanes;
       el.data.bands = bands;
     }else if(el.type === 'product_lane' && el.data.role === 'our'){
       el.data.header = `${ourGroup} 现状`;
-      el.data.lanes = [{ group: ourGroup, label: `${ourGroup} 机型`, byBand: lineup.ourByBand }];
+      el.data.entityAxis = entityAxis;
+      el.data.lanes = [{ group: ourGroup, entity: ourGroup, entityAxis, label: `${ourGroup} 机型`, widthRatio: 1, byBand: lineup.ourByBand }];
       el.data.bands = bands;
     }else if(el.type === 'conclusion'){
       el.data.bands = bands;
@@ -971,7 +1104,224 @@ function syncRoadmapSlideToScope(slide, ds, ruleset, npdState, scope, opt){
       el.data.text = draft.issues;
     }
   });
+  reconcileAutoGapCallouts(slide);
   return slide;
+}
+
+/* ============================== 一键从已有「对阵」导入为规划底图 ============================== */
+function extractPriceEdgesFromLineupMatrix(matrix, fallbackEdges){
+  const fallback = (Array.isArray(fallbackEdges) && fallbackEdges.length ? fallbackEdges : DEFAULT_PRICE_EDGES).slice();
+  if(!matrix) return fallback;
+  const bandLo = b => (b && b.lo != null ? Number(b.lo) : (b && b.min != null ? Number(b.min) : NaN));
+  const bandHi = b => (b && b.hi != null ? Number(b.hi) : (b && b.max != null ? Number(b.max) : NaN));
+  const rows = Array.isArray(matrix.rows) ? matrix.rows : [];
+  const priceRows = rows.filter(r => r && r.band && (Number.isFinite(bandLo(r.band)) || Number.isFinite(bandHi(r.band))));
+  const srcBands = priceRows.length ? priceRows.map(r => r.band) : (Array.isArray(matrix.bands) ? matrix.bands : []);
+  if(!srcBands.length) return fallback;
+  const edgeSet = new Set();
+  srcBands.forEach(b => {
+    const lo = bandLo(b), hi = bandHi(b);
+    if(Number.isFinite(lo) && lo > 0) edgeSet.add(Math.round(lo));
+    if(Number.isFinite(hi) && hi > 0 && hi < 1e8) edgeSet.add(Math.round(hi));
+  });
+  const edges = [...edgeSet].sort((a, b) => a - b);
+  return edges.length ? edges : fallback;
+}
+
+function importLineupToPlanSlide(slide, lineup, matrix, ds, ruleset, npdState, scope, opt){
+  const o = opt || {};
+  const sc = scope || pickScopeDefaults(ds);
+  const cards = (matrix && Array.isArray(matrix.cards)) ? matrix.cards : [];
+  const colA = (lineup && (lineup.colAxis || lineup.axisMode)) || (matrix && matrix.colAxis) || '';
+  const subA = (lineup && lineup.subColAxis) || (matrix && matrix.subColAxis) || '';
+  const entityAxis = (o.entityAxis === 'brand' || o.entityAxis === 'group')
+    ? o.entityAxis
+    : ((colA === 'brand' || subA === 'brand') ? 'brand' : ((colA === 'group' || subA === 'group') ? 'group' : (sc.entityAxis || 'group')));
+
+  const entityOfCard = c => {
+    const v = entityAxis === 'brand' ? (c.brand || c.group) : (c.group || c.brand);
+    return String(v || '').trim();
+  };
+
+  // 从对阵提取市场、品类、价位段与品牌/集团列顺序
+  if(lineup && lineup.market) sc.market = lineup.market;
+  const luSegFilter = lineup && lineup.filters && Array.isArray(lineup.filters.seg) ? lineup.filters.seg : [];
+  if(luSegFilter.length === 1) sc.seg = luSegFilter[0];
+  else if(cards.length){
+    const segCnt = new Map();
+    cards.forEach(c => { if(c.seg) segCnt.set(c.seg, (segCnt.get(c.seg) || 0) + (c.u || 1)); });
+    const topSeg = [...segCnt.entries()].sort((a, b) => b[1] - a[1])[0];
+    if(topSeg && topSeg[0] && (!sc.seg || sc.seg === 'ALL')) sc.seg = topSeg[0];
+  }
+
+  const priceEdges = extractPriceEdgesFromLineupMatrix(matrix, sc.priceEdges);
+  sc.priceEdges = priceEdges;
+  sc.entityAxis = entityAxis;
+  const bands = buildBandsFromEdges(priceEdges);
+
+  // 收集对阵中出现的实体（优先按对阵列序，再按销量降序）
+  const entUnits = new Map();
+  const colOrderMap = new Map();
+  const orderedEnts = [];
+  const pushEnt = (e, fromCol) => {
+    if(!e) return;
+    if(fromCol && !colOrderMap.has(e)) colOrderMap.set(e, colOrderMap.size);
+    if(!orderedEnts.includes(e)) orderedEnts.push(e);
+  };
+  if(matrix && Array.isArray(matrix.cols) && (colA === entityAxis || subA === entityAxis)){
+    matrix.cols.forEach(col => {
+      let k = '';
+      if(colA === entityAxis){
+        // 3D 对阵（如 group × segg）时 col.label 是子列维度，实体在一级 superMeta / superKey 中
+        k = subA
+          ? ((col.superMeta && (col.superMeta.label || col.superMeta.key)) || col.superKey || col.superGroup || '')
+          : (col.label || col.key || '');
+      }else{
+        k = (col.subMeta && (col.subMeta.label || col.subMeta.key)) || col.subLabel || col.label || col.key || '';
+      }
+      if(k) pushEnt(String(k).trim(), true);
+    });
+  }
+  cards.forEach(c => {
+    const e = entityOfCard(c);
+    if(!e) return;
+    entUnits.set(e, (entUnits.get(e) || 0) + (Number(c.u) || 1));
+    pushEnt(e, false);
+  });
+  orderedEnts.sort((a, b) => {
+    const ia = colOrderMap.has(a) ? colOrderMap.get(a) : 1e9;
+    const ib = colOrderMap.has(b) ? colOrderMap.get(b) : 1e9;
+    if(ia !== ib) return ia - ib;
+    return (entUnits.get(b) || 0) - (entUnits.get(a) || 0);
+  });
+
+  // 选定我方与对手（不设 3 个硬上限）
+  const focus = (lineup && lineup.focus && String(lineup.focus).trim()) || '';
+  let ourEntity = sc.ourGroup || 'Haier';
+  if(focus && orderedEnts.includes(focus)) ourEntity = focus;
+  else if(orderedEnts.includes(ourEntity)) { /* keep */ }
+  else {
+    const haierHit = orderedEnts.find(e => /haier/i.test(e));
+    if(haierHit) ourEntity = haierHit;
+    else if(orderedEnts[0]) ourEntity = orderedEnts[0];
+  }
+  const rivalEntities = orderedEnts.filter(e => e !== ourEntity);
+  sc.ourGroup = ourEntity;
+  sc.rivalGroups = rivalEntities.slice();
+  sc.groups = [ourEntity, ...rivalEntities];
+
+  const perBandRival = o.perBandRival || 2;
+  const perBandOur = o.perBandOur || 3;
+
+  const toPlanCard = (c, bi) => {
+    const asp = Number.isFinite(Number(c.asp)) ? Math.round(Number(c.asp)) : 0;
+    const u = Number.isFinite(Number(c.u)) ? Math.round(Number(c.u)) : 0;
+    const vBadge = c.badge || c.virtualBadge || '';
+    const imgSrc = (typeof c.image === 'string' && c.image.startsWith('data:image/'))
+      ? c.image
+      : ((typeof c.photo === 'string' && c.photo.startsWith('data:image/')) ? c.photo : '');
+    const launchStr = c.launchYm && c.launchYm !== '未上盘'
+      ? String(c.launchYm)
+      : ((c.attr && (c.attr.FIRST || c.attr.LAUNCHY)) ? String(c.attr.FIRST || c.attr.LAUNCHY) : '');
+    return {
+      id: puid('card'),
+      model: c.displayName || (Array.isArray(c.members) && c.members[0]) || c.model || '',
+      brand: c.brand || entityOfCard(c),
+      group: c.group || entityOfCard(c),
+      eec: c.eec || '',
+      vol: c.vol != null && Number.isFinite(Number(c.vol)) ? Math.round(Number(c.vol)) : null,
+      dims: c.dims || '',
+      asp,
+      units: u,
+      unitsText: c.isVirtual ? (vBadge || '新品/虚拟') : (u > 0 ? fmtUnitsShort(u) : ''),
+      launchYm: launchStr,
+      bandIdx: bi,
+      note: '',
+      tag: c.isVirtual ? (vBadge || '虚拟卡') : '',
+      isVirtual: !!c.isVirtual,
+      image: imgSrc,
+    };
+  };
+
+  // 按实体 × 价位段归档（保留虚拟卡 + 按销量精选每格 Top N）
+  const bucket = new Map();
+  for(const e of [ourEntity, ...rivalEntities]) bucket.set(e, bands.map(() => []));
+  for(const c of cards){
+    const e = entityOfCard(c);
+    if(!e || !bucket.has(e)) continue;
+    const bi = bandIndexOfPrice(c.asp, bands);
+    bucket.get(e)[bi].push(toPlanCard(c, bi));
+  }
+  const selectBest = (list, lim) => {
+    const sorted = list.slice().sort((a, b) => {
+      if(!!a.isVirtual !== !!b.isVirtual) return a.isVirtual ? -1 : 1;
+      return (b.units || 0) - (a.units || 0);
+    });
+    return sorted.slice(0, lim);
+  };
+
+  const rivalLanes = rivalEntities.map(e => ({
+    group: e,
+    entity: e,
+    entityAxis,
+    label: e,
+    widthRatio: 1,
+    byBand: bucket.get(e).map(l => selectBest(l, perBandRival)),
+  }));
+  const ourByBand = bucket.get(ourEntity).map(l => selectBest(l, perBandOur));
+
+  const share = computeShareMatrix(ds, ruleset, sc);
+  const lineupSnap = { bands, entityAxis, rivalLanes, ourByBand, emptyOurBands: ourByBand.map((l, bi) => l.length ? -1 : bi).filter(i => i >= 0) };
+  const draft = generateLocalPlanDraft(share, lineupSnap, npdState, sc);
+  const mktTitle = sc.market && sc.market !== 'ALL' ? sc.market : '欧洲';
+  const nextYrShort = String(share.year + 1).slice(2);
+  const luName = (lineup && lineup.name) || '对阵底图';
+
+  const targetSlide = slide || createRoadmapSlide(ds, ruleset, npdState, sc, {
+    id: o.id,
+    name: o.name || `${luName} · 规划地图`,
+    title: `${luName} 新品规划地图 - ${mktTitle}`,
+    profitSlideId: o.profitSlideId || '',
+  });
+  targetSlide.name = o.preserveName ? targetSlide.name : `${luName} · 规划地图`;
+  targetSlide.title = `${luName} 新品规划地图 - ${mktTitle}`;
+  targetSlide.linkedLineup = {
+    id: lineup ? lineup.id : '',
+    name: luName,
+    entityAxis,
+    cardCount: cards.length,
+    syncedAt: new Date().toISOString(),
+  };
+
+  targetSlide.elements.forEach(el => {
+    if(el.type === 'share_table'){
+      el.data.header = share.periodLabel;
+      el.data.matrix = share;
+    }else if(el.type === 'product_lane' && el.data.role === 'rival'){
+      el.data.header = entityAxis === 'brand' ? '竞品品牌' : '对手';
+      el.data.entityAxis = entityAxis;
+      el.data.lanes = rivalLanes.length ? rivalLanes : [{ group: '竞品', entity: '竞品', entityAxis, label: '待添竞品', widthRatio: 1, byBand: bands.map(() => []) }];
+      el.data.bands = bands;
+    }else if(el.type === 'product_lane' && el.data.role === 'our'){
+      el.data.header = `${ourEntity} 现状`;
+      el.data.entityAxis = entityAxis;
+      el.data.lanes = [{ group: ourEntity, entity: ourEntity, entityAxis, label: `${ourEntity} 机型`, widthRatio: 1, byBand: ourByBand }];
+      el.data.bands = bands;
+    }else if(el.type === 'conclusion'){
+      el.data.bands = bands;
+      el.data.rows = draft.conclusions;
+    }else if(el.type === 'future_lane'){
+      el.data.header = `${nextYrShort} 年阵容`;
+      el.data.bands = bands;
+      if(!Array.isArray(el.data.byBand) || el.data.byBand.length !== bands.length){
+        el.data.byBand = draft.futureByBand;
+      }
+    }else if(el.type === 'persona' && (!el.data.blocks || !el.data.blocks.length)){
+      el.data.blocks = defaultPersonaBlocks(bands, mktTitle);
+    }
+  });
+  reconcileAutoGapCallouts(targetSlide);
+  return { slide: targetSlide, scope: sc, importedCards: cards.length, entityAxis, rivalCount: rivalEntities.length };
 }
 function createElement(type, box, data){
   const b = {
@@ -1011,7 +1361,8 @@ function createElement(type, box, data){
 function createRoadmapSlide(ds, ruleset, npdState, scope, opt){
   const o = opt || {};
   const sc = scope || pickScopeDefaults(ds);
-  const { ourGroup, rivalGroups } = resolveScopeGroups(sc);
+  const { entityAxis, ourGroup, rivalGroups } = resolveScopeGroups(sc);
+  sc.entityAxis = entityAxis;
   sc.groups = [ourGroup, ...rivalGroups];
   const share = computeShareMatrix(ds, ruleset, sc);
   const lineup = extractLineupCardsForPlan(ds, ruleset, sc);
@@ -1026,14 +1377,16 @@ function createRoadmapSlide(ds, ruleset, npdState, scope, opt){
     createElement('persona', { x: 10, y: 104, w: 142, h: 604 }, { header: '用户', headerColor: '#1E4E79', blocks: defaultPersonaBlocks(bands, mktTitle), source: 'local' }),
     createElement('share_table', { x: 156, y: 104, w: 186, h: 604 }, { header: share.periodLabel, headerColor: '#1E4E79', matrix: share }),
     createElement('product_lane', { x: 346, y: 104, w: 300, h: 604 }, {
-      header: '对手', headerColor: '#1E4E79',
+      header: entityAxis === 'brand' ? '竞品品牌' : '对手', headerColor: '#1E4E79',
+      entityAxis,
       lanes: lineup.rivalLanes,
       bands,
       role: 'rival',
     }),
     createElement('product_lane', { x: 650, y: 104, w: 192, h: 604 }, {
       header: `${ourGroup} 现状`, headerColor: '#1E4E79',
-      lanes: [{ group: ourGroup, label: `${ourGroup} 机型`, byBand: lineup.ourByBand }],
+      entityAxis,
+      lanes: [{ group: ourGroup, entity: ourGroup, entityAxis, label: `${ourGroup} 机型`, widthRatio: 1, byBand: lineup.ourByBand }],
       bands,
       role: 'our',
     }),
@@ -1067,12 +1420,7 @@ function createRoadmapSlide(ds, ruleset, npdState, scope, opt){
     }),
   ];
 
-  // 高价空档自动放红虚线批注框「无产品」
-  if(lineup.emptyOurBands.length && lineup.emptyOurBands[0] <= 1){
-    elements.push(createElement('callout_box', { x: 660, y: 158, w: 170, h: 162 }, { label: '无产品', labelPos: 'center', border: '#C00000', strokeW: 1.8, dash: 'dashDot', color: '#C00000', fontSize: 12 }));
-  }
-
-  return {
+  const slide = {
     id: o.id || puid('sl'),
     name: o.name || `${segTitle} 目标与规划`,
     template: 'roadmap',
@@ -1081,6 +1429,8 @@ function createRoadmapSlide(ds, ruleset, npdState, scope, opt){
     showChrome: true,
     elements,
   };
+  reconcileAutoGapCallouts(slide);
+  return slide;
 }
 
 function createProfitSlide(ds, ruleset, scope, opt){
@@ -1106,108 +1456,241 @@ function createProfitSlide(ds, ruleset, scope, opt){
   };
 }
 
-/* ============================== 实时搜索 GfK / 新品库型号（用于卡片即点即换） ============================== */
+/* ============================== 轻量型号索引缓存 + 毫秒级多源检索引擎 ============================== */
+const MODEL_INDEX_CACHE = typeof WeakMap !== 'undefined' ? new WeakMap() : null;
+
+function buildPlanModelIndex(ds, scope){
+  if(!ds || !ds.n || !getCol(ds, 'MODEL')){
+    return { key: 'empty', items: [], byGroup: new Map(), byBrand: new Map(), groups: [], brands: [] };
+  }
+  const sc = scope || {};
+  const mkt = sc.market && sc.market !== 'ALL' ? sc.market : '';
+  const seg = sc.seg && sc.seg !== 'ALL' ? sc.seg : '';
+  const yr = sc.year ? Number(sc.year) : 0;
+  const pm = sc.periodMode || '';
+  const key = `${ds.n}|${mkt}|${seg}|${yr}|${pm}`;
+
+  let dsCache = MODEL_INDEX_CACHE ? MODEL_INDEX_CACHE.get(ds) : null;
+  if(dsCache && dsCache.has(key)) return dsCache.get(key);
+
+  const M = getCol(ds, 'MODEL'), B = getCol(ds, 'BRAND'), G = getCol(ds, 'GROUPF', 'GROUP');
+  const MKT = getCol(ds, 'COUNTRY'), S = getCol(ds, 'SEG', 'CAT1');
+  const EEC = getCol(ds, 'EEC'), VOL = getCol(ds, 'VOL'), U = getCol(ds, 'UNITS'), E = getCol(ds, 'EUR'), A = getCol(ds, 'ASP');
+  const W = getCol(ds, 'WIDTH'), D = getCol(ds, 'DEPTH'), H = getCol(ds, 'HEIGHT');
+  const win = (yr || pm) ? resolvePeriodWindows(ds, sc) : null;
+  const ymArr = ds.ym;
+  const mLabels = M.labels, mCodes = M.codes;
+  const agg = new Map();
+
+  for(let i = 0; i < ds.n; i++){
+    if(mkt && MKT && MKT.labels[MKT.codes[i]] !== mkt) continue;
+    if(seg && S && S.labels[S.codes[i]] !== seg) continue;
+    if(win && ymArr && !win.inCur(ymArr[i])) continue;
+    const model = mLabels[mCodes[i]];
+    if(!model || model === '(空)') continue;
+    let cur = agg.get(model);
+    if(!cur){
+      const brand = B ? (B.labels[B.codes[i]] === '(空)' ? '' : B.labels[B.codes[i]]) : '';
+      const group = G ? (G.labels[G.codes[i]] === '(空)' ? '' : G.labels[G.codes[i]]) : '';
+      cur = {
+        model,
+        brand: brand || group,
+        group: group || brand,
+        seg: S ? (S.labels[S.codes[i]] === '(空)' ? '' : S.labels[S.codes[i]]) : '',
+        eec: EEC ? (EEC.labels[EEC.codes[i]] === '(空)' ? '' : EEC.labels[EEC.codes[i]]) : '',
+        vol: VOL && VOL.kind === 'num' && Number.isFinite(VOL.vals[i]) ? Math.round(VOL.vals[i]) : null,
+        w: W && W.kind === 'num' && Number.isFinite(W.vals[i]) ? Math.round(W.vals[i]) : null,
+        d: D && D.kind === 'num' && Number.isFinite(D.vals[i]) ? Math.round(D.vals[i]) : null,
+        h: H && H.kind === 'num' && Number.isFinite(H.vals[i]) ? Math.round(H.vals[i]) : null,
+        u: 0, e: 0, aspSum: 0, aspN: 0, firstYm: ymArr ? ymArr[i] : 0,
+      };
+      agg.set(model, cur);
+    }
+    const u = U && Number.isFinite(U.vals[i]) ? U.vals[i] : 0;
+    const e = E && Number.isFinite(E.vals[i]) ? E.vals[i] : 0;
+    const a = A && Number.isFinite(A.vals[i]) && A.vals[i] > 0 ? A.vals[i] : (u > 0 && e > 0 ? e / u : 0);
+    if(u > 0) cur.u += u;
+    if(e > 0) cur.e += e;
+    if(a > 0){ cur.aspSum += a; cur.aspN++; }
+    if(ymArr && ymArr[i] > 0 && (cur.firstYm === 0 || ymArr[i] < cur.firstYm)) cur.firstYm = ymArr[i];
+  }
+
+  const items = [];
+  for(const it of agg.values()){
+    const asp = Math.round(it.u > 0 && it.e > 0 ? it.e / it.u : (it.aspN ? it.aspSum / it.aspN : 0));
+    items.push({
+      source: 'GfK',
+      sourceKey: 'gfk',
+      model: it.model,
+      brand: it.brand || it.group,
+      group: it.group || it.brand,
+      seg: it.seg,
+      eec: it.eec,
+      vol: it.vol,
+      dims: (it.w && it.h) ? `${it.w}*${it.d || '?'}*${it.h}` : '',
+      asp,
+      units: Math.round(it.u),
+      unitsText: fmtUnitsShort(it.u),
+      launchYm: fmtYm(it.firstYm),
+      _q: `${it.model} ${it.brand} ${it.group} ${it.seg}`.toLowerCase(),
+      _brandLc: String(it.brand || '').toLowerCase(),
+      _groupLc: String(it.group || '').toLowerCase(),
+    });
+  }
+  items.sort((a, b) => b.units - a.units);
+
+  const byGroup = new Map();
+  const byBrand = new Map();
+  const grpVol = new Map();
+  const brdVol = new Map();
+  for(const it of items){
+    if(it.group){
+      let arr = byGroup.get(it.group);
+      if(!arr){ arr = []; byGroup.set(it.group, arr); }
+      arr.push(it);
+      grpVol.set(it.group, (grpVol.get(it.group) || 0) + (it.units || 0));
+    }
+    if(it.brand){
+      let arr = byBrand.get(it.brand);
+      if(!arr){ arr = []; byBrand.set(it.brand, arr); }
+      arr.push(it);
+      brdVol.set(it.brand, (brdVol.get(it.brand) || 0) + (it.units || 0));
+    }
+  }
+  const groups = [...grpVol.entries()].sort((a, b) => b[1] - a[1]).map(x => x[0]);
+  const brands = [...brdVol.entries()].sort((a, b) => b[1] - a[1]).map(x => x[0]);
+  const modelSet = new Set(items.map(it => it.model.toUpperCase()));
+
+  const idx = { key, items, byGroup, byBrand, groups, brands, modelSet };
+  if(MODEL_INDEX_CACHE){
+    if(!dsCache){ dsCache = new Map(); MODEL_INDEX_CACHE.set(ds, dsCache); }
+    if(dsCache.size >= 8) dsCache.delete(dsCache.keys().next().value);
+    dsCache.set(key, idx);
+  }
+  return idx;
+}
+
 function searchCatalogModels(ds, npdState, query, opt){
   const o = opt || {};
   const q = String(query || '').trim().toLowerCase();
   const limit = o.limit || 24;
+  const sourceFilter = o.source || 'all'; // 'all' | 'gfk' | 'eprel' | 'concept'
+  const wantGroup = o.group && o.group !== 'ALL' ? String(o.group) : '';
+  const wantBrand = o.brand && o.brand !== 'ALL' ? String(o.brand) : '';
+  const wantGroupLc = wantGroup.toLowerCase();
+  const wantBrandLc = wantBrand.toLowerCase();
+  const band = o.band && (Number.isFinite(o.band.min) || Number.isFinite(o.band.max)) ? o.band : null;
+  const matchBand = asp => {
+    if(!band) return true;
+    const p = Number(asp) || 0;
+    if(p <= 0) return false;
+    const lo = Number.isFinite(band.min) ? band.min : 0;
+    const hi = Number.isFinite(band.max) ? band.max : Infinity;
+    return p >= lo && p < hi;
+  };
+
   const out = [];
   const seen = new Set();
 
-  if(ds && ds.n && ds.cols && ds.cols.MODEL){
-    const M = ds.cols.MODEL, B = ds.cols.BRAND, G = getCol(ds, 'GROUPF', 'GROUP');
-    const EEC = ds.cols.EEC, VOL = ds.cols.VOL, U = ds.cols.UNITS, E = ds.cols.EUR, A = ds.cols.ASP;
-    const W = ds.cols.WIDTH, D = ds.cols.DEPTH, H = ds.cols.HEIGHT;
-    const agg = new Map();
-    const mLabels = M.labels, mCodes = M.codes;
-    for(let i = 0; i < ds.n; i++){
-      const model = mLabels[mCodes[i]];
-      if(!model || model === '(空)') continue;
-      const brand = B ? B.labels[B.codes[i]] : '';
-      const group = G ? G.labels[G.codes[i]] : '';
-      if(q && !model.toLowerCase().includes(q) && !brand.toLowerCase().includes(q) && !group.toLowerCase().includes(q)) continue;
-      let cur = agg.get(model);
-      if(!cur){
-        cur = {
-          model, brand, group,
-          eec: EEC ? (EEC.labels[EEC.codes[i]] === '(空)' ? '' : EEC.labels[EEC.codes[i]]) : '',
-          vol: VOL && VOL.kind === 'num' && Number.isFinite(VOL.vals[i]) ? Math.round(VOL.vals[i]) : null,
-          w: W && W.kind === 'num' && Number.isFinite(W.vals[i]) ? Math.round(W.vals[i]) : null,
-          d: D && D.kind === 'num' && Number.isFinite(D.vals[i]) ? Math.round(D.vals[i]) : null,
-          h: H && H.kind === 'num' && Number.isFinite(H.vals[i]) ? Math.round(H.vals[i]) : null,
-          u: 0, e: 0, aspSum: 0, aspN: 0, firstYm: ds.ym ? ds.ym[i] : 0,
-        };
-        agg.set(model, cur);
-      }
-      const u = U && Number.isFinite(U.vals[i]) ? U.vals[i] : 0;
-      const e = E && Number.isFinite(E.vals[i]) ? E.vals[i] : 0;
-      const a = A && Number.isFinite(A.vals[i]) && A.vals[i] > 0 ? A.vals[i] : (u > 0 && e > 0 ? e / u : 0);
-      if(u > 0) cur.u += u;
-      if(e > 0) cur.e += e;
-      if(a > 0){ cur.aspSum += a; cur.aspN++; }
-      if(ds.ym && ds.ym[i] > 0 && (cur.firstYm === 0 || ds.ym[i] < cur.firstYm)) cur.firstYm = ds.ym[i];
-    }
-    const gfkList = [...agg.values()].sort((a, b) => b.u - a.u).slice(0, limit);
-    for(const it of gfkList){
+  if((sourceFilter === 'all' || sourceFilter === 'gfk') && ds && ds.n){
+    const idx = buildPlanModelIndex(ds, o.scope || null);
+    let pool = idx.items;
+    if(wantBrand && idx.byBrand.has(wantBrand)) pool = idx.byBrand.get(wantBrand);
+    else if(wantGroup && idx.byGroup.has(wantGroup)) pool = idx.byGroup.get(wantGroup);
+
+    for(let i = 0; i < pool.length && out.length < limit; i++){
+      const it = pool[i];
+      if(wantBrandLc && it._brandLc !== wantBrandLc) continue;
+      if(wantGroupLc && it._groupLc !== wantGroupLc) continue;
+      if(!matchBand(it.asp)) continue;
+      if(q && !it._q.includes(q)) continue;
       const key = it.model.toUpperCase();
+      if(seen.has(key)) continue;
       seen.add(key);
       out.push({
-        source: 'GfK',
+        source: it.source,
+        sourceKey: it.sourceKey,
         model: it.model,
-        brand: it.brand || it.group,
+        brand: it.brand,
         group: it.group,
+        seg: it.seg,
         eec: it.eec,
         vol: it.vol,
-        dims: (it.w && it.h) ? `${it.w}*${it.d || '?'}*${it.h}` : '',
-        asp: Math.round(it.u > 0 && it.e > 0 ? it.e / it.u : (it.aspN ? it.aspSum / it.aspN : 0)),
-        units: Math.round(it.u),
-        unitsText: fmtUnitsShort(it.u),
-        launchYm: fmtYm(it.firstYm),
+        dims: it.dims,
+        asp: it.asp,
+        units: it.units,
+        unitsText: it.unitsText,
+        launchYm: it.launchYm,
       });
     }
   }
 
-  if(npdState && Array.isArray(npdState.concepts)){
-    for(const c of npdState.concepts){
-      if(out.length >= limit + 8) break;
-      const nm = String(c.name || '');
-      if(!nm) continue;
-      if(q && !nm.toLowerCase().includes(q) && !String(c.seg || '').toLowerCase().includes(q)) continue;
-      if(seen.has(nm.toUpperCase())) continue;
-      seen.add(nm.toUpperCase());
-      const t = c.target || {};
+  if((sourceFilter === 'all' || sourceFilter === 'concept') && npdState && Array.isArray(npdState.concepts)){
+    const cap = sourceFilter === 'concept' ? limit : limit + 8;
+    for(const raw of npdState.concepts){
+      if(out.length >= cap) break;
+      const nc = normalizeNpdConcept(raw);
+      if(!nc || !nc.name) continue;
+      if(wantBrandLc && nc.brand.toLowerCase() !== wantBrandLc) continue;
+      if(wantGroupLc && nc.group.toLowerCase() !== wantGroupLc) continue;
+      if(band && nc.targetAsp > 0 && !matchBand(nc.targetAsp)) continue;
+      if(q && !`${nc.name} ${nc.brand} ${nc.group} ${nc.seg} ${nc.notes}`.toLowerCase().includes(q)) continue;
+      const key = nc.name.toUpperCase();
+      if(seen.has(key)) continue;
+      seen.add(key);
       out.push({
         source: '新品草案',
-        model: nm,
-        brand: 'Haier',
-        group: 'Haier',
-        eec: t.eec || '',
-        vol: t.vol || null,
-        dims: '',
-        asp: Number(c.targetAsp) || 0,
+        sourceKey: 'concept',
+        model: nc.name,
+        brand: nc.brand,
+        group: nc.group,
+        seg: nc.seg,
+        eec: nc.eec,
+        vol: nc.vol,
+        noise: nc.noise,
+        dims: nc.dims,
+        asp: nc.targetAsp,
         units: 0,
         unitsText: '',
-        launchYm: c.targetLaunch || '27.Q2',
-        specs: `${t.vol ? t.vol + 'L+' : ''}${t.eec ? ' · NEL:' + t.eec : ''}${t.noise ? ' · ' + t.noise + 'dB' : ''}`.replace(/^ · /, ''),
+        launchYm: nc.targetLaunch,
+        specs: nc.specs,
+        notes: nc.notes,
       });
     }
   }
-  if(npdState && Array.isArray(npdState.records) && out.length < limit){
+
+  if((sourceFilter === 'all' || sourceFilter === 'eprel') && npdState && Array.isArray(npdState.records)){
+    const cap = sourceFilter === 'eprel' ? limit : (out.length < limit ? limit + 10 : out.length);
+    const gfkModelSet = (o.onlyUnlaunched && ds && ds.n) ? buildPlanModelIndex(ds, null).modelSet : null;
     for(const r of npdState.records){
-      if(out.length >= limit + 10) break;
+      if(out.length >= cap) break;
       if(!r || !r.model) continue;
-      if(q && !r.model.toLowerCase().includes(q) && !String(r.brand || '').toLowerCase().includes(q) && !String(r.group || '').toLowerCase().includes(q)) continue;
-      if(seen.has(r.model.toUpperCase())) continue;
-      seen.add(r.model.toUpperCase());
+      const modelUp = String(r.model).toUpperCase();
+      if(o.onlyUnlaunched){
+        if(r.status){ if(r.status === 'landed') continue; }
+        else if(gfkModelSet && gfkModelSet.has(modelUp)) continue;
+      }
+      const rb = String(r.brand || r.group || '');
+      const rg = String(r.group || r.brand || '');
+      if(wantBrandLc && rb.toLowerCase() !== wantBrandLc) continue;
+      if(wantGroupLc && rg.toLowerCase() !== wantGroupLc) continue;
+      const asp = Number(r.estAsp) || 0;
+      if(band && asp > 0 && !matchBand(asp)) continue;
+      if(q && !`${r.model} ${rb} ${rg} ${r.seg || ''}`.toLowerCase().includes(q)) continue;
+      if(seen.has(modelUp)) continue;
+      seen.add(modelUp);
       out.push({
         source: 'EPREL',
+        sourceKey: 'eprel',
         model: r.model,
-        brand: r.brand || r.group || '',
-        group: r.group || '',
+        brand: rb,
+        group: rg,
+        seg: r.seg || '',
         eec: r.eec || '',
         vol: r.vol || null,
+        noise: r.noise || null,
         dims: (r.widthMm && r.heightMm) ? `${r.widthMm}*${r.depthMm || '?'}*${r.heightMm}` : '',
-        asp: Number(r.estAsp) || 0,
+        asp,
         units: 0,
         unitsText: '',
         launchYm: r.marketDate ? String(r.marketDate).slice(2, 10).replace(/-/g, '.') : '',
@@ -1255,16 +1738,22 @@ const api = {
   PROFIT_COLS,
   puid,
   buildBandsFromEdges,
+  bandIndexOfPrice,
   detectDatasetYears,
   detectDatasetMarkets,
   detectDatasetSegs,
+  detectAllEntities,
   detectAllGroups,
+  detectAllBrands,
+  detectTopEntities,
   detectTopGroups,
   pickScopeDefaults,
   resolveScopeGroups,
   fmtEurShort,
+  fmtUnitsShort,
   computeShareMatrix,
   extractLineupCardsForPlan,
+  normalizeNpdConcept,
   extractNpdFutureCards,
   extractNpdFutureCardsByBand,
   generateLocalPlanDraft,
@@ -1273,10 +1762,13 @@ const api = {
   buildPlanZhixiaonengPrompt,
   parseInsightsInput,
   applyPlanInsightsPayload,
+  reconcileAutoGapCallouts,
   syncRoadmapSlideToScope,
+  importLineupToPlanSlide,
   recalcProfitRow,
   recalcProfitTable,
   extractProfitRowsFromGfk,
+  buildPlanModelIndex,
   searchCatalogModels,
   parsePastedProfitTsv,
   createElement,

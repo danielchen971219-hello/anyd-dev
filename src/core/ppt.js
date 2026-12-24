@@ -3056,53 +3056,75 @@ function buildPlanDeckPptxBytes(deck, opt){
         const lanes = Array.isArray(d.lanes) && d.lanes.length ? d.lanes : [];
         const bands = Array.isArray(d.bands) && d.bands.length ? d.bands : [{ idx: 0, label: '' }];
         const nLanes = Math.max(1, lanes.length);
-        const laneW = w / nLanes;
+        const rawWeights = lanes.map(ln => (ln && Number(ln.widthRatio) > 0) ? Number(ln.widthRatio) : 1);
+        const weightSum = rawWeights.reduce((s, v) => s + v, 0) || nLanes;
+        const laneWs = lanes.length ? rawWeights.map(v => (v / weightSum) * w) : [w];
+        const laneXs = [];
+        let accX = x;
+        for(let li = 0; li < laneWs.length; li++){ laneXs.push(accX); accX += laneWs[li]; }
+
         const bodyY = y + hh + 2;
         const bodyH = Math.max(40, h - hh - 2);
-        const bandH = bodyH / Math.max(1, bands.length);
+        const hasAnyLabel = lanes.some(ln => ln && ln.label);
+        const topOff = hasAnyLabel ? 22 : 0;
+        const availBandH = (bodyH - topOff) / Math.max(1, bands.length);
 
-        // 画档位参考淡横线
+        // 画档位参考淡横线（扣除 22px 泳道列头偏移，与份额表/结论/27阵容像素级对齐）
         for(let bi = 1; bi < bands.length; bi++){
+          const gy = bodyY + topOff + bi * availBandH;
           sb.addLine(`PlanLaneGrid_${ei}_${bi}`, {
-            x1: planPxX(x), y1: planPxY(bodyY + bi * bandH), x2: planPxX(x + w), y2: planPxY(bodyY + bi * bandH),
+            x1: planPxX(x), y1: planPxY(gy), x2: planPxX(x + w), y2: planPxY(gy),
             stroke: 'CBD5E1', strokeW: 0.6, strokeDash: 'dash',
           });
         }
+        // 画泳道间竖向虚线分隔
+        for(let li = 1; li < lanes.length; li++){
+          sb.addLine(`PlanLaneSep_${ei}_${li}`, {
+            x1: planPxX(laneXs[li]), y1: planPxY(bodyY), x2: planPxX(laneXs[li]), y2: planPxY(bodyY + bodyH),
+            stroke: 'CBD5E1', strokeW: 0.5, strokeDash: 'dash',
+          });
+        }
         lanes.forEach((ln, li) => {
-          const lx = x + li * laneW;
-          let topOff = 0;
-          if(ln.label){
+          const lx = laneXs[li];
+          const lw = laneWs[li];
+          const compact = lw < 92;
+          const lblSize = lw < 72 ? 7.2 : (compact ? 7.8 : 8.5);
+          if(topOff > 0){
             sb.addRect(`PlanLaneLbl_${ei}_${li}`, {
-              x: planPxX(lx + 2), y: planPxY(bodyY), w: planPxW(laneW - 4), h: planPxH(18),
-              fill: null, padX: 0, padY: 0, valign: 'ctr',
-              paragraphs: [{ text: ln.label, size: 8.5, bold: true, color: '0057A8', align: 'ctr' }],
+              x: planPxX(lx), y: planPxY(bodyY), w: planPxW(lw), h: planPxH(topOff),
+              fill: 'F8FAFC', stroke: 'CBD5E1', strokeW: 0.45, padX: 0.02, padY: 0, valign: 'ctr',
+              paragraphs: [{ text: ln.label || ln.entity || ln.group || '', size: lblSize, bold: true, color: '0057A8', align: 'ctr' }],
             });
-            topOff = 18;
           }
-          const availBandH = (bodyH - topOff) / Math.max(1, bands.length);
           (ln.byBand || []).forEach((cards, bi) => {
             if(!Array.isArray(cards) || !cards.length) return;
             const slotH = availBandH / cards.length;
+            const fontBase = lw < 72 ? 5.2 : (compact ? 5.7 : 6.4);
+            const subFont = Math.max(4.8, fontBase - 0.5);
             cards.forEach((c, ci) => {
               const cy = bodyY + topOff + bi * availBandH + ci * slotH + 2;
-              const ch = Math.max(24, slotH - 4);
-              const imgW = Math.min(28, Math.round(laneW * 0.24));
-              if(c.image && /^data:image\//.test(c.image)){
-                sb.addImage(`PlanCardImg_${ei}_${li}_${bi}_${ci}`, c.image, { x: planPxX(lx + 3), y: planPxY(cy), w: planPxW(imgW), h: planPxH(ch - 2), dedup: true });
-              }else{
-                sb.addRect(`PlanCardWf_${ei}_${li}_${bi}_${ci}`, {
-                  x: planPxX(lx + 4), y: planPxY(cy + 2), w: planPxW(imgW - 2), h: planPxH(Math.max(14, ch - 6)),
-                  fill: 'E2E8F0', stroke: '94A3B8', strokeW: 0.4, padX: 0, padY: 0,
-                });
+              const ch = Math.max(20, slotH - 4);
+              const imgW = lw < 62 ? 0 : Math.min(28, Math.max(16, Math.round(lw * 0.24)));
+              if(imgW > 0){
+                if(c.image && /^data:image\//.test(c.image)){
+                  sb.addImage(`PlanCardImg_${ei}_${li}_${bi}_${ci}`, c.image, { x: planPxX(lx + 2), y: planPxY(cy), w: planPxW(imgW), h: planPxH(ch - 2), dedup: true });
+                }else{
+                  sb.addRect(`PlanCardWf_${ei}_${li}_${bi}_${ci}`, {
+                    x: planPxX(lx + 3), y: planPxY(cy + 2), w: planPxW(imgW - 2), h: planPxH(Math.max(12, ch - 6)),
+                    fill: 'E2E8F0', stroke: '94A3B8', strokeW: 0.4, padX: 0, padY: 0,
+                  });
+                }
               }
               const txtParas = [
-                { text: c.model || '', size: 6.4, bold: true, color: '0F172A' },
-                ...(c.vol || c.eec ? [{ text: `${c.eec ? c.eec + '/' : ''}${c.vol ? c.vol + 'L' : ''}`, size: 6, color: '047857', bold: true }] : []),
-                ...(c.asp ? [{ text: `ASP:${c.asp}€`, size: 6, color: '0057A8', bold: true }] : []),
-                ...(c.unitsText ? [{ text: `Units:${c.unitsText}`, size: 5.8, color: 'C2410C' }] : []),
+                { text: c.model || '', size: fontBase, bold: true, color: '0F172A' },
+                ...(c.vol || c.eec ? [{ text: `${c.eec ? c.eec + '/' : ''}${c.vol ? c.vol + 'L' : ''}`, size: subFont, color: '047857', bold: true }] : []),
+                ...(c.asp ? [{ text: `ASP:${c.asp}€`, size: subFont, color: '0057A8', bold: true }] : []),
+                ...(c.unitsText ? [{ text: `Units:${c.unitsText}`, size: Math.max(4.6, subFont - 0.2), color: 'C2410C' }] : []),
               ];
+              const txtX = imgW > 0 ? lx + imgW + 4 : lx + 3;
+              const txtW = Math.max(18, lw - (imgW > 0 ? imgW + 6 : 6));
               sb.addRect(`PlanCardTxt_${ei}_${li}_${bi}_${ci}`, {
-                x: planPxX(lx + imgW + 5), y: planPxY(cy), w: planPxW(Math.max(20, laneW - imgW - 8)), h: planPxH(ch),
+                x: planPxX(txtX), y: planPxY(cy), w: planPxW(txtW), h: planPxH(ch),
                 fill: null, padX: 0.01, padY: 0, valign: 'ctr', paragraphs: txtParas,
               });
             });

@@ -1,14 +1,37 @@
-# AnyD 多维数据分析工作台 · GfK（v5.5.0）
+# AnyD 多维数据分析工作台 · GfK（v5.6.0）
 
 **AnyD for GfK** 是一套面向家电 GfK 零售监测数据的**零安装、纯离线、全链路多维数据分析工作台**（支持浏览器单文件 HTML 版与 Windows / macOS Electron 桌面端，并可与智小能 AI 技能及 `agent-browser` 双向联动）。
 
-> 维护人：**陈贇豪**（工号：`20022510`） · 当前版本：**v5.5.0** · 架构详解见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+> 维护人：**陈贇豪**（工号：`20022510`） · 当前版本：**v5.6.0** · 架构详解见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 
 ---
 
 ## 一、完整更新日志（Changelog）
 
-### v5.5.0（最新）— 全新 16:9「规划」工作台、量/额双口径胶囊、对阵视口最大化与 EPREL 防卡死熔断
+### v5.6.0（最新）— 结合对阵的新品规划地图、按品牌/集团三源选品与交互导出全量修复
+
+#### 1. 双层规划地图 + 一键导入已有对阵（`.lu-card` 零改动）
+- **集团 / 品牌双轴自由泳道**（[src/core/plan.js](src/core/plan.js)、[src/app/12-plan.js](src/app/12-plan.js)、[src/styles/08-plan.css](src/styles/08-plan.css)）：
+  - 支持 `entityAxis: 'group' | 'brand'` 自由切换，自定义我方与任意数量对手品牌/集团（移除 3 个硬上限），泳道头静息清晰显示品牌名、悬停显露 `‹ + › ×` 快捷排序/加品/删列，支持拖拽列分隔条调宽与超窄列（`.is-narrow`）紧凑适配。
+  - 顶栏新增 **`↙ 导入对阵 ▾`**：直接将「对阵 (`lineup`)」已有品牌/集团阵容导入为规划底图（兼容真实 `AnyDLineup` 的 `lo/hi` 价位段、3D `group × segg` 复合列、虚拟卡 `badge` 与 `image`），支持「↻ 同步对阵更新」；`reconcileAutoGapCallouts` 自动避让 `+` 按钮并在补齐产品或切口径后清理过期空档提示。
+
+#### 2. 按品牌 / 集团毫秒级三源选品器
+- 点击泳道头或价位格 `+` 弹出带防抖的三源选品面板，默认按「当前市场 × 品类 × 目标品牌/集团 × 价位段」预筛，支持 **GfK 在售 / EPREL 未上盘 / 新品立项草案** 切换与批量勾选（确认才落位，零幽灵卡）。
+- 新增基于 `WeakMap` 按口径缓存的轻量化型号索引 `buildPlanModelIndex`（消除 28.6 万行每键全表扫描卡顿），并准确基于 `NPD_CACHE.diff.records` 与 `modelSet` 排除已在 GfK 上市的型号。
+
+#### 3. 三页数据闭环打通与「新品 (`npd`)」修复
+- 统一 `NPD.concepts` 扁平字段（`vol/eec/noise/notes/seg/targetAsp`）与 `AnyDPlan` 读取（兼容旧 `c.target.*`），打通新品立项草案「加入规划地图」直达入口；修复 `future_lane` 检查器同步按钮与 `buildHydratedDeckForExport` 对 `byBand` 补图。
+- 修复 [src/app/08c-lineup-render.js](src/app/08c-lineup-render.js) `loadLineups()` 持久化保留 `it.virtual` 与 `it.image`（[src/styles/05-lineup.css](src/styles/05-lineup.css) 0 行改动）。
+- 修复 [src/app/11-npd.js](src/app/11-npd.js) `<textarea>` 备注永远显示为空（补齐 `oninput`）与推对阵硬编码 `segg: 'BM'`；补齐新品池与定义器完整品牌筛选（移除 120 品牌截断）。
+
+#### 4. 拖拽 / 缩放 / 多品牌排版 / 导出全量修复
+- 禁止全量 `<img>` 原生拖拽，补齐 `preventDefault`、过阈值懒捕获 `setPointerCapture`、`pointercancel` 清理与拖后屏蔽 `click`；支持 6–8px 边框热区缩放，修复左/上边越界反向撑大、箭头缩放 SVG/`<marker>` 实时更新与撤销还原、删框即时清 DOM（零僵尸框）、`⌘+滚轮` 阻止整页双缩放、`openPlanPop` 适配全局缩放与边界钳制。
+- 修复顶栏三段布局居中与防重叠（1440/1280/1024px）；优化 6 品牌（8 列）份额表动态列宽、防串格与数字完整显示；修复份额表双击按 `Esc`/失焦/非法输入丢失 `%` 与 `▲/▼` 标签。
+- 修复 [src/core/ppt.js](src/core/ppt.js) 泳道价位虚线未扣 22px 子表头偏移、支持 `widthRatio` 列宽比例与 `future_lane.byBand` 实拍图嵌入；补全 `exportPlanSlidePng` 绘制全部 8 栏（仍严格排除 `data-no-export="true"` 口径胶囊）。
+
+---
+
+### v5.5.0 — 全新 16:9「规划」工作台、量/额双口径胶囊、对阵视口最大化与 EPREL 防卡死熔断
 
 #### 1. 全新 16:9「规划」（`plan`）汇报工作台
 - **Apple Keynote 极简交互与双标准母版**（[src/core/plan.js](src/core/plan.js)、[src/app/12-plan.js](src/app/12-plan.js)、[src/styles/08-plan.css](src/styles/08-plan.css)）：

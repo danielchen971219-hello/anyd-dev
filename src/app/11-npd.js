@@ -16,6 +16,7 @@ const NPD_UI = {
   alertFilter: 'all',       // 'all' | 'high' | 'medium' | 'info' | 'starred'
   alertLimit: 60,
   catGroup: 'ALL',
+  catBrand: 'ALL',
   catStatus: 'unlaunched',  // 'unlaunched' | 'variant' | 'landed' | 'ALL'
   catSource: 'ALL',         // 'ALL' | 'eprel' | 'brand_site' | 'retail' | 'custom' | 'cross'
   catEec: 'ALL',
@@ -1406,6 +1407,7 @@ function ensureDraft(cache){
       band: spec.band,
       market: NPD_UI.defMarket,
       ourGroup: NPD.rules.ourGroup || 'Haier',
+      brand: NPD.rules.ourGroup || 'Haier',
       eec: t.eec,
       kwh: t.kwh,
       noise: t.noise,
@@ -1439,6 +1441,7 @@ function jumpToDefinerFor(opts){
     band: spec.band,
     market: NPD_UI.defMarket,
     ourGroup: NPD.rules.ourGroup || 'Haier',
+    brand: NPD.rules.ourGroup || 'Haier',
     eec: opts.eec || (opts.benchmark && opts.benchmark.eec) || t.eec,
     kwh: (opts.benchmark && opts.benchmark.kwh) ? Math.max(85, opts.benchmark.kwh - 5) : t.kwh,
     noise: (opts.benchmark && opts.benchmark.noise) ? Math.max(30, opts.benchmark.noise - 1) : t.noise,
@@ -2426,10 +2429,20 @@ function renderNpdCatalogPane(rootEl, cache){
   const btnModePf = h('button', { type: 'button', class: 'npd-subtab', onclick: () => { NPD_UI.viewMode = 'platform'; redrawCatalog(true); } }, '平台族');
   const btnModeMod = h('button', { type: 'button', class: 'npd-subtab', onclick: () => { NPD_UI.viewMode = 'model'; redrawCatalog(true); } }, '明细型号');
 
+  const brandSel = h('select', { onchange: e => { NPD_UI.catBrand = e.target.value; redrawCatalog(true); } });
+  const syncBrandOpts = () => {
+    const src = NPD_UI.catGroup === 'ALL' ? allRecs : allRecs.filter(r => r.group === NPD_UI.catGroup);
+    const brands = ['ALL', ...new Set(src.map(r => r.brand).filter(Boolean))].sort((a, b) => a === 'ALL' ? -1 : (b === 'ALL' ? 1 : a.localeCompare(b)));
+    if(!brands.includes(NPD_UI.catBrand)) NPD_UI.catBrand = 'ALL';
+    brandSel.innerHTML = '';
+    brands.forEach(b => brandSel.append(h('option', { value: b, selected: NPD_UI.catBrand === b }, b === 'ALL' ? '全部品牌' : b)));
+  };
+  syncBrandOpts();
+
   const grpBtns = groups.map(g => {
     const btn = h('button', {
       type: 'button', class: 'npd-pill' + (NPD_UI.catGroup === g ? ' on' : ''),
-      onclick: () => { NPD_UI.catGroup = g; redrawCatalog(true); },
+      onclick: () => { NPD_UI.catGroup = g; syncBrandOpts(); redrawCatalog(true); },
     }, g === 'ALL' ? '全集团' : g);
     btn.dataset.g = g;
     return btn;
@@ -2447,6 +2460,7 @@ function renderNpdCatalogPane(rootEl, cache){
 
   const filterBar = h('div', { class: 'npd-filter-bar' },
     h('div', { class: 'npd-grp-pills' }, ...grpBtns),
+    brandSel,
     mkSel(NPD_UI.catStatus, [['unlaunched', '仅看未上盘'], ['variant', '系列变体'], ['landed', '已登陆在售'], ['ALL', '全部状态']], v => NPD_UI.catStatus = v),
     mkSel(NPD_UI.catSource, [['ALL', '全部来源'], ['eprel', 'EPREL 官方'], ['brand_site', '品牌官网'], ['retail', '零售电商'], ['custom', '自定义网站'], ['cross', '⚡ 跨源命中']], v => NPD_UI.catSource = v),
     mkSel(NPD_UI.catSeg, segs.map(s => [s, s === 'ALL' ? '全部品类' : s]), v => NPD_UI.catSeg = v),
@@ -2538,6 +2552,18 @@ function renderNpdCatalogPane(rootEl, cache){
               eprelId: r.eprelId, badge: r.status === 'unlaunched' ? (r.eprelId ? 'EPREL 未上盘' : '官网未上盘') : 'EPREL 变体',
             }),
           }, '入对阵'),
+          typeof pushModelToPlanMap === 'function' ? h('button', {
+            type: 'button', class: 'btn sm ghost',
+            onclick: () => pushModelToPlanMap({
+              target: 'lane',
+              model: r.model, brand: r.brand || r.group, group: r.group || r.brand,
+              eec: r.eec || '', vol: r.vol || null, noise: r.noise || null,
+              dims: (r.widthMm && r.heightMm) ? `${r.widthMm}*${r.depthMm || '?'}*${r.heightMm}` : '',
+              asp: r.estAsp || (r.gfkMatch && r.gfkMatch.asp) || 0,
+              launchYm: r.marketDate ? String(r.marketDate).slice(2, 10).replace(/-/g, '.') : '',
+              tag: 'EPREL',
+            }),
+          }, '入规划') : null,
           extUrl ? h('a', { href: extUrl, target: '_blank', rel: 'noopener noreferrer', class: 'btn sm ghost', title: r.eprelUrl ? '前往欧盟 EPREL 页面' : '前往来源竞品网页' }, '↗') : null,
           h('button', { type: 'button', class: 'btn sm ghost', title: '剔除误抓噪声（后续刷新自动忽略）', onclick: () => ignoreNpdModel(r.model) }, '×'))));
   };
@@ -2578,6 +2604,18 @@ function renderNpdCatalogPane(rootEl, cache){
               eprelId: rep.eprelId, badge: 'EPREL 未上盘',
             }),
           }, '入对阵'),
+          typeof pushModelToPlanMap === 'function' ? h('button', {
+            type: 'button', class: 'btn sm ghost',
+            onclick: () => pushModelToPlanMap({
+              target: 'lane',
+              model: rep.model, brand: rep.brand || p.group, group: p.group || rep.brand,
+              eec: p.eec || '', vol: p.vol || null, noise: p.noise || null,
+              dims: (p.widthMm && p.heightMm) ? `${p.widthMm}*${p.depthMm || '?'}*${p.heightMm}` : '',
+              asp: rep.estAsp || (rep.gfkMatch && rep.gfkMatch.asp) || 0,
+              launchYm: p.latestDate ? String(p.latestDate).slice(2, 10).replace(/-/g, '.') : '',
+              tag: 'EPREL',
+            }),
+          }, '入规划') : null,
           rep.eprelUrl ? h('a', { href: rep.eprelUrl, target: '_blank', rel: 'noopener noreferrer', class: 'btn sm ghost', title: '前往欧盟 EPREL 电子能效页' }, '↗') : null)));
   };
 
@@ -2631,6 +2669,7 @@ function renderNpdCatalogPane(rootEl, cache){
     const q = NPD_UI.catQ.trim().toLowerCase();
     const matchRec = r => {
       if(NPD_UI.catGroup !== 'ALL' && r.group !== NPD_UI.catGroup) return false;
+      if(NPD_UI.catBrand !== 'ALL' && r.brand !== NPD_UI.catBrand) return false;
       if(NPD_UI.catStatus !== 'ALL' && r.status !== NPD_UI.catStatus) return false;
       if(NPD_UI.catSource !== 'ALL'){
         const srcs = Array.isArray(r.sources) && r.sources.length ? r.sources : [r.sourceType || 'eprel'];
@@ -2820,15 +2859,30 @@ function renderNpdDefinerPane(rootEl, cache){
       h('option', { value: 'FS', selected: draft.fb !== 'BI' }, '独立式 FS'),
       h('option', { value: 'BI', selected: draft.fb === 'BI' }, '嵌入式 BI')));
 
+  const pinnedBrands = [draft.brand || draft.ourGroup || 'Haier', draft.ourGroup || 'Haier'].filter(Boolean);
+  const brandExtra = new Set();
+  if(typeof DS !== 'undefined' && DS && DS.cols && DS.cols.BRAND && Array.isArray(DS.cols.BRAND.labels)){
+    DS.cols.BRAND.labels.forEach(b => { if(b && b !== EMPTY && b !== 'other') brandExtra.add(b); });
+  }
+  (NPD.records || []).forEach(r => { if(r && r.brand) brandExtra.add(r.brand); });
+  pinnedBrands.forEach(b => brandExtra.delete(b));
+  const brandList = [...new Set(pinnedBrands), ...[...brandExtra].sort((a, b) => a.localeCompare(b))];
+  const brandSel = h('div', { class: 'npd-field' },
+    h('label', null, '归属品牌'),
+    h('select', { onchange: e => { draft.brand = e.target.value; renderNpdTab(); } },
+      ...brandList.map(b => h('option', { value: b, selected: (draft.brand || draft.ourGroup || 'Haier') === b }, b))));
+
   const noteField = h('div', { class: 'npd-field span4' },
     h('label', null, '企划差异化卖点 / BOM 备注'),
     h('textarea', {
-      rows: 2, value: draft.notes || '', placeholder: '例如：变温抽屉 + 双循环风冷 + 超薄发泡层提升容积效率…',
+      rows: 2, placeholder: '例如：变温抽屉 + 双循环风冷 + 超薄发泡层提升容积效率…',
+      oninput: e => { draft.notes = e.target.value; },
       onchange: e => { draft.notes = e.target.value; },
-    }));
+    }, draft.notes || ''));
 
   const formGrid = h('div', { class: 'npd-form-grid' },
     mkInp('立项草案名称', 'name', 'text', { cls: 'span2' }),
+    brandSel,
     mkInp('目标分类', 'seg', 'text'),
     fbSel,
     eecSel,
@@ -2840,6 +2894,10 @@ function renderNpdDefinerPane(rootEl, cache){
     mkInp('深 (mm)', 'depthMm', 'number', { min: 450, max: 950 }),
     mkInp('目标零售均价 (€)', 'targetAsp', 'number', { min: 150, max: 5000 }),
     noteField);
+
+  const inferDraftSegg = seg => (typeof AnyDNpd !== 'undefined' && typeof AnyDNpd.guessSegGroup === 'function')
+    ? AnyDNpd.guessSegGroup(seg, typeof RULESET !== 'undefined' ? RULESET : null)
+    : 'BM';
 
   const radarBox = h('div', { class: 'npd-radar-box' });
   const scoreCard = h('div', { class: 'npd-score-box' },
@@ -2856,6 +2914,7 @@ function renderNpdDefinerPane(rootEl, cache){
           npdPushUndo('保存新品立项草案');
           const rec = Object.assign({}, clone(draft), {
             id: NPD_UI.editingConceptId || ('npd_' + uid()),
+            brand: draft.brand || draft.ourGroup || 'Haier',
             score: evalRes.total,
             updatedAt: new Date().toISOString(),
           });
@@ -2871,12 +2930,28 @@ function renderNpdDefinerPane(rootEl, cache){
       h('button', {
         type: 'button', class: 'btn sm ghost',
         onclick: () => pushVirtualToLineup({
-          model: draft.name || '新品草案', brand: draft.ourGroup || 'Haier', group: draft.ourGroup || 'Haier',
-          seg: draft.seg, segg: 'BM', fb: draft.fb, asp: draft.targetAsp, vol: draft.vol, eec: draft.eec,
+          model: draft.name || '新品草案', brand: draft.brand || draft.ourGroup || 'Haier', group: draft.ourGroup || 'Haier',
+          seg: draft.seg, segg: inferDraftSegg(draft.seg), fb: draft.fb, asp: draft.targetAsp, vol: draft.vol, eec: draft.eec,
           widthMm: draft.widthMm, heightMm: draft.heightMm, depthMm: draft.depthMm, noise: draft.noise, kwh: draft.kwh,
           badge: '我方新品草案',
         }),
-      }, '送入对阵预演')));
+      }, '送入对阵预演'),
+      typeof pushModelToPlanMap === 'function' ? h('button', {
+        type: 'button', class: 'btn sm ghost',
+        onclick: () => pushModelToPlanMap({
+          target: 'future',
+          model: draft.name || '新品草案',
+          brand: draft.brand || draft.ourGroup || 'Haier',
+          group: draft.ourGroup || 'Haier',
+          asp: draft.targetAsp || 0,
+          vol: draft.vol || null,
+          eec: draft.eec || '',
+          noise: draft.noise || null,
+          notes: draft.notes || '',
+          seg: draft.seg || '',
+          launchYm: draft.targetLaunch || '27.Q2',
+        }),
+      }, '加入规划地图') : null));
 
   const rivalsBlock = h('div', { class: 'npd-rivals' },
     h('div', { class: 'npd-rival-list' },
@@ -2915,6 +2990,7 @@ function renderNpdDefinerPane(rootEl, cache){
       ? h('div', { class: 'npd-drafts' }, ...NPD.concepts.map(c => h('article', { class: 'npd-draft' },
           h('div', { class: 'npd-draft-hd' },
             h('b', null, c.name),
+            c.brand ? h('span', { class: 'npd-tag', style: 'margin-left:auto;margin-right:4px' }, c.brand) : null,
             h('span', { class: 'npd-draft-score' }, `${c.score ?? '—'}分`)),
           h('div', { class: 'mono', style: 'font-size:11.5px;color:var(--ink-2)' }, `${c.seg} (${c.fb}) · ${c.eec}级 · ${c.vol}L · ${c.kwh}kWh · ${c.noise}dB · €${c.targetAsp}`),
           h('div', { class: 'note' }, `${c.heightMm}×${c.widthMm}×${c.depthMm} mm${c.benchmarkModel ? ' · 对标 ' + c.benchmarkModel : ''}`),
@@ -2929,6 +3005,22 @@ function renderNpdDefinerPane(rootEl, cache){
               },
             }, '载入编辑'),
             h('button', { type: 'button', class: 'btn sm ghost', onclick: () => exportNpdConceptPptx(c, cache) }, 'PPTX'),
+            typeof pushModelToPlanMap === 'function' ? h('button', {
+              type: 'button', class: 'btn sm ghost',
+              onclick: () => pushModelToPlanMap({
+                target: 'future',
+                model: c.name || '新品草案',
+                brand: c.brand || c.ourGroup || 'Haier',
+                group: c.ourGroup || 'Haier',
+                asp: c.targetAsp || 0,
+                vol: c.vol ?? c.target?.vol ?? null,
+                eec: c.eec || c.target?.eec || '',
+                noise: c.noise ?? c.target?.noise ?? null,
+                notes: c.notes || c.sellingPoints || '',
+                seg: c.seg || '',
+                launchYm: c.targetLaunch || '27.Q2',
+              }),
+            }, '入规划') : null,
             h('button', {
               type: 'button', class: 'btn sm ghost',
               onclick: () => {

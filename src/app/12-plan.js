@@ -15,6 +15,7 @@ const PLAN_UI = {
 };
 const PLAN_PHOTO_MAP = new Map();
 let PLAN_POP_EL = null;
+let PLAN_POP_CLEANUP = null;
 let PLAN_STAGE_RO = null;
 let PLAN_CTX_BAR = null;
 
@@ -57,8 +58,13 @@ function planPersistState(){
       if(el.type === 'product_lane' && el.data && Array.isArray(el.data.lanes)){
         el.data.lanes.forEach(ln => (ln.byBand || []).forEach(b => (b || []).forEach(c => { if(c.image && c.image.startsWith('blob:')) c.image = ''; })));
       }
-      if(el.type === 'future_lane' && el.data && Array.isArray(el.data.cards)){
-        el.data.cards.forEach(c => { if(c.image && c.image.startsWith('blob:')) c.image = ''; });
+      if(el.type === 'future_lane' && el.data){
+        if(Array.isArray(el.data.cards)){
+          el.data.cards.forEach(c => { if(c.image && c.image.startsWith('blob:')) c.image = ''; });
+        }
+        if(Array.isArray(el.data.byBand)){
+          el.data.byBand.forEach(b => (b || []).forEach(c => { if(c && c.image && c.image.startsWith('blob:')) c.image = ''; }));
+        }
       }
     });
   });
@@ -150,6 +156,7 @@ if(typeof registerHistAdapter === 'function'){
 
 /* ============================== 毛玻璃浮层管理 ============================== */
 function closePlanPop(){
+  if(PLAN_POP_CLEANUP){ try{ PLAN_POP_CLEANUP(); }catch{} PLAN_POP_CLEANUP = null; }
   if(PLAN_POP_EL){ PLAN_POP_EL.remove(); PLAN_POP_EL = null; }
 }
 
@@ -157,25 +164,32 @@ function openPlanPop(anchorEl, contentNodes, extraCls){
   closePlanPop();
   const pop = h('div', { class: 'pl-pop' + (extraCls ? ' ' + extraCls : ''), role: 'menu' }, ...(Array.isArray(contentNodes) ? contentNodes : [contentNodes]));
   document.body.append(pop);
+  const z = (typeof getAppZoomFactor === 'function' && getAppZoomFactor()) || 1;
   const r = anchorEl && anchorEl.getBoundingClientRect ? anchorEl.getBoundingClientRect() : { left: 200, bottom: 120, right: 200, top: 100 };
   const pr = pop.getBoundingClientRect();
-  let left = r.left;
-  let top = r.bottom + 6;
-  if(left + pr.width > window.innerWidth - 10) left = Math.max(10, window.innerWidth - pr.width - 10);
-  if(top + pr.height > window.innerHeight - 10) top = Math.max(10, r.top - pr.height - 6);
+  const vw = window.innerWidth / z, vh = window.innerHeight / z;
+  const pw = (pr.width / z) || pop.offsetWidth || 240;
+  const ph = (pr.height / z) || pop.offsetHeight || 160;
+  let left = Math.max(10, r.left / z);
+  let top = Math.max(10, r.bottom / z + 6);
+  if(left + pw > vw - 10) left = Math.max(10, vw - pw - 10);
+  if(top + ph > vh - 10) top = Math.max(10, r.top / z - ph - 6);
   pop.style.left = `${Math.round(left)}px`;
   pop.style.top = `${Math.round(top)}px`;
   PLAN_POP_EL = pop;
-  setTimeout(() => {
+  let timer = setTimeout(() => {
+    timer = 0;
+    if(PLAN_POP_EL !== pop) return;
     const onDocDown = ev => {
-      if(!PLAN_POP_EL) { document.removeEventListener('pointerdown', onDocDown, true); return; }
-      if(PLAN_POP_EL.contains(ev.target)) return;
+      if(PLAN_POP_EL !== pop){ document.removeEventListener('pointerdown', onDocDown, true); return; }
+      if(pop.contains(ev.target)) return;
       if(anchorEl && anchorEl.contains && anchorEl.contains(ev.target)) return;
       closePlanPop();
-      document.removeEventListener('pointerdown', onDocDown, true);
     };
     document.addEventListener('pointerdown', onDocDown, true);
+    PLAN_POP_CLEANUP = () => document.removeEventListener('pointerdown', onDocDown, true);
   }, 0);
+  PLAN_POP_CLEANUP = () => { if(timer) clearTimeout(timer); };
   return pop;
 }
 
@@ -183,6 +197,7 @@ function openPlanPop(anchorEl, contentNodes, extraCls){
 function startInlineEdit(targetEl, initialText, opts, onCommit){
   if(!targetEl || targetEl.dataset.editing === '1') return;
   const o = opts || {};
+  const origHtml = targetEl.innerHTML;
   targetEl.dataset.editing = '1';
   targetEl.classList.add('pl-editing');
   targetEl.setAttribute('contenteditable', 'true');
@@ -209,9 +224,9 @@ function startInlineEdit(targetEl, initialText, opts, onCommit){
     targetEl.removeEventListener('blur', onBlur);
     targetEl.removeEventListener('keydown', onKey);
     if(commit && cleaned !== String(initialText ?? '')){
-      onCommit(cleaned);
-    }else if(!commit){
-      targetEl.textContent = String(initialText ?? '');
+      if(onCommit(cleaned) === false) targetEl.innerHTML = origHtml;
+    }else{
+      targetEl.innerHTML = origHtml;
     }
   };
   const onBlur = () => finish(true);
@@ -240,7 +255,7 @@ async function planHydrateCanvasPhotos(root){
     }
     if(url && slot.isConnected && !slot.querySelector('img')){
       slot.innerHTML = '';
-      slot.append(h('img', { src: url, alt: model }));
+      slot.append(h('img', { src: url, alt: model, draggable: 'false' }));
     }
   }
 }
@@ -276,11 +291,23 @@ async function buildHydratedDeckForExport(){
           }
         }
       }
-      if(el.type === 'future_lane' && el.data && Array.isArray(el.data.cards)){
-        for(const c of el.data.cards){
-          if(!c.image || !c.image.startsWith('data:image/')){
-            const du = await planResolvePhotoDataUrl(c.model);
-            if(du) c.image = du;
+      if(el.type === 'future_lane' && el.data){
+        if(Array.isArray(el.data.cards)){
+          for(const c of el.data.cards){
+            if(c && (!c.image || !c.image.startsWith('data:image/'))){
+              const du = await planResolvePhotoDataUrl(c.model);
+              if(du) c.image = du;
+            }
+          }
+        }
+        if(Array.isArray(el.data.byBand)){
+          for(const b of el.data.byBand){
+            for(const c of (b || [])){
+              if(c && (!c.image || !c.image.startsWith('data:image/'))){
+                const du = await planResolvePhotoDataUrl(c.model);
+                if(du) c.image = du;
+              }
+            }
           }
         }
       }
@@ -296,7 +323,7 @@ async function exportPlanPptx(){
   toast('正在生成 16:9 原生可编辑 PPTX…', { ms: 2000 });
   const deck = await buildHydratedDeckForExport();
   const title = (deck.slides[0] && deck.slides[0].title) || 'AnyD_规划汇报';
-  const res = AnyDPPT.buildPlanDeckPptxBlob(deck, { appVer: typeof AnyDVersion !== 'undefined' ? AnyDVersion.app : '5.5.0' });
+  const res = AnyDPPT.buildPlanDeckPptxBlob(deck, { appVer: typeof AnyDVersion !== 'undefined' ? AnyDVersion.app : '5.6.0' });
   const outName = `${safeName(title)}_规划汇报.pptx`;
   const ret = await exportOut('pptx', outName, res.blob, '规划汇报');
   toast(`已导出 ${res.slides} 页原生可编辑 16:9 PPTX（含 ${res.images || 0} 张实拍图）`);
@@ -305,8 +332,40 @@ async function exportPlanPptx(){
 
 async function exportPlanSlidePng(){
   ensurePlanLoaded();
-  const sl = planActiveSlide();
-  if(!sl) return;
+  const active = planActiveSlide();
+  if(!active) return;
+  toast('正在渲染高清 2× PNG…', { ms: 1500 });
+  const deck = await buildHydratedDeckForExport();
+  const sl = (deck.slides || []).find(s => s.id === active.id) || active;
+
+  // 预加载全部 data:image 图片
+  const imgCache = new Map();
+  const loadImg = src => {
+    if(!src || typeof src !== 'string') return Promise.resolve(null);
+    if(imgCache.has(src)) return Promise.resolve(imgCache.get(src));
+    return new Promise(resolve => {
+      const im = new Image();
+      im.onload = () => { imgCache.set(src, im); resolve(im); };
+      im.onerror = () => { imgCache.set(src, null); resolve(null); };
+      im.src = src;
+    });
+  };
+  const urlsToLoad = [];
+  if(deck.brandLogo) urlsToLoad.push(deck.brandLogo);
+  for(const el of (sl.elements || [])){
+    const d = el && el.data;
+    if(!d) continue;
+    if(el.type === 'image' && d.src) urlsToLoad.push(d.src);
+    if(el.type === 'product_lane' && Array.isArray(d.lanes)){
+      d.lanes.forEach(ln => (ln.byBand || []).forEach(b => (b || []).forEach(c => { if(c && c.image) urlsToLoad.push(c.image); })));
+    }
+    if(el.type === 'future_lane'){
+      (d.cards || []).forEach(c => { if(c && c.image) urlsToLoad.push(c.image); });
+      (d.byBand || []).forEach(b => (b || []).forEach(c => { if(c && c.image) urlsToLoad.push(c.image); }));
+    }
+  }
+  await Promise.all([...new Set(urlsToLoad)].map(loadImg));
+
   const W = 1280, H = 720, S = 2;
   const canvas = document.createElement('canvas');
   canvas.width = W * S; canvas.height = H * S;
@@ -314,31 +373,63 @@ async function exportPlanSlidePng(){
   if(!ctx) return;
   ctx.scale(S, S);
   ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, W, H);
-  const brandColor = PLAN.brandColor || '#0057A8';
+  const brandColor = deck.brandColor || '#0057A8';
   const ff = '"PingFang SC","Microsoft YaHei",system-ui,sans-serif';
+
+  const drawImgContain = (im, rx, ry, rw, rh) => {
+    if(!im || !im.naturalWidth || !im.naturalHeight || rw <= 0 || rh <= 0) return;
+    const sc = Math.min(rw / im.naturalWidth, rh / im.naturalHeight);
+    const dw = im.naturalWidth * sc, dh = im.naturalHeight * sc;
+    ctx.drawImage(im, rx + (rw - dw) / 2, ry + (rh - dh) / 2, dw, dh);
+  };
+  const drawHeaderBar = (x, y, w, text, color) => {
+    if(!text) return 0;
+    ctx.fillStyle = color || '#1E4E79';
+    ctx.fillRect(x, y, w, 24);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = `700 11.5px ${ff}`;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(String(text), x + w / 2, y + 12, Math.max(10, w - 8));
+    return 24;
+  };
+  const clipRect = (x, y, w, h, fn) => {
+    ctx.save(); ctx.beginPath(); ctx.rect(x, y, w, h); ctx.clip(); fn(); ctx.restore();
+  };
+
   if(sl.showChrome !== false){
     ctx.fillStyle = brandColor;
     ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(1004, 0); ctx.lineTo(1068, 31); ctx.lineTo(1004, 62); ctx.lineTo(0, 62); ctx.closePath(); ctx.fill();
-    ctx.fillStyle = '#fff'; ctx.font = `700 28px ${ff}`; ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#fff'; ctx.font = `700 28px ${ff}`; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
     ctx.fillText(String(sl.title || ''), 22, 31, 960);
-    ctx.fillStyle = brandColor; ctx.font = `800 32px Arial,sans-serif`; ctx.textAlign = 'right';
-    ctx.fillText(PLAN.brandText || 'Haier', 1260, 31); ctx.textAlign = 'left';
+    const logoImg = deck.brandLogo ? imgCache.get(deck.brandLogo) : null;
+    if(logoImg){
+      drawImgContain(logoImg, 1104, 8, 158, 46);
+    }else{
+      ctx.fillStyle = brandColor; ctx.font = `800 32px Arial,sans-serif`; ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+      ctx.fillText(deck.brandText || 'Haier', 1260, 31);
+    }
+    ctx.textAlign = 'left';
     if(sl.targetBar){
       ctx.strokeStyle = '#475569'; ctx.lineWidth = 1.2; ctx.strokeRect(10, 66, 1260, 30);
-      ctx.fillStyle = '#0f172a'; ctx.font = `700 13.5px ${ff}`;
+      ctx.fillStyle = '#0f172a'; ctx.font = `700 13.5px ${ff}`; ctx.textBaseline = 'middle';
       ctx.fillText(`□ ${sl.targetBar}`, 22, 81, 1236);
     }
   }
+
   for(const el of (sl.elements || [])){
+    if(!el) continue;
     const d = el.data || {};
     ctx.save();
     if(el.type === 'callout_box'){
+      if(d.bg && d.bg !== 'transparent'){ ctx.fillStyle = d.bg; ctx.fillRect(el.x, el.y, el.w, el.h); }
       ctx.strokeStyle = d.border || '#C00000'; ctx.lineWidth = d.strokeW || 1.8;
-      ctx.setLineDash([8, 4, 2, 4]); ctx.strokeRect(el.x, el.y, el.w, el.h); ctx.setLineDash([]);
+      if(d.dash) ctx.setLineDash([8, 4, 2, 4]);
+      ctx.strokeRect(el.x, el.y, el.w, el.h); ctx.setLineDash([]);
       if(d.label){
         ctx.fillStyle = d.color || '#C00000'; ctx.font = `700 ${d.fontSize || 12}px ${ff}`;
         ctx.textAlign = d.labelPos === 'top-left' ? 'left' : 'center';
-        ctx.fillText(d.label, d.labelPos === 'top-left' ? el.x + 6 : el.x + el.w / 2, d.labelPos === 'top-left' ? el.y + 14 : el.y + el.h / 2);
+        ctx.textBaseline = d.labelPos === 'top-left' ? 'top' : 'middle';
+        ctx.fillText(d.label, d.labelPos === 'top-left' ? el.x + 6 : el.x + el.w / 2, d.labelPos === 'top-left' ? el.y + 6 : el.y + el.h / 2, el.w - 10);
       }
     }else if(el.type === 'badge'){
       ctx.fillStyle = d.color || '#ED7D31';
@@ -350,21 +441,328 @@ async function exportPlanSlidePng(){
         String(d.label).split('\n').forEach((ln, li) => ctx.fillText(ln, el.x + 25, el.y + li * 13));
       }
     }else if(el.type === 'arrow'){
-      ctx.strokeStyle = d.color || '#C00000'; ctx.lineWidth = d.strokeW || 1.6;
-      ctx.beginPath(); ctx.moveTo(d.x1 ?? el.x, d.y1 ?? el.y); ctx.lineTo(d.x2 ?? el.x + el.w, d.y2 ?? el.y + el.h); ctx.stroke();
+      const x1 = d.x1 ?? el.x, y1 = d.y1 ?? el.y, x2 = d.x2 ?? (el.x + el.w), y2 = d.y2 ?? (el.y + el.h);
+      ctx.strokeStyle = d.color || '#C00000'; ctx.fillStyle = d.color || '#C00000'; ctx.lineWidth = d.strokeW || 1.8;
+      if(d.dash) ctx.setLineDash([6, 4]);
+      ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke(); ctx.setLineDash([]);
+      if(d.arrowEnd){
+        const ang = Math.atan2(y2 - y1, x2 - x1), hl = 10;
+        ctx.beginPath();
+        ctx.moveTo(x2, y2);
+        ctx.lineTo(x2 - hl * Math.cos(ang - 0.42), y2 - hl * Math.sin(ang - 0.42));
+        ctx.lineTo(x2 - hl * Math.cos(ang + 0.42), y2 - hl * Math.sin(ang + 0.42));
+        ctx.closePath(); ctx.fill();
+      }
+    }else if(el.type === 'image'){
+      ctx.fillStyle = '#f8fafc'; ctx.fillRect(el.x, el.y, el.w, el.h);
+      const im = d.src ? imgCache.get(d.src) : null;
+      if(im) drawImgContain(im, el.x + 2, el.y + 2, el.w - 4, el.h - 4);
+      else{
+        ctx.fillStyle = '#64748b'; ctx.font = `500 10px ${ff}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText(d.caption || '图片占位', el.x + el.w / 2, el.y + el.h / 2, el.w - 8);
+      }
+      ctx.strokeStyle = d.border || '#cbd5e1'; ctx.lineWidth = 0.8; ctx.strokeRect(el.x, el.y, el.w, el.h);
+    }else if(el.type === 'persona'){
+      const hh = drawHeaderBar(el.x, el.y, el.w, d.header || '用户', d.headerColor);
+      const blocks = Array.isArray(d.blocks) ? d.blocks : [];
+      const availH = Math.max(40, el.h - hh - 2);
+      const totRatio = blocks.reduce((s, b) => s + (Number(b.ratio) || Number(b.bandSpan) || 1), 0) || 1;
+      let cy = el.y + hh + 2;
+      blocks.forEach(blk => {
+        const bh = Math.max(24, availH * ((Number(blk.ratio) || Number(blk.bandSpan) || 1) / totRatio) - 2);
+        ctx.fillStyle = '#ffffff'; ctx.fillRect(el.x, cy, el.w, bh);
+        ctx.strokeStyle = '#cbd5e1'; ctx.lineWidth = 0.8; ctx.strokeRect(el.x, cy, el.w, bh);
+        ctx.fillStyle = '#f0f6fc'; ctx.fillRect(el.x, cy, 24, bh);
+        ctx.strokeStyle = '#94a3b8'; ctx.beginPath(); ctx.moveTo(el.x + 24, cy); ctx.lineTo(el.x + 24, cy + bh); ctx.stroke();
+        // 竖排人群标题
+        const chars = String(blk.title || '').split('');
+        ctx.fillStyle = '#0057a8'; ctx.font = `700 10.5px ${ff}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        const step = Math.min(13, (bh - 8) / Math.max(1, chars.length));
+        const startY = cy + bh / 2 - ((chars.length - 1) * step) / 2;
+        chars.forEach((ch, ci) => ctx.fillText(ch, el.x + 12, startY + ci * step));
+        clipRect(el.x + 26, cy + 3, el.w - 30, bh - 6, () => {
+          let ty = cy + 4;
+          ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+          if(blk.sub){
+            ctx.fillStyle = '#0057a8'; ctx.font = `700 8.5px ${ff}`;
+            ctx.fillText(blk.sub, el.x + 28, ty, el.w - 32);
+            ty += 12;
+          }
+          ctx.fillStyle = '#1e293b'; ctx.font = `400 8.2px ${ff}`;
+          String(blk.body || '').split('\n').forEach(ln => {
+            ctx.fillText(ln, el.x + 28, ty, el.w - 32);
+            ty += 11;
+          });
+        });
+        cy += bh + 2;
+      });
+    }else if(el.type === 'share_table'){
+      // 严禁绘制 data-no-export 口径胶囊
+      const hh = drawHeaderBar(el.x, el.y, el.w, d.header || '份额', d.headerColor);
+      const mx = d.matrix || { groups: [], groupTotals: [], rows: [] };
+      const grps = mx.groups || [];
+      const rows = mx.rows || [];
+      const tblY = el.y + hh, tblH = Math.max(40, el.h - hh);
+      const headH = 22;
+      const rowH = rows.length ? (tblH - headH) / rows.length : tblH - headH;
+      const col0 = el.w * 0.24;
+      const colRest = (el.w - col0) / Math.max(1, 1 + grps.length);
+      const colXs = [el.x, el.x + col0];
+      const colWs = [col0, colRest];
+      for(let g = 0; g < grps.length; g++){ colXs.push(el.x + col0 + (g + 1) * colRest); colWs.push(colRest); }
+      ctx.fillStyle = '#e2e8f0'; ctx.fillRect(el.x, tblY, el.w, headH);
+      ctx.strokeStyle = '#cbd5e1'; ctx.lineWidth = 0.7; ctx.strokeRect(el.x, tblY, el.w, tblH);
+      ctx.fillStyle = '#0f172a'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.font = `700 8px ${ff}`;
+      ctx.fillText('价位', colXs[0] + colWs[0] / 2, tblY + headH / 2, colWs[0] - 2);
+      ctx.fillText('结构', colXs[1] + colWs[1] / 2, tblY + headH / 2, colWs[1] - 2);
+      grps.forEach((g, gi) => {
+        const cx = colXs[2 + gi] + colWs[2 + gi] / 2;
+        ctx.fillStyle = '#0f172a'; ctx.font = `700 7.6px ${ff}`;
+        ctx.fillText(g, cx, tblY + 7, colWs[2 + gi] - 2);
+        const tot = mx.groupTotals && mx.groupTotals[gi] ? mx.groupTotals[gi].sharePct : 0;
+        ctx.fillStyle = '#475569'; ctx.font = `600 7.2px ${ff}`;
+        ctx.fillText(`${tot}%`, cx, tblY + 16, colWs[2 + gi] - 2);
+      });
+      rows.forEach((r, ri) => {
+        const ry = tblY + headH + ri * rowH;
+        ctx.fillStyle = '#f8fafc'; ctx.fillRect(colXs[0], ry, colWs[0], rowH);
+        if(grps.length){ ctx.fillStyle = '#fbe5d6'; ctx.fillRect(colXs[2], ry, colWs[2], rowH); }
+        ctx.strokeStyle = '#cbd5e1'; ctx.lineWidth = 0.6;
+        ctx.beginPath(); ctx.moveTo(el.x, ry); ctx.lineTo(el.x + el.w, ry); ctx.stroke();
+        // 价位列
+        ctx.fillStyle = '#0f172a'; ctx.font = `700 8px ${ff}`;
+        ctx.fillText(r.label || '', colXs[0] + colWs[0] / 2, ry + rowH * 0.38, colWs[0] - 2);
+        ctx.fillStyle = '#64748b'; ctx.font = `500 7.4px ${ff}`;
+        ctx.fillText(r.bandTotalText || `${r.volK}K`, colXs[0] + colWs[0] / 2, ry + rowH * 0.68, colWs[0] - 2);
+        // 结构列
+        ctx.fillStyle = '#0f172a'; ctx.font = `600 8px ${ff}`;
+        ctx.fillText(`${r.structPct}%`, colXs[1] + colWs[1] / 2, ry + rowH * 0.38, colWs[1] - 2);
+        ctx.fillStyle = r.structPp > 0 ? '#008037' : (r.structPp < 0 ? '#c93333' : '#64748b');
+        ctx.font = `700 7.2px ${ff}`;
+        ctx.fillText(r.structPp ? `${r.structPp > 0 ? '▲' : '▼'}${Math.abs(r.structPp)}%` : '–', colXs[1] + colWs[1] / 2, ry + rowH * 0.68, colWs[1] - 2);
+        // 集团/品牌列
+        (r.cells || []).forEach((c, ci) => {
+          const cx = colXs[2 + ci] + colWs[2 + ci] / 2;
+          ctx.fillStyle = '#0f172a'; ctx.font = `600 8px ${ff}`;
+          ctx.fillText(`${c.sharePct}%`, cx, ry + rowH * 0.38, colWs[2 + ci] - 2);
+          ctx.fillStyle = c.pp > 0 ? '#008037' : (c.pp < 0 ? '#c93333' : '#64748b');
+          ctx.font = `700 7.2px ${ff}`;
+          ctx.fillText(c.pp ? `${c.pp > 0 ? '▲' : '▼'}${Math.abs(c.pp)}%` : '–', cx, ry + rowH * 0.68, colWs[2 + ci] - 2);
+        });
+      });
+      for(let c = 1; c < colXs.length; c++){
+        ctx.strokeStyle = '#cbd5e1'; ctx.lineWidth = 0.6;
+        ctx.beginPath(); ctx.moveTo(colXs[c], tblY); ctx.lineTo(colXs[c], tblY + tblH); ctx.stroke();
+      }
+    }else if(el.type === 'product_lane'){
+      const hh = drawHeaderBar(el.x, el.y, el.w, d.header || '产品', d.headerColor);
+      const lanes = Array.isArray(d.lanes) ? d.lanes : [];
+      const bands = Array.isArray(d.bands) && d.bands.length ? d.bands : [{ idx: 0, label: '' }];
+      const bodyY = el.y + hh, bodyH = Math.max(40, el.h - hh);
+      ctx.fillStyle = '#ffffff'; ctx.fillRect(el.x, bodyY, el.w, bodyH);
+      ctx.strokeStyle = '#cbd5e1'; ctx.lineWidth = 0.7; ctx.strokeRect(el.x, bodyY, el.w, bodyH);
+      const hasLbl = lanes.some(ln => ln && ln.label);
+      const topOff = hasLbl ? 22 : 0;
+      const availBandH = (bodyH - topOff) / Math.max(1, bands.length);
+      const weights = lanes.map(ln => (ln && Number(ln.widthRatio) > 0) ? Number(ln.widthRatio) : 1);
+      const wSum = weights.reduce((s, v) => s + v, 0) || 1;
+      let accX = el.x;
+      // 价位段横虚线（扣除 topOff=22）
+      ctx.strokeStyle = '#cbd5e1'; ctx.lineWidth = 0.6; ctx.setLineDash([4, 3]);
+      for(let bi = 1; bi < bands.length; bi++){
+        const gy = bodyY + topOff + bi * availBandH;
+        ctx.beginPath(); ctx.moveTo(el.x, gy); ctx.lineTo(el.x + el.w, gy); ctx.stroke();
+      }
+      ctx.setLineDash([]);
+      lanes.forEach((ln, li) => {
+        const lw = (weights[li] / wSum) * el.w;
+        const lx = accX; accX += lw;
+        if(li > 0){
+          ctx.strokeStyle = '#cbd5e1'; ctx.lineWidth = 0.6; ctx.setLineDash([3, 3]);
+          ctx.beginPath(); ctx.moveTo(lx, bodyY); ctx.lineTo(lx, bodyY + bodyH); ctx.stroke();
+          ctx.setLineDash([]);
+        }
+        if(topOff > 0){
+          ctx.fillStyle = '#f8fafc'; ctx.fillRect(lx, bodyY, lw, topOff);
+          ctx.strokeStyle = '#cbd5e1'; ctx.lineWidth = 0.6;
+          ctx.beginPath(); ctx.moveTo(lx, bodyY + topOff); ctx.lineTo(lx + lw, bodyY + topOff); ctx.stroke();
+          ctx.fillStyle = '#0057a8'; ctx.font = `700 ${lw < 75 ? 8 : 9.2}px ${ff}`;
+          ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+          ctx.fillText(ln.label || ln.entity || ln.group || '', lx + lw / 2, bodyY + topOff / 2, Math.max(10, lw - 6));
+        }
+        (ln.byBand || []).forEach((cards, bi) => {
+          if(!Array.isArray(cards) || !cards.length) return;
+          const slotH = availBandH / cards.length;
+          cards.forEach((c, ci) => {
+            const cy = bodyY + topOff + bi * availBandH + ci * slotH + 2;
+            const ch = Math.max(18, slotH - 4);
+            const imgW = lw < 62 ? 0 : Math.min(24, Math.max(14, Math.round(lw * 0.24)));
+            if(imgW > 0){
+              const im = c.image ? imgCache.get(c.image) : null;
+              ctx.fillStyle = im ? '#ffffff' : '#e2e8f0';
+              ctx.fillRect(lx + 2, cy + 1, imgW, Math.max(12, ch - 2));
+              if(im) drawImgContain(im, lx + 2, cy + 1, imgW, Math.max(12, ch - 2));
+              ctx.strokeStyle = '#94a3b8'; ctx.lineWidth = 0.5;
+              ctx.strokeRect(lx + 2, cy + 1, imgW, Math.max(12, ch - 2));
+            }
+            const tx = imgW > 0 ? lx + imgW + 5 : lx + 3;
+            const tw = Math.max(14, lw - (imgW > 0 ? imgW + 7 : 6));
+            const lines = [
+              { t: c.model || '', clr: '#0f172a', b: true },
+              ...(c.eec || c.vol ? [{ t: `${c.eec ? c.eec + '/' : ''}${c.vol ? c.vol + 'L' : ''}`, clr: '#047857', b: true }] : []),
+              ...(c.asp ? [{ t: `ASP:${c.asp}€`, clr: '#0057a8', b: true }] : []),
+              ...(c.unitsText ? [{ t: `Units:${c.unitsText}`, clr: '#c2410c', b: false }] : []),
+            ];
+            const fSz = lw < 75 ? 6.6 : 7.3;
+            const lh = fSz + 1.8;
+            let ty = cy + Math.max(1, (ch - lines.length * lh) / 2);
+            ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+            lines.forEach(lnItem => {
+              ctx.fillStyle = lnItem.clr;
+              ctx.font = `${lnItem.b ? 700 : 500} ${fSz}px ${ff}`;
+              ctx.fillText(lnItem.t, tx, ty, tw);
+              ty += lh;
+            });
+          });
+        });
+      });
+    }else if(el.type === 'conclusion' && Array.isArray(d.rows) && d.rows.length){
+      const hh = drawHeaderBar(el.x, el.y, el.w, d.header || '对标结论', d.headerColor);
+      const subH = 22;
+      const bodyY = el.y + hh + subH;
+      const bandH = (el.h - hh - subH) / d.rows.length;
+      ctx.fillStyle = '#f8fafc'; ctx.fillRect(el.x, el.y + hh, el.w, subH);
+      ctx.strokeStyle = '#cbd5e1'; ctx.lineWidth = 0.7; ctx.strokeRect(el.x, el.y + hh, el.w, el.h - hh);
+      ctx.fillStyle = '#475569'; ctx.font = `700 8.5px ${ff}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(d.subHeader || '分档差距', el.x + el.w / 2, el.y + hh + subH / 2, el.w - 4);
+      const toneClr = { high: '#c00000', warn: '#b45309', ok: '#0a7a3e', muted: '#64748b' };
+      d.rows.forEach((row, bi) => {
+        const ry = bodyY + bi * bandH;
+        if(row.tone === 'high'){ ctx.fillStyle = '#fffafa'; ctx.fillRect(el.x + 1, ry, el.w - 2, bandH); }
+        if(bi > 0){
+          ctx.strokeStyle = '#cbd5e1'; ctx.lineWidth = 0.6; ctx.setLineDash([3, 3]);
+          ctx.beginPath(); ctx.moveTo(el.x, ry); ctx.lineTo(el.x + el.w, ry); ctx.stroke(); ctx.setLineDash([]);
+        }
+        const lns = String(row.text || '').split('\n');
+        ctx.fillStyle = toneClr[row.tone] || d.color || '#c00000';
+        ctx.font = `${row.tone === 'high' || row.tone === 'ok' ? 700 : 600} 8.4px ${ff}`;
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        const lh = 10.5;
+        const sy = ry + bandH / 2 - ((lns.length - 1) * lh) / 2;
+        lns.forEach((l, li) => ctx.fillText(l, el.x + el.w / 2, sy + li * lh, el.w - 6));
+      });
+    }else if(el.type === 'future_lane'){
+      const hh = drawHeaderBar(el.x, el.y, el.w, d.header || '27 年阵容', d.headerColor);
+      ctx.fillStyle = '#ffffff'; ctx.fillRect(el.x, el.y + hh, el.w, el.h - hh);
+      ctx.strokeStyle = '#cbd5e1'; ctx.lineWidth = 0.7; ctx.strokeRect(el.x, el.y + hh, el.w, el.h - hh);
+      const drawFCard = (c, cx, cy, cw, ch, compact) => {
+        const imgW = compact ? 24 : 32;
+        const im = c.image ? imgCache.get(c.image) : null;
+        ctx.fillStyle = im ? '#ffffff' : '#dbeafe';
+        ctx.fillRect(cx + 2, cy + 2, imgW, Math.max(14, ch - 4));
+        if(im) drawImgContain(im, cx + 2, cy + 2, imgW, Math.max(14, ch - 4));
+        else{
+          ctx.fillStyle = '#334155'; ctx.font = `700 6.5px ${ff}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+          ctx.fillText('NEW', cx + 2 + imgW / 2, cy + ch / 2);
+        }
+        ctx.strokeStyle = '#64748b'; ctx.lineWidth = 0.5; ctx.strokeRect(cx + 2, cy + 2, imgW, Math.max(14, ch - 4));
+        clipRect(cx + imgW + 5, cy + 1, cw - imgW - 8, ch - 2, () => {
+          ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+          let ty = cy + 2;
+          ctx.fillStyle = '#0f172a'; ctx.font = `700 ${compact ? 7.4 : 8}px ${ff}`;
+          ctx.fillText(`${c.model || ''} ${c.price || ''}`.trim(), cx + imgW + 6, ty, cw - imgW - 10);
+          ty += compact ? 9.5 : 10.5;
+          ctx.fillStyle = '#334155'; ctx.font = `400 ${compact ? 6.8 : 7.4}px ${ff}`;
+          String(c.specs || '').split('\n').slice(0, 2).forEach(ln => {
+            ctx.fillText(ln, cx + imgW + 6, ty, cw - imgW - 10);
+            ty += compact ? 8.5 : 9.5;
+          });
+          if(c.hrDate){
+            ctx.fillStyle = '#15803d'; ctx.font = `700 ${compact ? 6.8 : 7.4}px ${ff}`;
+            ctx.fillText(`HR：${c.hrDate}`, cx + imgW + 6, ty, cw - imgW - 10);
+          }
+        });
+      };
+      if(Array.isArray(d.byBand) && d.byBand.length){
+        const subH = 22;
+        const bodyY = el.y + hh + subH;
+        const bandH = (el.h - hh - subH) / d.byBand.length;
+        ctx.fillStyle = '#f8fafc'; ctx.fillRect(el.x, el.y + hh, el.w, subH);
+        ctx.fillStyle = '#0057a8'; ctx.font = `700 8.5px ${ff}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText(d.subHeader || '分档规划', el.x + el.w / 2, el.y + hh + subH / 2, el.w - 4);
+        d.byBand.forEach((bandCards, bi) => {
+          const by = bodyY + bi * bandH;
+          if(bi > 0){
+            ctx.strokeStyle = '#cbd5e1'; ctx.lineWidth = 0.6; ctx.setLineDash([3, 3]);
+            ctx.beginPath(); ctx.moveTo(el.x, by); ctx.lineTo(el.x + el.w, by); ctx.stroke(); ctx.setLineDash([]);
+          }
+          const list = Array.isArray(bandCards) ? bandCards : [];
+          const slotH = list.length ? bandH / list.length : bandH;
+          list.forEach((c, ci) => drawFCard(c, el.x + 2, by + ci * slotH + 1, el.w - 4, Math.max(20, slotH - 2), true));
+        });
+      }else{
+        const cards = Array.isArray(d.cards) ? d.cards : [];
+        const slotH = cards.length ? (el.h - hh - 8) / cards.length : 80;
+        cards.forEach((c, ci) => drawFCard(c, el.x + 3, el.y + hh + 4 + ci * slotH, el.w - 6, Math.max(32, slotH - 4), false));
+      }
+    }else if(el.type === 'profit_table'){
+      const cols = AnyDPlan.PROFIT_COLS;
+      const totW = cols.reduce((s, c) => s + c.w, 0) || 1;
+      const rows = Array.isArray(d.rows) ? d.rows : [];
+      const headH = 26;
+      const rowH = Math.min(34, Math.max(18, (el.h - headH) / Math.max(1, rows.length)));
+      ctx.fillStyle = '#ffffff'; ctx.fillRect(el.x, el.y, el.w, el.h);
+      ctx.fillStyle = '#fce4d6'; ctx.fillRect(el.x, el.y, el.w, headH);
+      ctx.strokeStyle = '#94a3b8'; ctx.lineWidth = 0.7; ctx.strokeRect(el.x, el.y, el.w, el.h);
+      let cx = el.x;
+      const colXs = [], colWs = [];
+      cols.forEach(c => {
+        const cw = (c.w / totW) * el.w;
+        colXs.push(cx); colWs.push(cw);
+        ctx.fillStyle = '#0f172a'; ctx.font = `700 7.6px ${ff}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText(c.label, cx + cw / 2, el.y + headH / 2, cw - 3);
+        cx += cw;
+      });
+      let prevPlat = '';
+      rows.forEach((r, ri) => {
+        const ry = el.y + headH + ri * rowH;
+        if(ry + rowH > el.y + el.h + 2) return;
+        const showPlat = r.platform && r.platform !== prevPlat;
+        if(r.platform) prevPlat = r.platform;
+        cols.forEach((c, ci) => {
+          if(c.peach){ ctx.fillStyle = '#fce4d6'; ctx.fillRect(colXs[ci], ry, colWs[ci], rowH); }
+          const raw = c.key === 'platform' ? (showPlat ? r.platform : '') : r[c.key];
+          const txt = raw == null ? '' : (/pct/.test(c.kind) ? `${raw}%` : String(raw)).replace(/\n/g, ' ');
+          ctx.fillStyle = c.key === 'fullProfitPct' ? (Number(raw) < 0 ? '#c93333' : (Number(raw) > 0 ? '#0a7a3e' : '#0f172a')) : (c.calc ? '#0b2f66' : '#0f172a');
+          ctx.font = `${(c.calc || c.key === 'fullProfitPct') ? 700 : 500} 7.6px ${ff}`;
+          ctx.textAlign = c.align === 'c' ? 'center' : (c.align === 'r' ? 'right' : 'left');
+          ctx.textBaseline = 'middle';
+          const tx = c.align === 'c' ? colXs[ci] + colWs[ci] / 2 : (c.align === 'r' ? colXs[ci] + colWs[ci] - 3 : colXs[ci] + 3);
+          ctx.fillText(txt, tx, ry + rowH / 2, colWs[ci] - 5);
+        });
+        ctx.strokeStyle = '#94a3b8'; ctx.lineWidth = 0.5;
+        ctx.beginPath(); ctx.moveTo(el.x, ry); ctx.lineTo(el.x + el.w, ry); ctx.stroke();
+      });
+      for(let ci = 1; ci < colXs.length; ci++){
+        ctx.strokeStyle = '#94a3b8'; ctx.lineWidth = 0.5;
+        ctx.beginPath(); ctx.moveTo(colXs[ci], el.y); ctx.lineTo(colXs[ci], el.y + el.h); ctx.stroke();
+      }
     }else{
       if(d.bg && d.bg !== 'transparent'){ ctx.fillStyle = d.bg; ctx.fillRect(el.x, el.y, el.w, el.h); }
       ctx.strokeStyle = d.border || '#cbd5e1'; ctx.lineWidth = 0.8; ctx.strokeRect(el.x, el.y, el.w, el.h);
-      let ty = el.y;
-      if(d.header){
-        ctx.fillStyle = d.headerColor || '#1E4E79'; ctx.fillRect(el.x, el.y, el.w, 24);
-        ctx.fillStyle = '#fff'; ctx.font = `700 12px ${ff}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-        ctx.fillText(d.header, el.x + el.w / 2, el.y + 12, el.w - 6);
-        ty += 26;
+      const hh = drawHeaderBar(el.x, el.y, el.w, d.header, d.headerColor);
+      let ty = el.y + hh + 6;
+      if(el.type === 'issue_box' && d.jumpLabel){
+        ctx.fillStyle = '#0057a8'; ctx.font = `700 8.5px ${ff}`; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+        ctx.fillText(`↗ ${d.jumpLabel}`, el.x + 5, ty, el.w - 10);
+        ty += 14;
       }
-      ctx.textAlign = 'left'; ctx.textBaseline = 'top'; ctx.fillStyle = d.color || '#0f172a';
-      ctx.font = `500 ${d.fontSize || 10}px ${ff}`;
-      if(d.text) String(d.text).split('\n').slice(0, 30).forEach((ln, li) => ctx.fillText(ln, el.x + 5, ty + 6 + li * 13, el.w - 10));
+      ctx.textAlign = d.align === 'c' ? 'center' : (d.align === 'r' ? 'right' : 'left');
+      ctx.textBaseline = 'top'; ctx.fillStyle = d.color || '#0f172a';
+      ctx.font = `${d.bold ? 700 : 500} ${d.fontSize || 10}px ${ff}`;
+      const tx = d.align === 'c' ? el.x + el.w / 2 : (d.align === 'r' ? el.x + el.w - 5 : el.x + 5);
+      if(d.text) String(d.text).split('\n').slice(0, 36).forEach((ln, li) => ctx.fillText(ln, tx, ty + li * ((d.fontSize || 10) + 3), el.w - 10));
     }
     ctx.restore();
   }
@@ -458,7 +856,7 @@ function openPlanShareOriginPopover(anchorEl, el){
   ], 'pl-pop-origin');
 }
 
-/* 统一「市场 / 品类 / 周期 / 价位段 / 对手品牌」可调整联动中枢 */
+/* 统一「市场 / 品类 / 周期 / 价位段 / 品牌或集团泳道」可调整联动中枢 */
 function openPlanScopeSharePopover(anchorEl){
   ensurePlanLoaded();
   const sc = PLAN.scope || (PLAN.scope = AnyDPlan.pickScopeDefaults(typeof DS !== 'undefined' ? DS : null));
@@ -466,10 +864,11 @@ function openPlanScopeSharePopover(anchorEl){
   const markets = AnyDPlan.detectDatasetMarkets(ds);
   const segs = AnyDPlan.detectDatasetSegs(ds);
   const years = AnyDPlan.detectDatasetYears(ds);
-  const allGroups = AnyDPlan.detectAllGroups(ds, sc);
-  const ourGroup = sc.ourGroup || 'Haier';
-  const curRivals = new Set(AnyDPlan.resolveScopeGroups(sc).rivalGroups);
+  let curAxis = sc.entityAxis === 'brand' ? 'brand' : 'group';
+  let curOur = sc.ourGroup || 'Haier';
+  let curRivals = new Set(AnyDPlan.resolveScopeGroups(sc).rivalGroups);
   let curMetric = sc.shareMetric === 'eur' ? 'eur' : 'units';
+  let entQuery = '';
 
   const mSel = h('select', {}, h('option', { value: 'ALL', selected: !sc.market || sc.market === 'ALL' }, '全部市场'), ...markets.map(m => h('option', { value: m, selected: sc.market === m }, m)));
   const sSel = h('select', {}, h('option', { value: 'ALL', selected: !sc.seg || sc.seg === 'ALL' }, '全品类'), ...segs.map(s => h('option', { value: s, selected: sc.seg === s }, s)));
@@ -479,8 +878,16 @@ function openPlanScopeSharePopover(anchorEl){
     h('option', { value: 'full', selected: sc.periodMode === 'full' }, '全年 Full'),
     h('option', { value: 'mat', selected: sc.periodMode === 'mat' }, '近 12 月 MAT'));
   const edgesInp = h('input', { value: (sc.priceEdges || AnyDPlan.DEFAULT_PRICE_EDGES).join(', '), placeholder: '如 800, 1000, 1200, 1400' });
+  const ourSel = h('select', {});
+  const entSearchInp = h('input', { type: 'search', placeholder: '快速筛选集团 / 品牌…' });
 
+  const getAllEnts = () => AnyDPlan.detectAllEntities(ds, { market: mSel.value, seg: sSel.value, entityAxis: curAxis }, curAxis);
+
+  const axisBox = h('div', { class: 'pl-chip-row' });
   const metricBox = h('div', { class: 'pl-chip-row' });
+  const rivalBox = h('div', { class: 'pl-chip-row pl-chip-scroll' });
+  const rivalTitle = h('span');
+
   const drawMetricChips = () => {
     metricBox.innerHTML = '';
     [['units', '量份额 (Units)'], ['eur', '额份额 (EUR)']].forEach(([k, lb]) => {
@@ -490,33 +897,72 @@ function openPlanScopeSharePopover(anchorEl){
       }, lb));
     });
   };
-  drawMetricChips();
-
-  const rivalBox = h('div', { class: 'pl-chip-row' });
+  const syncOurAndRivals = resetIfMissing => {
+    const allEnts = getAllEnts();
+    if(resetIfMissing && !allEnts.includes(curOur)){
+      curOur = allEnts.find(x => /haier/i.test(x)) || allEnts[0] || curOur;
+    }
+    const ourOpts = allEnts.includes(curOur) ? allEnts : [curOur, ...allEnts];
+    ourSel.innerHTML = '';
+    ourOpts.slice(0, 160).forEach(g => ourSel.append(h('option', { value: g, selected: g === curOur }, g)));
+    if(resetIfMissing){
+      const nextSet = new Set([...curRivals].filter(g => g !== curOur && allEnts.includes(g)));
+      if(!nextSet.size) allEnts.filter(g => g !== curOur).slice(0, 2).forEach(g => nextSet.add(g));
+      curRivals = nextSet;
+    }
+    drawRivalChips();
+  };
   const drawRivalChips = () => {
     rivalBox.innerHTML = '';
-    const cands = allGroups.filter(g => g !== ourGroup);
-    if(!cands.length){ rivalBox.append(h('span', { class: 'note' }, '当前数据暂无其他集团')); return; }
-    cands.forEach(g => {
+    const allEnts = getAllEnts();
+    const qlc = entQuery.trim().toLowerCase();
+    const axLbl = curAxis === 'brand' ? '品牌' : '集团';
+    rivalTitle.textContent = `对手${axLbl}（已选 ${curRivals.size} 个，自由增删不受上限）`;
+    const cands = [...new Set([...curRivals, ...allEnts])].filter(g => g && g !== curOur && (!qlc || g.toLowerCase().includes(qlc)));
+    if(!cands.length){ rivalBox.append(h('span', { class: 'note' }, '无匹配' + axLbl)); return; }
+    cands.slice(0, 80).forEach(g => {
       const on = curRivals.has(g);
       rivalBox.append(h('button', {
         type: 'button', class: 'pl-chip' + (on ? ' on' : ''),
         onclick: () => {
-          if(curRivals.has(g)){ if(curRivals.size > 1) curRivals.delete(g); else toast('至少保留 1 个对手品牌'); }
-          else if(curRivals.size < 3) curRivals.add(g);
-          else toast('最多同时对标 3 个对手集团');
+          if(curRivals.has(g)) curRivals.delete(g);
+          else curRivals.add(g);
           drawRivalChips();
         },
       }, g));
     });
   };
-  drawRivalChips();
+  const drawAxisChips = () => {
+    axisBox.innerHTML = '';
+    [['group', '按集团 (Group)'], ['brand', '按品牌 (Brand)']].forEach(([k, lb]) => {
+      axisBox.append(h('button', {
+        type: 'button', class: 'pl-chip' + (curAxis === k ? ' on' : ''),
+        onclick: () => {
+          if(curAxis === k) return;
+          curAxis = k;
+          entQuery = ''; entSearchInp.value = '';
+          drawAxisChips();
+          syncOurAndRivals(true);
+        },
+      }, lb));
+    });
+  };
+  ourSel.onchange = () => { curOur = ourSel.value; curRivals.delete(curOur); drawRivalChips(); };
+  mSel.onchange = () => syncOurAndRivals(false);
+  sSel.onchange = () => syncOurAndRivals(false);
+  entSearchInp.oninput = typeof debounce === 'function'
+    ? debounce(() => { entQuery = entSearchInp.value; drawRivalChips(); }, 90)
+    : () => { entQuery = entSearchInp.value; drawRivalChips(); };
+
+  drawMetricChips();
+  drawAxisChips();
+  syncOurAndRivals(false);
 
   const presetBtn = (lb, arr) => h('button', { type: 'button', class: 'pl-chip', onclick: () => { edgesInp.value = arr.join(', '); } }, lb);
 
   openPlanPop(anchorEl, [
     h('div', { style: 'display:flex;align-items:center;justify-content:space-between;font-size:12px;font-weight:700' },
-      '调整年累份额 · 价位段 · 对手',
+      '调整口径 · 品牌/集团泳道 · 价位段',
       h('button', { type: 'button', class: 'btn sm ghost', onclick: closePlanPop }, '×')),
     h('div', { class: 'pl-grid2' },
       h('label', { class: 'pl-fld' }, '国家 / 市场', mSel),
@@ -524,8 +970,11 @@ function openPlanScopeSharePopover(anchorEl){
     h('div', { class: 'pl-grid2' },
       h('label', { class: 'pl-fld' }, '基准年份', ySel),
       h('label', { class: 'pl-fld' }, '统计周期', pSel)),
-    h('div', { class: 'pl-fld' }, '份额口径', metricBox),
-    h('div', { class: 'pl-fld' }, `对手品牌（可多选 1–3 个，格数自动同步）`, rivalBox),
+    h('div', { class: 'pl-grid2' },
+      h('div', { class: 'pl-fld' }, '泳道维度', axisBox),
+      h('div', { class: 'pl-fld' }, '份额口径', metricBox)),
+    h('label', { class: 'pl-fld' }, '我方主攻对象', ourSel),
+    h('div', { class: 'pl-fld' }, rivalTitle, entSearchInp, rivalBox),
     h('label', { class: 'pl-fld' }, '价位段切分点（€，逗号分隔）', edgesInp),
     h('div', { class: 'pl-chip-row' },
       presetBtn('5档 800-1400', [800, 1000, 1200, 1400]),
@@ -541,14 +990,271 @@ function openPlanScopeSharePopover(anchorEl){
           sc.year = Number(ySel.value) || sc.year;
           sc.periodMode = pSel.value;
           sc.shareMetric = curMetric;
+          sc.entityAxis = curAxis;
+          sc.ourGroup = curOur;
           if(parsedEdges.length) sc.priceEdges = parsedEdges;
           sc.rivalGroups = [...curRivals];
-          sc.groups = [ourGroup, ...sc.rivalGroups];
+          sc.groups = [curOur, ...sc.rivalGroups];
           closePlanPop();
           planRefreshActiveSlideFromData({ applyLocalDraft: false });
         },
       }, '应用并同步全栏对齐'))
   ], 'pl-pop-scope');
+}
+
+/* ============================== 从已有「对阵」一键导入规划底图 / 同步更新 ============================== */
+function planImportFromLineup(lineup, opts){
+  ensurePlanLoaded();
+  if(!lineup || typeof luBuildCurrentMatrix !== 'function'){
+    toast('未找到可导入的对阵模块'); return;
+  }
+  const built = luBuildCurrentMatrix(lineup);
+  if(!built || !built.matrix){
+    toast(`对阵「${lineup.name}」当前无可导入数据`); return;
+  }
+  const o = opts || {};
+  const sl = o.newSlide ? null : (planActiveSlide()?.template === 'roadmap' ? planActiveSlide() : null);
+  planPushUndo(o.isSync ? `同步对阵「${lineup.name}」` : `从对阵「${lineup.name}」导入底图`);
+  const ds = typeof DS !== 'undefined' ? DS : null;
+  const rs = typeof RULESET !== 'undefined' ? RULESET : null;
+  const npd = typeof NPD !== 'undefined' ? NPD : null;
+  const res = AnyDPlan.importLineupToPlanSlide(sl, lineup, built.matrix, ds, rs, npd, PLAN.scope, {
+    preserveName: !!o.isSync,
+    profitSlideId: (PLAN.slides.find(x => x.template === 'profit') || {}).id || '',
+  });
+  if(!sl){
+    PLAN.slides.push(res.slide);
+    PLAN.activeSlideId = res.slide.id;
+  }
+  PLAN_UI.selectedId = null;
+  savePlanDeck(); renderPlanTab();
+  toast(`${o.isSync ? '已同步' : '已导入'}对阵「${lineup.name}」（${res.entityAxis === 'brand' ? '按品牌' : '按集团'} · ${res.importedCards} 款机型 · ${res.rivalCount} 个竞品泳道）`);
+}
+
+function planSyncLinkedLineup(slide){
+  const sl = slide || planActiveSlide();
+  if(!sl || !sl.linkedLineup || !sl.linkedLineup.id) return;
+  if(typeof LINEUPS === 'undefined' || !LINEUPS.length){
+    if(typeof loadLineups === 'function') loadLineups();
+  }
+  const lu = (typeof LINEUPS !== 'undefined' ? LINEUPS : []).find(x => x.id === sl.linkedLineup.id);
+  if(!lu){ toast(`未找到已关联对阵「${sl.linkedLineup.name || ''}」（可能已删除）`); return; }
+  planImportFromLineup(lu, { isSync: true });
+}
+
+function openPlanImportLineupPopover(anchorEl){
+  ensurePlanLoaded();
+  if(typeof LINEUPS === 'undefined' || !LINEUPS.length){
+    if(typeof loadLineups === 'function') loadLineups();
+  }
+  const list = (typeof LINEUPS !== 'undefined' && Array.isArray(LINEUPS)) ? LINEUPS : [];
+  const sl = planActiveSlide();
+  let newSlideMode = false;
+  const modeChk = h('input', { type: 'checkbox', onchange: e => { newSlideMode = e.target.checked; } });
+  const rows = list.length
+    ? list.map(lu => {
+        const axLbl = (lu.colAxis === 'brand' || lu.subColAxis === 'brand') ? '按品牌' : '按集团/轴';
+        return h('button', {
+          type: 'button', class: 'pl-pop-item',
+          onclick: () => { closePlanPop(); planImportFromLineup(lu, { newSlide: newSlideMode }); },
+        },
+          h('span', { style: 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1' }, lu.name || '未命名对阵'),
+          h('small', null, `${axLbl} · ${(lu.items || []).length}款`));
+      })
+    : [h('div', { class: 'note', style: 'padding:10px 8px;text-align:center' }, '暂无已保存的对阵，请先在「对阵」页选品建阵')];
+
+  openPlanPop(anchorEl, [
+    h('div', { style: 'padding:4px 8px;font-size:11.5px;font-weight:700;display:flex;align-items:center;justify-content:space-between' },
+      '从已有「对阵」导入规划底图',
+      h('button', { type: 'button', class: 'btn sm ghost', onclick: closePlanPop }, '×')),
+    h('div', { class: 'note', style: 'padding:0 8px 4px;font-size:10.5px' }, '继承对阵的品牌/集团泳道、价位段与机型，不动原对阵卡片'),
+    ...(sl && sl.linkedLineup ? [
+      h('button', { type: 'button', class: 'pl-pop-item', style: 'font-weight:650;color:var(--pl-apple-blue)', onclick: () => { closePlanPop(); planSyncLinkedLineup(sl); } },
+        `↻ 同步「${sl.linkedLineup.name}」最新更新`, h('small', null, '保留批注')),
+      h('div', { class: 'pl-pop-sep' }),
+    ] : []),
+    ...rows,
+    h('div', { class: 'pl-pop-sep' }),
+    h('label', { style: 'display:flex;align-items:center;gap:6px;padding:3px 8px;font-size:11px;color:var(--ink-2);cursor:pointer' }, modeChk, '作为新规划页导入（不覆盖当前页）'),
+  ]);
+}
+
+/* ============================== 新增泳道弹窗（按品牌/集团直觉添加泳道） ============================== */
+function openPlanAddLanePopover(anchorEl, el){
+  ensurePlanLoaded();
+  const sc = PLAN.scope || {};
+  const d = el && el.data ? el.data : {};
+  let axis = d.entityAxis === 'brand' || sc.entityAxis === 'brand' ? 'brand' : 'group';
+  const existing = new Set((d.lanes || []).map(ln => ln.entity || ln.group));
+  const searchInp = h('input', { type: 'search', class: 'inp', placeholder: '搜索品牌或集团快速添加泳道…' });
+  const listBox = h('div', { class: 'pl-pop-results' });
+
+  const draw = () => {
+    const ents = AnyDPlan.detectAllEntities(typeof DS !== 'undefined' ? DS : null, sc, axis);
+    const q = searchInp.value.trim().toLowerCase();
+    listBox.innerHTML = '';
+    const hits = ents.filter(e => !existing.has(e) && (!q || e.toLowerCase().includes(q))).slice(0, 60);
+    if(!hits.length){
+      listBox.append(h('div', { class: 'note', style: 'padding:8px;text-align:center' }, q ? '无匹配对象' : '全部对象已在泳道中'));
+      return;
+    }
+    hits.forEach(ent => {
+      listBox.append(h('button', {
+        type: 'button', class: 'pl-res-row',
+        onclick: () => {
+          planPushUndo(`新增${ent}泳道`);
+          const bands = Array.isArray(d.bands) && d.bands.length ? d.bands : AnyDPlan.buildBandsFromEdges(sc.priceEdges);
+          const lu = AnyDPlan.extractLineupCardsForPlan(typeof DS !== 'undefined' ? DS : null, typeof RULESET !== 'undefined' ? RULESET : null, Object.assign({}, sc, { entityAxis: axis, ourGroup: ent, rivalGroups: [], _allowZeroRivals: true }), { perBandOur: 2 });
+          d.lanes = Array.isArray(d.lanes) ? d.lanes : [];
+          d.lanes.push({ group: ent, entity: ent, entityAxis: axis, label: ent, widthRatio: 1, byBand: lu.ourByBand });
+          d.bands = bands;
+          if(d.role === 'rival' && !sc.rivalGroups.includes(ent)){
+            sc.rivalGroups = [...(sc.rivalGroups || []), ent];
+            sc.groups = [sc.ourGroup || 'Haier', ...sc.rivalGroups];
+          }
+          savePlanDeck(); closePlanPop(); renderPlanTab();
+          toast(`已添加「${ent}」泳道`);
+        },
+      }, h('span', { class: 'pl-res-tag' }, axis === 'brand' ? '品牌' : '集团'), h('b', null, ent), h('span', { class: 'pl-res-meta' }, '＋ 添加')));
+    });
+  };
+  searchInp.oninput = typeof debounce === 'function' ? debounce(draw, 90) : draw;
+  const axSeg = h('div', { class: 'pl-picker-seg' });
+  const drawSeg = () => {
+    axSeg.innerHTML = '';
+    [['group', '按集团'], ['brand', '按品牌']].forEach(([k, lb]) => {
+      axSeg.append(h('button', { type: 'button', class: axis === k ? 'on' : '', onclick: () => { axis = k; drawSeg(); draw(); } }, lb));
+    });
+  };
+  drawSeg(); draw();
+  openPlanPop(anchorEl, [
+    h('div', { style: 'display:flex;align-items:center;justify-content:space-between;font-size:12px;font-weight:700' },
+      '添加产品泳道',
+      h('button', { type: 'button', class: 'btn sm ghost', onclick: closePlanPop }, '×')),
+    axSeg, searchInp, listBox,
+  ], 'pl-pop-card');
+  setTimeout(() => searchInp.focus(), 30);
+}
+
+/* ============================== 三页互通：从新品池 / 立项草案一键加入规划地图 ============================== */
+function planEnsureFutureByBand(fEl, bands){
+  if(!fEl || !fEl.data) return [];
+  if(Array.isArray(fEl.data.byBand) && fEl.data.byBand.length) return fEl.data.byBand;
+  const list = Array.isArray(bands) && bands.length ? bands : AnyDPlan.buildBandsFromEdges(PLAN && PLAN.scope && PLAN.scope.priceEdges);
+  fEl.data.bands = list;
+  const next = list.map(() => []);
+  // 兼容历史仅含 cards 的 future_lane，迁移保留原有卡片不丢失
+  if(Array.isArray(fEl.data.cards) && fEl.data.cards.length){
+    fEl.data.cards.forEach((c, idx) => {
+      const pNum = Number(String(c.price || '').replace(/[^\d.]/g, '')) || 0;
+      const bi = pNum > 0 ? AnyDPlan.bandIndexOfPrice(pNum, list) : Math.min(list.length - 1, Number(c.bandIdx) || (idx % list.length));
+      next[bi].push(Object.assign({}, c, { bandIdx: bi }));
+    });
+  }
+  fEl.data.byBand = next;
+  return next;
+}
+
+function planSyncRivalScopeFromLanes(el){
+  if(!PLAN || !PLAN.scope || !el || !el.data || el.data.role !== 'rival') return;
+  const sc = PLAN.scope;
+  const nextRivals = (el.data.lanes || []).map(l => String((l && (l.entity || l.group)) || '').trim()).filter(Boolean);
+  sc.rivalGroups = nextRivals;
+  sc.groups = [sc.ourGroup || 'Haier', ...nextRivals];
+}
+
+function pushModelToPlanMap(payload){
+  if(!payload || !payload.model) return;
+  ensurePlanLoaded();
+  const sl = (planActiveSlide()?.template === 'roadmap' ? planActiveSlide() : null)
+    || (PLAN.slides || []).find(s => s.template === 'roadmap')
+    || planActiveSlide();
+  if(!sl){ toast('暂无可写入的规划页'); return; }
+  const sc = PLAN.scope || {};
+  const bands = AnyDPlan.buildBandsFromEdges(sc.priceEdges);
+  const asp = Number(payload.asp) || 0;
+  const bi = asp > 0 ? AnyDPlan.bandIndexOfPrice(asp, bands) : 0;
+
+  if(payload.target === 'future'){
+    const fEl = sl.elements.find(e => e.type === 'future_lane');
+    if(!fEl){ toast('当前规划页缺少「未来阵容」栏'); return; }
+    planPushUndo(`将「${payload.model}」加入规划地图`);
+    const byBand = planEnsureFutureByBand(fEl, bands);
+    const targetBand = byBand[Math.min(bi, byBand.length - 1)];
+    if(targetBand.some(c => c.model === payload.model)){
+      toast(`「${payload.model}」已在规划地图的未来阵容中`, { action: { label: '去规划页', fn: () => { PLAN.activeSlideId = sl.id; setTab('plan'); } } });
+      return;
+    }
+    const specBits = [];
+    if(payload.vol) specBits.push(`${payload.vol}L`);
+    if(payload.eec) specBits.push(`NEL:${payload.eec}`);
+    if(payload.noise) specBits.push(`${payload.noise}dB`);
+    const specLine = specBits.join(' · ');
+    const specs = specLine && payload.notes ? `${specLine}\n${String(payload.notes).slice(0, 56)}` : (specLine || payload.notes || '新品规划');
+    targetBand.push({
+      id: AnyDPlan.puid('fc'),
+      model: payload.model,
+      brand: payload.brand || payload.group || 'Haier',
+      price: asp > 0 ? `${Math.round(asp)}€` : '待定',
+      specs,
+      hrDate: payload.launchYm || '27.Q2',
+      bandIdx: bi,
+      image: '',
+    });
+    savePlanDeck();
+    if(typeof markTabsDirty === 'function') markTabsDirty(['plan']);
+    toast(`已将「${payload.model}」加入规划地图（${bands[Math.min(bi, bands.length - 1)].label} 档）`, {
+      action: { label: '去规划页查看', fn: () => { PLAN.activeSlideId = sl.id; setTab('plan'); renderPlanTab(); } },
+    });
+    return;
+  }
+
+  // target === 'lane'：按品牌/集团归入对应泳道（我方或竞品，无则自动新建泳道）
+  const entAxis = sc.entityAxis === 'brand' ? 'brand' : 'group';
+  const entName = String(entAxis === 'brand' ? (payload.brand || payload.group || '') : (payload.group || payload.brand || '')).trim() || '新品';
+  const ourEl = sl.elements.find(e => e.type === 'product_lane' && e.data && e.data.role === 'our');
+  const rivEl = sl.elements.find(e => e.type === 'product_lane' && e.data && e.data.role === 'rival');
+  const isOur = ourEl && Array.isArray(ourEl.data.lanes) && ourEl.data.lanes.some(l => (l.entity || l.group || '').toLowerCase() === entName.toLowerCase());
+  const hostEl = isOur ? ourEl : (rivEl || ourEl);
+  if(!hostEl){ toast('当前规划页缺少产品泳道'); return; }
+
+  planPushUndo(`将「${payload.model}」加入规划泳道`);
+  hostEl.data.lanes = Array.isArray(hostEl.data.lanes) ? hostEl.data.lanes : [];
+  const elBands = Array.isArray(hostEl.data.bands) && hostEl.data.bands.length ? hostEl.data.bands : bands;
+  let lane = hostEl.data.lanes.find(l => (l.entity || l.group || '').toLowerCase() === entName.toLowerCase());
+  if(!lane){
+    lane = { group: entName, entity: entName, entityAxis: entAxis, label: entName, widthRatio: 1, byBand: elBands.map(() => []) };
+    hostEl.data.lanes.push(lane);
+    planSyncRivalScopeFromLanes(hostEl);
+  }
+  const tBi = asp > 0 ? AnyDPlan.bandIndexOfPrice(asp, elBands) : 0;
+  if(!Array.isArray(lane.byBand[tBi])) lane.byBand[tBi] = [];
+  if(lane.byBand[tBi].some(c => c.model === payload.model)){
+    toast(`「${payload.model}」已在「${lane.label || entName}」泳道中`, { action: { label: '去规划页', fn: () => { PLAN.activeSlideId = sl.id; setTab('plan'); } } });
+    return;
+  }
+  lane.byBand[tBi].push({
+    id: AnyDPlan.puid('card'),
+    model: payload.model,
+    brand: payload.brand || entName,
+    group: payload.group || entName,
+    eec: payload.eec || '',
+    vol: payload.vol || null,
+    dims: payload.dims || '',
+    asp: Math.round(asp),
+    units: 0,
+    unitsText: payload.tag || 'EPREL',
+    launchYm: payload.launchYm || '',
+    bandIdx: tBi,
+    tag: payload.tag || 'EPREL',
+    image: '',
+  });
+  AnyDPlan.reconcileAutoGapCallouts(sl);
+  savePlanDeck();
+  if(typeof markTabsDirty === 'function') markTabsDirty(['plan']);
+  toast(`已将「${payload.model}」加入「${lane.label || entName}」泳道`, {
+    action: { label: '去规划页查看', fn: () => { PLAN.activeSlideId = sl.id; setTab('plan'); renderPlanTab(); } },
+  });
 }
 
 /* 智小能全链路规划指令派发（工作空间直连写盘 + 自动复制指令） */
@@ -730,11 +1436,228 @@ function planDuplicateSelectedEl(){
   savePlanDeck(); renderPlanTab();
 }
 
+/* ============================== 直觉多源防抖选品器（按品牌/集团预筛 · 批量勾选 · 零幽灵卡） ============================== */
+function openPlanModelPickerPopover(anchorEl, opts){
+  ensurePlanLoaded();
+  const { el, mode, lane, bandIdx, bands } = opts;
+  const isFuture = mode === 'future';
+  const sc = PLAN.scope || {};
+  const ds = typeof DS !== 'undefined' ? DS : null;
+  const npd = typeof NPD !== 'undefined' ? NPD : null;
+  const diffRecs = (typeof NPD_CACHE !== 'undefined' && NPD_CACHE && NPD_CACHE.diff && Array.isArray(NPD_CACHE.diff.records))
+    ? NPD_CACHE.diff.records
+    : (npd && Array.isArray(npd.records) ? npd.records : []);
+  const npdSearchView = { concepts: npd && Array.isArray(npd.concepts) ? npd.concepts : [], records: diffRecs };
+  const laneBands = Array.isArray(bands) && bands.length ? bands : AnyDPlan.buildBandsFromEdges(sc.priceEdges);
+  const fixedBand = Number.isInteger(bandIdx) && bandIdx >= 0 && bandIdx < laneBands.length ? laneBands[bandIdx] : null;
+  const axis = (lane && lane.entityAxis) || (el && el.data && el.data.entityAxis) || (sc.entityAxis === 'brand' ? 'brand' : 'group');
+
+  let curSource = isFuture ? 'concept' : 'gfk'; // 'gfk' | 'eprel' | 'concept'
+  let curEnt = (!isFuture && lane && (lane.entity || lane.group)) ? String(lane.entity || lane.group) : 'ALL';
+  let filterByBand = !!fixedBand && !isFuture;
+  let curQuery = '';
+  const pickedMap = new Map(); // modelKey -> item
+
+  const existingModels = new Set();
+  if(!isFuture && lane && Array.isArray(lane.byBand)){
+    if(fixedBand && Array.isArray(lane.byBand[bandIdx])) lane.byBand[bandIdx].forEach(c => existingModels.add(String(c.model || '').toUpperCase()));
+    else lane.byBand.forEach(b => (b || []).forEach(c => existingModels.add(String(c.model || '').toUpperCase())));
+  }else if(isFuture && el && el.data){
+    const arr = Array.isArray(el.data.byBand) ? el.data.byBand.flat() : (el.data.cards || []);
+    arr.forEach(c => existingModels.add(String(c.model || '').toUpperCase()));
+  }
+
+  const idx = AnyDPlan.buildPlanModelIndex(ds, sc);
+  const entSet = new Set(axis === 'brand' ? idx.brands : idx.groups);
+  diffRecs.forEach(r => { const v = r && (axis === 'brand' ? r.brand : r.group); if(v) entSet.add(String(v)); });
+  npdSearchView.concepts.forEach(c => { const v = c && (axis === 'brand' ? (c.brand || c.ourGroup) : (c.ourGroup || c.group)); if(v) entSet.add(String(v)); });
+  const entPool = curEnt !== 'ALL' && !entSet.has(curEnt) ? [curEnt, ...entSet] : [...entSet];
+
+  const entSel = h('select', { onchange: () => { curEnt = entSel.value; drawList(); } },
+    h('option', { value: 'ALL', selected: curEnt === 'ALL' }, axis === 'brand' ? '全部品牌' : '全部集团'),
+    ...entPool.slice(0, 320).map(e => h('option', { value: e, selected: curEnt === e }, e)));
+
+  const bandChip = fixedBand ? h('button', {
+    type: 'button', class: 'pl-chip' + (filterByBand ? ' on' : ''),
+    title: '切换是否按当前价位段预筛',
+    onclick: () => { filterByBand = !filterByBand; bandChip.classList.toggle('on', filterByBand); bandChip.textContent = filterByBand ? `价位 ${fixedBand.label} ✓` : '不限价位'; drawList(); },
+  }, filterByBand ? `价位 ${fixedBand.label} ✓` : '不限价位') : null;
+
+  const segWrap = h('div', { class: 'pl-picker-seg' });
+  const searchInp = h('input', { type: 'search', class: 'inp', placeholder: '输入型号 / 品牌 / 卖点快速检索（防抖）…' });
+  const listEl = h('div', { class: 'pl-picker-list' });
+  const countEl = h('span', { class: 'note' }, '已选 0 款');
+  const confirmBtn = h('button', { type: 'button', class: 'btn sm primary', disabled: true }, '确认加入');
+
+  const syncFooter = () => {
+    const n = pickedMap.size;
+    countEl.textContent = `已选 ${n} 款`;
+    confirmBtn.disabled = n === 0;
+    confirmBtn.textContent = n > 0 ? `确认加入 (${n})` : '确认加入';
+  };
+
+  const drawSeg = () => {
+    segWrap.innerHTML = '';
+    [['gfk', 'GfK 在售'], ['eprel', 'EPREL 未上盘'], ['concept', '新品立项草案']].forEach(([k, lb]) => {
+      segWrap.append(h('button', {
+        type: 'button', class: curSource === k ? 'on' : '',
+        onclick: () => { curSource = k; drawSeg(); drawList(); },
+      }, lb));
+    });
+  };
+
+  const drawList = () => {
+    const opt = {
+      scope: sc,
+      source: curSource,
+      limit: 60,
+      onlyUnlaunched: curSource === 'eprel',
+      band: (filterByBand && fixedBand) ? fixedBand : null,
+    };
+    if(curEnt !== 'ALL'){
+      if(axis === 'brand') opt.brand = curEnt;
+      else opt.group = curEnt;
+    }
+    const hits = AnyDPlan.searchCatalogModels(ds, npdSearchView, curQuery, opt);
+    listEl.innerHTML = '';
+    if(!hits.length){
+      listEl.append(h('div', { class: 'note', style: 'padding:14px 8px;text-align:center' },
+        filterByBand && fixedBand ? `当前「${fixedBand.label}」档暂无匹配机型，可点击上方切换「不限价位」` : '无匹配型号，试试切换来源或清空筛选'));
+      return;
+    }
+    hits.forEach(it => {
+      const mKey = `${it.sourceKey || it.source}::${it.model.toUpperCase()}`;
+      const checked = pickedMap.has(mKey);
+      const already = existingModels.has(it.model.toUpperCase());
+      const cb = h('input', { type: 'checkbox', checked });
+      const row = h('label', { class: 'pl-pick-row' + (checked ? ' is-checked' : '') },
+        cb,
+        h('div', { class: 'pl-pick-main' },
+          h('div', { class: 'pl-pick-top' },
+            h('span', { class: 'pl-res-tag' }, it.source),
+            h('b', null, it.model),
+            already ? h('span', { class: 'pl-res-tag', style: 'background:rgba(16,185,129,.14);color:#047857' }, '已在格') : null),
+          h('div', { class: 'pl-pick-sub' },
+            [it.brand || it.group, it.eec ? `${it.eec}级` : '', it.vol ? `${it.vol}L` : '', it.asp ? `€${it.asp}` : '', it.unitsText ? `${it.unitsText}台` : (it.launchYm || '')].filter(Boolean).join(' · '))));
+      cb.onchange = () => {
+        if(cb.checked) pickedMap.set(mKey, it);
+        else pickedMap.delete(mKey);
+        row.classList.toggle('is-checked', cb.checked);
+        syncFooter();
+      };
+      listEl.append(row);
+    });
+  };
+
+  searchInp.oninput = typeof debounce === 'function'
+    ? debounce(() => { curQuery = searchInp.value; drawList(); }, 120)
+    : () => { curQuery = searchInp.value; drawList(); };
+
+  confirmBtn.onclick = () => {
+    const items = [...pickedMap.values()];
+    if(!items.length) return;
+    const sl = planActiveSlide();
+    planPushUndo(`批量加入 ${items.length} 款产品`);
+    if(isFuture){
+      const byBand = planEnsureFutureByBand(el, laneBands);
+      items.forEach(it => {
+        const bi = fixedBand ? bandIdx : (it.asp > 0 ? AnyDPlan.bandIndexOfPrice(it.asp, laneBands) : 0);
+        const slot = byBand[Math.min(bi, byBand.length - 1)];
+        slot.push({
+          id: AnyDPlan.puid('fc'),
+          model: it.model,
+          brand: it.brand || it.group || '',
+          price: it.asp ? `${it.asp}€` : '待定',
+          specs: it.specs || `${it.vol ? it.vol + 'L' : ''}${it.eec ? ' · NEL:' + it.eec : ''}`.replace(/^ · /, ''),
+          hrDate: it.launchYm || '27.Q2',
+          bandIdx: bi,
+          image: '',
+        });
+        PLAN_PHOTO_MAP.delete(it.model);
+      });
+    }else if(lane){
+      if(!Array.isArray(lane.byBand)) lane.byBand = laneBands.map(() => []);
+      items.forEach(it => {
+        const bi = fixedBand ? bandIdx : (it.asp > 0 ? AnyDPlan.bandIndexOfPrice(it.asp, laneBands) : laneBands.length - 1);
+        if(!Array.isArray(lane.byBand[bi])) lane.byBand[bi] = [];
+        lane.byBand[bi].push({
+          id: AnyDPlan.puid('card'),
+          model: it.model,
+          brand: it.brand || lane.entity || lane.group || '',
+          group: it.group || lane.group || '',
+          eec: it.eec || '',
+          vol: it.vol || null,
+          dims: it.dims || '',
+          asp: it.asp || 0,
+          units: it.units || 0,
+          unitsText: it.unitsText || (it.sourceKey !== 'gfk' ? it.source : ''),
+          launchYm: it.launchYm || '',
+          bandIdx: bi,
+          tag: it.sourceKey !== 'gfk' ? it.source : '',
+          image: '',
+        });
+        PLAN_PHOTO_MAP.delete(it.model);
+      });
+      if(sl) AnyDPlan.reconcileAutoGapCallouts(sl);
+    }
+    savePlanDeck(); closePlanPop(); renderPlanTab();
+    toast(`已加入 ${items.length} 款产品`);
+  };
+
+  const manualBtn = h('button', {
+    type: 'button', class: 'btn sm ghost',
+    title: '手动录入一个自定义新品卡',
+    onclick: () => {
+      const sl = planActiveSlide();
+      const targetBi = fixedBand ? bandIdx : 0;
+      let listRef, nc;
+      planPushUndo('添加自定义卡片');
+      if(isFuture){
+        const byBand = planEnsureFutureByBand(el, laneBands);
+        listRef = byBand[Math.min(targetBi, byBand.length - 1)];
+        nc = { id: AnyDPlan.puid('fc'), model: '新规划型号', price: fixedBand && fixedBand.min ? `${fixedBand.min + 99}€` : '1199€', specs: '500L+ · NEL: A', hrDate: '27.Q2', bandIdx: targetBi, image: '' };
+      }else{
+        if(!Array.isArray(lane.byBand)) lane.byBand = laneBands.map(() => []);
+        if(!Array.isArray(lane.byBand[targetBi])) lane.byBand[targetBi] = [];
+        listRef = lane.byBand[targetBi];
+        nc = { id: AnyDPlan.puid('card'), model: '新型号', brand: lane.entity || lane.group || '', group: lane.group || '', eec: 'A', vol: 450, asp: fixedBand && fixedBand.min ? fixedBand.min + 99 : 999, unitsText: '', bandIdx: targetBi, image: '' };
+      }
+      listRef.push(nc);
+      if(sl && !isFuture) AnyDPlan.reconcileAutoGapCallouts(sl);
+      savePlanDeck(); closePlanPop(); renderPlanTab();
+      const cardEl = document.querySelector(`#plCanvas .pl-el[data-el-id="${el.id}"]`);
+      openPlanCardPopover(cardEl || anchorEl, { el, mode: isFuture ? 'future' : 'product', card: nc, listRef, index: listRef.length - 1 });
+    },
+  }, '＋ 手填新卡');
+
+  drawSeg(); drawList();
+  const titleText = isFuture
+    ? `添加未来新品${fixedBand ? ` · ${fixedBand.label}档` : ''}`
+    : `选品加入「${(lane && (lane.label || lane.entity || lane.group)) || '泳道'}」${fixedBand ? ` · ${fixedBand.label}档` : '（按均价自动分档）'}`;
+
+  openPlanPop(anchorEl, [
+    h('div', { style: 'display:flex;align-items:center;justify-content:space-between;font-size:12px;font-weight:700' },
+      titleText,
+      h('button', { type: 'button', class: 'btn sm ghost', onclick: closePlanPop }, '×')),
+    segWrap,
+    h('div', { class: 'pl-picker-filters' }, entSel, bandChip),
+    searchInp,
+    listEl,
+    h('div', { class: 'pl-pick-ft' },
+      h('div', { style: 'display:flex;align-items:center;gap:6px' }, countEl, manualBtn),
+      h('div', { style: 'display:flex;gap:5px' },
+        h('button', { type: 'button', class: 'btn sm', onclick: closePlanPop }, '取消'),
+        confirmBtn)),
+  ], 'pl-pop-picker');
+  setTimeout(() => searchInp.focus(), 30);
+}
+
 /* ============================== 产品卡即点即换检索浮层（对手 / Haier / 27 年阵容） ============================== */
 function openPlanCardPopover(anchorEl, opts){
   const { el, mode, card, listRef, index } = opts;
   const isFuture = mode === 'future';
-  const searchInp = h('input', { type: 'search', class: 'inp', placeholder: '搜索 GfK / 新品库型号或品牌一键替换…' });
+  const sc = PLAN.scope || {};
+  const searchInp = h('input', { type: 'search', class: 'inp', placeholder: '搜索 GfK / EPREL / 新品库型号一键替换…' });
   const resultsBox = h('div', { class: 'pl-pop-results' });
   const fModel = h('input', { class: 'inp', value: card.model || '' });
   const fLine1 = h('input', { class: 'inp', value: isFuture ? (card.price || '') : (card.asp ? String(card.asp) : '') });
@@ -742,7 +1665,7 @@ function openPlanCardPopover(anchorEl, opts){
   const fDate = h('input', { class: 'inp', value: isFuture ? (card.hrDate || '') : (card.unitsText || '') });
 
   const drawResults = q => {
-    const hits = AnyDPlan.searchCatalogModels(typeof DS !== 'undefined' ? DS : null, typeof NPD !== 'undefined' ? NPD : null, q, { limit: 16 });
+    const hits = AnyDPlan.searchCatalogModels(typeof DS !== 'undefined' ? DS : null, typeof NPD !== 'undefined' ? NPD : null, q, { scope: sc, limit: 18 });
     resultsBox.innerHTML = '';
     if(!hits.length){ resultsBox.append(h('div', { class: 'note', style: 'padding:8px;text-align:center' }, '无匹配型号')); return; }
     hits.forEach(it => {
@@ -763,6 +1686,8 @@ function openPlanCardPopover(anchorEl, opts){
             });
           }
           PLAN_PHOTO_MAP.delete(it.model);
+          const sl = planActiveSlide();
+          if(sl && !isFuture) AnyDPlan.reconcileAutoGapCallouts(sl);
           savePlanDeck(); closePlanPop(); renderPlanTab();
           toast(`已替换为 ${it.model}`);
         },
@@ -772,7 +1697,9 @@ function openPlanCardPopover(anchorEl, opts){
         h('span', { class: 'pl-res-meta' }, `${it.brand || ''}${it.asp ? ' · ' + it.asp + '€' : ''}`)));
     });
   };
-  searchInp.oninput = () => drawResults(searchInp.value);
+  searchInp.oninput = typeof debounce === 'function'
+    ? debounce(() => drawResults(searchInp.value), 120)
+    : () => drawResults(searchInp.value);
   drawResults('');
 
   const applyManual = () => {
@@ -812,6 +1739,8 @@ function openPlanCardPopover(anchorEl, opts){
           if(Array.isArray(listRef) && index >= 0){
             planPushUndo('删除产品卡片');
             listRef.splice(index, 1);
+            const sl = planActiveSlide();
+            if(sl && !isFuture) AnyDPlan.reconcileAutoGapCallouts(sl);
             savePlanDeck(); closePlanPop(); renderPlanTab();
           }
         },
@@ -823,7 +1752,33 @@ function openPlanCardPopover(anchorEl, opts){
   setTimeout(() => searchInp.focus(), 30);
 }
 
-/* ============================== 苹果风选中悬浮迷你快捷条（零闪烁原地更新） ============================== */
+/* ============================== 删除框体（彻底清理 DOM，零僵尸框） ============================== */
+function deletePlanElement(elId){
+  const sl = planActiveSlide();
+  if(!sl || !elId) return;
+  if(!sl.elements.some(x => x.id === elId)) return;
+  planPushUndo('删除框体');
+  sl.elements = sl.elements.filter(x => x.id !== elId);
+  if(PLAN_UI.selectedId === elId) PLAN_UI.selectedId = null;
+  savePlanDeck();
+  patchPlanSelectionDom();
+}
+
+/* ============================== 苹果风选中悬浮迷你快捷条（原地更新坐标，零重建抖动） ============================== */
+function positionPlanCtxBar(){
+  if(!PLAN_CTX_BAR || !PLAN_CTX_BAR.isConnected) return;
+  const el = planSelectedEl();
+  if(!el){ PLAN_CTX_BAR.remove(); PLAN_CTX_BAR = null; return; }
+  const s = PLAN_UI.appliedScale || 0.78;
+  const cx = (el.x + el.w / 2) * s;
+  const topPx = el.y * s;
+  const bw = PLAN_CTX_BAR.offsetWidth || 220;
+  const left = Math.max(4, Math.min((AnyDPlan.SLIDE_W * s) - bw - 4, cx - bw / 2));
+  const top = topPx > 46 ? topPx - 40 : (el.y + el.h) * s + 8;
+  PLAN_CTX_BAR.style.left = `${Math.round(left)}px`;
+  PLAN_CTX_BAR.style.top = `${Math.round(top)}px`;
+}
+
 function updatePlanCtxBar(){
   const wrap = $('#plCanvasWrap');
   if(!wrap) return;
@@ -842,19 +1797,24 @@ function updatePlanCtxBar(){
       h('button', { type: 'button', title: '放大字号', onclick: () => { planPushUndo('放大字号'); d.fontSize = Math.min(36, (d.fontSize || 10) + 1); savePlanDeck(); renderPlanTab(); } }, 'A+'));
   }else if(el.type === 'callout_box'){
     ['#C00000', '#0057A8', '#ED7D31', '#0A7A3E'].forEach(c =>
-      bar.append(h('button', { type: 'button', class: 'pl-swatch', title: '切换框色', style: `background:${c}`, onclick: () => { planPushUndo('改框色'); d.border = c; d.color = c; savePlanDeck(); renderPlanTab(); } })));
+      bar.append(h('button', { type: 'button', class: 'pl-swatch', title: '切换框色', style: `background:${c}`, onclick: () => { planPushUndo('改框色'); d.border = c; d.color = c; d.autoGap = false; savePlanDeck(); renderPlanTab(); } })));
     bar.append(h('span', { class: 'pl-ctx-sep' }),
-      h('button', { type: 'button', title: '切换虚线/实线', onclick: () => { planPushUndo('切换线型'); d.dash = d.dash ? '' : 'dashDot'; savePlanDeck(); renderPlanTab(); } }, d.dash ? '实线' : '虚线'));
+      h('button', { type: 'button', title: '切换虚线/实线', onclick: () => { planPushUndo('切换线型'); d.dash = d.dash ? '' : 'dashDot'; d.autoGap = false; savePlanDeck(); renderPlanTab(); } }, d.dash ? '实线' : '虚线'));
   }else if(el.type === 'badge'){
     ['#ED7D31', '#0057A8', '#C00000', '#0A7A3E'].forEach(c =>
       bar.append(h('button', { type: 'button', class: 'pl-swatch', title: '切换圆球色', style: `background:${c}`, onclick: () => { planPushUndo('改圆球色'); d.color = c; savePlanDeck(); renderPlanTab(); } })));
+  }else if(el.type === 'arrow'){
+    ['#C00000', '#0057A8', '#0F172A', '#0A7A3E'].forEach(c =>
+      bar.append(h('button', { type: 'button', class: 'pl-swatch', title: '切换线条色', style: `background:${c}`, onclick: () => { planPushUndo('改线条色'); d.color = c; savePlanDeck(); renderPlanTab(); } })));
+    bar.append(h('span', { class: 'pl-ctx-sep' }),
+      h('button', { type: 'button', class: d.arrowEnd ? 'on' : '', title: '切换箭头端标', onclick: () => { planPushUndo('切换箭头'); d.arrowEnd = !d.arrowEnd; savePlanDeck(); renderPlanTab(); } }, '→ 箭头'));
   }else if(el.type === 'share_table'){
     const curM = (d.matrix && d.matrix.metric) || (PLAN.scope && PLAN.scope.shareMetric) || 'units';
     bar.append(
       h('button', { type: 'button', class: curM !== 'eur' ? 'on' : '', title: '切换为量份额（Units）', onclick: () => planSwitchShareMetric(el, 'units') }, '量'),
       h('button', { type: 'button', class: curM === 'eur' ? 'on' : '', title: '切换为额份额（EUR）', onclick: () => planSwitchShareMetric(el, 'eur') }, '额'),
       h('span', { class: 'pl-ctx-sep' }),
-      h('button', { type: 'button', onclick: ev => openPlanScopeSharePopover(ev.currentTarget) }, '⚙ 调整份额/对手'),
+      h('button', { type: 'button', onclick: ev => openPlanScopeSharePopover(ev.currentTarget) }, '⚙ 调整口径/泳道'),
       h('button', { type: 'button', onclick: () => { planPushUndo('恢复 GfK 份额'); d.matrix = AnyDPlan.computeShareMatrix(DS, RULESET, PLAN.scope); d.header = d.matrix.periodLabel; savePlanDeck(); renderPlanTab(); toast('已恢复 GfK 自动计算'); } }, '↻ 恢复 GfK'));
   }else if(el.type === 'persona'){
     bar.append(h('button', { type: 'button', onclick: () => triggerPlanZhixiaoneng('persona') }, '✦ 智小能洞察'));
@@ -871,21 +1831,23 @@ function updatePlanCtxBar(){
   }else if(el.type === 'future_lane'){
     bar.append(
       h('button', { type: 'button', onclick: () => triggerPlanZhixiaoneng('strategy') }, '✦ 智小能阵容'),
-      h('button', { type: 'button', onclick: () => {
-        planPushUndo('新增未来新品卡');
-        const nc = { id: AnyDPlan.puid('fc'), model: '新规划型号', price: '1199€', specs: '500L+ · NEL: A', hrDate: '27.Q2', image: '' };
-        if(Array.isArray(d.byBand) && d.byBand.length) d.byBand[0].push(nc);
-        else { d.cards = d.cards || []; d.cards.push(nc); }
-        savePlanDeck(); renderPlanTab();
-      } }, '＋ 加新品卡'));
+      h('button', { type: 'button', onclick: ev => openPlanModelPickerPopover(ev.currentTarget, { el, mode: 'future', bandIdx: -1, bands: d.bands }) }, '＋ 选品加入'));
   }else if(el.type === 'product_lane'){
     bar.append(
-      h('button', { type: 'button', onclick: ev => openPlanScopeSharePopover(ev.currentTarget) }, '⚙ 选对手/价位'),
+      h('button', { type: 'button', onclick: ev => openPlanAddLanePopover(ev.currentTarget, el) }, '＋ 加泳道'),
+      h('button', { type: 'button', onclick: ev => openPlanScopeSharePopover(ev.currentTarget) }, '⚙ 品牌/价位'),
       h('button', { type: 'button', onclick: () => {
         planPushUndo('刷新泳道');
         const lu = AnyDPlan.extractLineupCardsForPlan(DS, RULESET, PLAN.scope);
-        d.lanes = d.role === 'our' ? [{ group: PLAN.scope.ourGroup || 'Haier', label: `${PLAN.scope.ourGroup || 'Haier'} 机型`, byBand: lu.ourByBand }] : lu.rivalLanes;
-        d.bands = lu.bands; savePlanDeck(); renderPlanTab(); toast('已从 GfK 更新本泳道');
+        const ax = PLAN.scope.entityAxis === 'brand' ? 'brand' : 'group';
+        const ourG = PLAN.scope.ourGroup || 'Haier';
+        d.entityAxis = ax;
+        d.lanes = d.role === 'our'
+          ? [{ group: ourG, entity: ourG, entityAxis: ax, label: `${ourG} 机型`, widthRatio: 1, byBand: lu.ourByBand }]
+          : lu.rivalLanes;
+        d.bands = lu.bands;
+        AnyDPlan.reconcileAutoGapCallouts(sl);
+        savePlanDeck(); renderPlanTab(); toast('已从 GfK 更新本泳道');
       } }, '↻ 刷新泳道'));
   }
 
@@ -894,25 +1856,22 @@ function updatePlanCtxBar(){
     h('button', { type: 'button', title: '置顶', onclick: () => { const i = sl.elements.indexOf(el); if(i < sl.elements.length - 1){ planPushUndo('置顶'); sl.elements.splice(i, 1); sl.elements.push(el); savePlanDeck(); renderPlanTab(); } } }, '↑'),
     h('button', { type: 'button', title: '复制 (⌘D)', onclick: planDuplicateSelectedEl }, '⧉'),
     h('button', { type: 'button', title: '打开右侧格式面板', onclick: () => { PLAN_UI.inspectorOpen = true; renderPlanTab(); } }, '格式'),
-    h('button', { type: 'button', class: 'del', title: '删除 (Delete)', onclick: () => { planPushUndo('删除框体'); sl.elements = sl.elements.filter(x => x.id !== el.id); PLAN_UI.selectedId = null; savePlanDeck(); patchPlanSelectionDom(); } }, '×'));
+    h('button', { type: 'button', class: 'del', title: '删除 (Delete)', onclick: () => deletePlanElement(el.id) }, '×'));
 
   wrap.append(bar);
-  const s = PLAN_UI.appliedScale || 0.78;
-  const cx = (el.x + el.w / 2) * s;
-  const topPx = el.y * s;
-  const bw = bar.offsetWidth || 220;
-  const left = Math.max(4, Math.min((AnyDPlan.SLIDE_W * s) - bw - 4, cx - bw / 2));
-  const top = topPx > 46 ? topPx - 40 : (el.y + el.h) * s + 8;
-  bar.style.left = `${Math.round(left)}px`;
-  bar.style.top = `${Math.round(top)}px`;
   PLAN_CTX_BAR = bar;
+  positionPlanCtxBar();
 }
 
 function patchPlanSelectionDom(){
   const canvas = $('#plCanvas');
+  const sl = planActiveSlide();
   if(!canvas) return;
+  const aliveIds = new Set((sl && Array.isArray(sl.elements) ? sl.elements : []).map(e => e.id));
   canvas.querySelectorAll('.pl-el').forEach(node => {
-    const on = node.dataset.elId === PLAN_UI.selectedId;
+    const id = node.dataset.elId;
+    if(!aliveIds.has(id)){ node.remove(); return; }
+    const on = id === PLAN_UI.selectedId;
     node.classList.toggle('is-sel', on);
     node.querySelectorAll('.pl-handle').forEach(hd => hd.remove());
     if(on){
@@ -921,6 +1880,56 @@ function patchPlanSelectionDom(){
   });
   updatePlanCtxBar();
   if(PLAN_UI.inspectorOpen) renderPlanInspectorOnly();
+}
+
+/* ============================== 实时渲染指示线 / 箭头 SVG（含 <marker> 箭头端标） ============================== */
+function syncPlanArrowSvg(dom, el){
+  if(!dom || !el || el.type !== 'arrow') return;
+  const d = el.data || {};
+  const w = Math.max(1, el.w), hgt = Math.max(1, el.h);
+  const x1 = (d.x1 ?? el.x) - el.x, y1 = (d.y1 ?? el.y) - el.y;
+  const x2 = (d.x2 ?? el.x + el.w) - el.x, y2 = (d.y2 ?? el.y + el.h) - el.y;
+  const color = d.color || '#C00000';
+  const strokeW = Number(d.strokeW) || 1.8;
+  const markerId = `pl-arr-${String(el.id || 'a').replace(/[^a-zA-Z0-9_-]/g, '')}`;
+  const ns = 'http://www.w3.org/2000/svg';
+
+  let svg = dom.querySelector('svg');
+  if(!svg){
+    svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('width', '100%');
+    svg.setAttribute('height', '100%');
+    svg.style.overflow = 'visible';
+    svg.style.pointerEvents = 'none';
+    dom.prepend(svg);
+  }
+  svg.setAttribute('viewBox', `0 0 ${w} ${hgt}`);
+  svg.innerHTML = '';
+
+  if(d.arrowEnd){
+    const defs = document.createElementNS(ns, 'defs');
+    const mk = document.createElementNS(ns, 'marker');
+    mk.setAttribute('id', markerId);
+    mk.setAttribute('viewBox', '0 0 10 10');
+    mk.setAttribute('refX', '8.5');
+    mk.setAttribute('refY', '5');
+    mk.setAttribute('markerWidth', '7');
+    mk.setAttribute('markerHeight', '7');
+    mk.setAttribute('orient', 'auto-start-reverse');
+    const path = document.createElementNS(ns, 'path');
+    path.setAttribute('d', 'M 0 1.2 L 9.5 5 L 0 8.8 z');
+    path.setAttribute('fill', color);
+    mk.append(path);
+    defs.append(mk);
+    svg.append(defs);
+  }
+  const line = document.createElementNS(ns, 'line');
+  line.setAttribute('x1', String(x1)); line.setAttribute('y1', String(y1));
+  line.setAttribute('x2', String(x2)); line.setAttribute('y2', String(y2));
+  line.setAttribute('stroke', color); line.setAttribute('stroke-width', String(strokeW));
+  if(d.dash) line.setAttribute('stroke-dasharray', '6 4');
+  if(d.arrowEnd) line.setAttribute('marker-end', `url(#${markerId})`);
+  svg.append(line);
 }
 
 /* ============================== 画布交互（拖拽 / 8手柄缩放 / 磁吸 / 拖拉建框 / 缩放平移） ============================== */
@@ -950,39 +1959,182 @@ function planAttachCanvasInteractions(canvasEl, stageEl, applyScale){
     g.style[axis === 'x' ? 'top' : 'left'] = `${pos}px`;
     canvasEl.append(g);
   };
+  const edgeCursorMap = { n: 'ns-resize', s: 'ns-resize', e: 'ew-resize', w: 'ew-resize', nw: 'nwse-resize', se: 'nwse-resize', ne: 'nesw-resize', sw: 'nesw-resize' };
+  const detectEdgeMode = (el, ev) => {
+    const pt = clientToLogical(ev.clientX, ev.clientY);
+    const sc = getScale();
+    const tol = Math.max(6, Math.min(8, 7)) / sc;
+    const lx = pt.x - el.x, ly = pt.y - el.y;
+    if(lx < -tol || ly < -tol || lx > el.w + tol || ly > el.h + tol) return '';
+    const nearW = lx <= tol && el.w > tol * 2.2;
+    const nearE = (el.w - lx) <= tol && el.w > tol * 2.2;
+    const nearN = ly <= tol && el.h > tol * 2.2;
+    const nearS = (el.h - ly) <= tol && el.h > tol * 2.2;
+    let m = '';
+    if(nearN) m += 'n'; else if(nearS) m += 's';
+    if(nearW) m += 'w'; else if(nearE) m += 'e';
+    return m;
+  };
 
-  // ⌘/Ctrl + 滚轮平滑缩放画布
+  let suppressNextClick = false;
+  canvasEl.addEventListener('click', ev => {
+    if(!suppressNextClick) return;
+    suppressNextClick = false;
+    ev.preventDefault();
+    ev.stopPropagation();
+  }, true);
+
+  // ⌘/Ctrl + 滚轮平滑缩放画布（阻断冒泡避免整页双重缩放）
   stageEl.addEventListener('wheel', ev => {
     if(!(ev.ctrlKey || ev.metaKey)) return;
     ev.preventDefault();
+    ev.stopPropagation();
     const cur = PLAN_UI.appliedScale || 0.78;
     const delta = ev.deltaY < 0 ? 0.06 : -0.06;
     PLAN_UI.zoom = Math.max(0.4, Math.min(1.5, Math.round((cur + delta) * 100) / 100));
     applyScale();
-    updatePlanCtxBar();
+    positionPlanCtxBar();
   }, { passive: false });
 
   // 按住空格或中键拖动画布平移
   stageEl.addEventListener('pointerdown', ev => {
     if(!(PLAN_UI.spaceReady || ev.button === 1)) return;
     ev.preventDefault(); ev.stopPropagation();
+    const pid = ev.pointerId;
+    try{ stageEl.setPointerCapture(pid); }catch{}
     stageEl.classList.add('is-panning');
     const sx = ev.clientX, sy = ev.clientY, sl0 = stageEl.scrollLeft, st0 = stageEl.scrollTop;
     const onMove = mv => { stageEl.scrollLeft = sl0 - (mv.clientX - sx); stageEl.scrollTop = st0 - (mv.clientY - sy); };
-    const onUp = () => { stageEl.classList.remove('is-panning'); window.removeEventListener('pointermove', onMove); window.removeEventListener('pointerup', onUp); };
+    const cleanup = () => {
+      stageEl.classList.remove('is-panning');
+      try{ stageEl.releasePointerCapture(pid); }catch{}
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', cleanup);
+      window.removeEventListener('pointercancel', cleanup);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', cleanup);
+    window.addEventListener('pointercancel', cleanup);
+  }, true);
+
+  // 悬停元素边框 6-8px 热区时切换缩放光标
+  canvasEl.addEventListener('pointermove', ev => {
+    if(PLAN_UI.tool !== 'select' || PLAN_UI.spaceReady || ev.buttons) return;
+    const elDom = ev.target.closest('.pl-el[data-el-id]');
+    if(!elDom) return;
+    if(ev.target.closest('.pl-handle,.pl-lane-resizer,.pl-band-add,.pl-lane-hd-btn,.pl-share-origin-pill,.pl-pcard,.pl-fcard,[contenteditable="true"]')){
+      elDom.style.cursor = '';
+      return;
+    }
+    const sl = planActiveSlide();
+    const el = sl && (sl.elements || []).find(e => e.id === elDom.dataset.elId);
+    if(!el) return;
+    const m = detectEdgeMode(el, ev);
+    elDom.style.cursor = m ? edgeCursorMap[m] : '';
+  });
+
+  const startResize = (el, dom, mode, ev) => {
+    ev.preventDefault(); ev.stopPropagation();
+    const pid = ev.pointerId;
+    try{ dom.setPointerCapture(pid); }catch{}
+    const sx = ev.clientX, sy = ev.clientY;
+    const orig = { x: el.x, y: el.y, w: el.w, h: el.h };
+    const origArrowPts = el.type === 'arrow' ? {
+      x1: el.data.x1 ?? orig.x,
+      y1: el.data.y1 ?? orig.y,
+      x2: el.data.x2 ?? (orig.x + orig.w),
+      y2: el.data.y2 ?? (orig.y + orig.h),
+    } : null;
+    const origArrow = origArrowPts ? {
+      rx1: orig.w ? (origArrowPts.x1 - orig.x) / orig.w : 0,
+      ry1: orig.h ? (origArrowPts.y1 - orig.y) / orig.h : 0,
+      rx2: orig.w ? (origArrowPts.x2 - orig.x) / orig.w : 1,
+      ry2: orig.h ? (origArrowPts.y2 - orig.y) / orig.h : 1,
+    } : null;
+    const right = orig.x + orig.w, bottom = orig.y + orig.h;
+    const minW = 24, minH = 18;
+    let changed = false;
+
+    const onMove = mv => {
+      const sc = getScale(), dx = (mv.clientX - sx) / sc, dy = (mv.clientY - sy) / sc;
+      if(!changed && Math.hypot(dx, dy) < 2) return;
+      let nx = orig.x, ny = orig.y, nw = orig.w, nh = orig.h;
+      if(mode.includes('e')){
+        nw = Math.max(minW, Math.min(AnyDPlan.SLIDE_W - orig.x, snap(orig.w + dx)));
+      }
+      if(mode.includes('s')){
+        nh = Math.max(minH, Math.min(AnyDPlan.SLIDE_H - orig.y, snap(orig.h + dy)));
+      }
+      if(mode.includes('w')){
+        nx = Math.max(0, Math.min(right - minW, snap(orig.x + dx)));
+        nw = right - nx;
+      }
+      if(mode.includes('n')){
+        ny = Math.max(0, Math.min(bottom - minH, snap(orig.y + dy)));
+        nh = bottom - ny;
+      }
+      el.x = Math.round(nx); el.y = Math.round(ny);
+      el.w = Math.round(nw); el.h = Math.round(nh);
+      dom.style.left = el.x + 'px'; dom.style.top = el.y + 'px';
+      dom.style.width = el.w + 'px'; dom.style.height = el.h + 'px';
+      if(el.type === 'arrow' && origArrow){
+        el.data.x1 = el.x + Math.round(origArrow.rx1 * el.w);
+        el.data.y1 = el.y + Math.round(origArrow.ry1 * el.h);
+        el.data.x2 = el.x + Math.round(origArrow.rx2 * el.w);
+        el.data.y2 = el.y + Math.round(origArrow.ry2 * el.h);
+        syncPlanArrowSvg(dom, el);
+      }
+      positionPlanCtxBar();
+      changed = true;
+    };
+    const finish = isCancel => {
+      try{ dom.releasePointerCapture(pid); }catch{}
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      if(isCancel && changed){
+        Object.assign(el, orig);
+        if(origArrowPts) Object.assign(el.data, origArrowPts);
+        dom.style.left = el.x + 'px'; dom.style.top = el.y + 'px';
+        dom.style.width = el.w + 'px'; dom.style.height = el.h + 'px';
+        if(el.type === 'arrow') syncPlanArrowSvg(dom, el);
+        positionPlanCtxBar();
+        return;
+      }
+      if(changed){
+        suppressNextClick = true;
+        setTimeout(() => { suppressNextClick = false; }, 60);
+        const cur = { x: el.x, y: el.y, w: el.w, h: el.h };
+        const curArrow = el.type === 'arrow' ? { x1: el.data.x1, y1: el.data.y1, x2: el.data.x2, y2: el.data.y2 } : null;
+        Object.assign(el, orig);
+        if(origArrowPts) Object.assign(el.data, origArrowPts);
+        planPushUndo('调整框体尺寸');
+        Object.assign(el, cur);
+        if(curArrow) Object.assign(el.data, curArrow);
+        if(el.type === 'callout_box' && el.data) el.data.autoGap = false;
+        savePlanDeck();
+        if(PLAN_UI.inspectorOpen) renderPlanInspectorOnly();
+        positionPlanCtxBar();
+      }
+    };
+    const onUp = () => finish(false);
+    const onCancel = () => finish(true);
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
-  }, true);
+    window.addEventListener('pointercancel', onCancel);
+  };
 
   canvasEl.addEventListener('pointerdown', ev => {
     if(ev.button !== 0 || PLAN_UI.spaceReady) return;
-    if(ev.target.closest('[contenteditable="true"],input,textarea,select,.pl-jump-chip,.pl-band-add,.pl-share-origin-pill')) return;
+    if(ev.target.closest('[contenteditable="true"],input,textarea,select,.pl-jump-chip,.pl-band-add,.pl-lane-hd-btn,.pl-lane-resizer,.pl-share-origin-pill')) return;
     const sl = planActiveSlide();
     if(!sl) return;
 
     // 1. 拉框创建模式
     if(PLAN_UI.tool !== 'select'){
       ev.preventDefault();
+      const pid = ev.pointerId;
+      try{ canvasEl.setPointerCapture(pid); }catch{}
       const start = clientToLogical(ev.clientX, ev.clientY);
       const marquee = document.createElement('div');
       marquee.className = 'pl-marquee';
@@ -995,16 +2147,41 @@ function planAttachCanvasInteractions(canvasEl, stageEl, applyScale){
         marquee.style.cssText = `left:${bx}px;top:${by}px;width:${bw}px;height:${bh}px`;
         marquee.textContent = `${Math.round(bw)}×${Math.round(bh)}`;
       };
-      const onUp = () => {
+      const cleanup = () => {
+        try{ canvasEl.releasePointerCapture(pid); }catch{}
         window.removeEventListener('pointermove', onMove);
         window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onCancel);
         marquee.remove();
+      };
+      const onCancel = () => cleanup();
+      const onUp = () => {
+        cleanup();
         const t = PLAN_UI.tool;
-        const defSize = t === 'badge' ? [140, 32] : (t === 'profit_table' ? [1200, 420] : (t === 'share_table' ? [200, 360] : (t === 'product_lane' ? [240, 420] : [180, 96])));
+        const defSize = t === 'badge' ? [140, 32] : (t === 'profit_table' ? [1200, 420] : (t === 'share_table' ? [200, 360] : (t === 'product_lane' ? [260, 440] : [180, 96])));
         const box = bw >= 16 && bh >= 12 ? { x: snap(bx), y: snap(by), w: snap(bw), h: snap(bh) } : { x: snap(bx), y: snap(by), w: defSize[0], h: defSize[1] };
-        const extra = t === 'share_table'
-          ? { matrix: AnyDPlan.computeShareMatrix(DS, RULESET, PLAN.scope) }
-          : (t === 'profit_table' ? { rows: AnyDPlan.extractProfitRowsFromGfk(DS, RULESET, PLAN.scope).rows } : (t === 'arrow' ? { x1: bx, y1: by, x2: bx + box.w, y2: by + box.h, arrowEnd: true } : {}));
+        let extra = {};
+        if(t === 'share_table'){
+          const mx = AnyDPlan.computeShareMatrix(DS, RULESET, PLAN.scope);
+          extra = { header: mx.periodLabel, matrix: mx };
+        }else if(t === 'profit_table'){
+          const pr = AnyDPlan.extractProfitRowsFromGfk(DS, RULESET, PLAN.scope);
+          extra = { rows: pr.rows, summaryText: pr.summaryText };
+        }else if(t === 'product_lane'){
+          const sc = PLAN.scope || AnyDPlan.pickScopeDefaults(DS);
+          const lu = AnyDPlan.extractLineupCardsForPlan(DS, RULESET, sc);
+          const ax = sc.entityAxis === 'brand' ? 'brand' : 'group';
+          const ourG = sc.ourGroup || 'Haier';
+          extra = {
+            header: `${ourG} 产品泳道`,
+            entityAxis: ax,
+            role: 'custom',
+            bands: lu.bands,
+            lanes: [{ group: ourG, entity: ourG, entityAxis: ax, label: ourG, widthRatio: 1, byBand: lu.ourByBand }],
+          };
+        }else if(t === 'arrow'){
+          extra = { x1: box.x, y1: box.y, x2: box.x + box.w, y2: box.y + box.h, arrowEnd: true };
+        }
         planPushUndo(`新增${PLAN_TOOL_LABELS[t] || t}`);
         const newEl = AnyDPlan.createElement(t, box, extra);
         sl.elements.push(newEl);
@@ -1014,54 +2191,21 @@ function planAttachCanvasInteractions(canvasEl, stageEl, applyScale){
       };
       window.addEventListener('pointermove', onMove);
       window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onCancel);
       return;
     }
 
-    // 2. 缩放手柄
+    // 2. 8 点缩放手柄
     const handle = ev.target.closest('.pl-handle[data-h]');
     if(handle){
       const el = planSelectedEl();
       const dom = canvasEl.querySelector(`.pl-el[data-el-id="${el && el.id}"]`);
       if(!el || !dom) return;
-      ev.preventDefault(); ev.stopPropagation();
-      const mode = handle.dataset.h, sx = ev.clientX, sy = ev.clientY;
-      const orig = { x: el.x, y: el.y, w: el.w, h: el.h };
-      let changed = false;
-      const onMove = mv => {
-        const sc = getScale(), dx = (mv.clientX - sx) / sc, dy = (mv.clientY - sy) / sc;
-        let nx = orig.x, ny = orig.y, nw = orig.w, nh = orig.h;
-        if(mode.includes('e')) nw = Math.max(24, orig.w + dx);
-        if(mode.includes('s')) nh = Math.max(18, orig.h + dy);
-        if(mode.includes('w')){ nw = Math.max(24, orig.w - dx); nx = orig.x + (orig.w - nw); }
-        if(mode.includes('n')){ nh = Math.max(18, orig.h - dy); ny = orig.y + (orig.h - nh); }
-        el.x = Math.max(0, snap(nx)); el.y = Math.max(0, snap(ny));
-        el.w = Math.min(AnyDPlan.SLIDE_W - el.x, snap(nw));
-        el.h = Math.min(AnyDPlan.SLIDE_H - el.y, snap(nh));
-        dom.style.left = el.x + 'px'; dom.style.top = el.y + 'px';
-        dom.style.width = el.w + 'px'; dom.style.height = el.h + 'px';
-        updatePlanCtxBar();
-        changed = true;
-      };
-      const onUp = () => {
-        window.removeEventListener('pointermove', onMove);
-        window.removeEventListener('pointerup', onUp);
-        if(changed){
-          const cur = { x: el.x, y: el.y, w: el.w, h: el.h };
-          Object.assign(el, orig);
-          planPushUndo('调整框体尺寸');
-          Object.assign(el, cur);
-          if(el.type === 'arrow'){ el.data.x1 = el.x; el.data.y1 = el.y; el.data.x2 = el.x + el.w; el.data.y2 = el.y + el.h; }
-          savePlanDeck();
-          if(PLAN_UI.inspectorOpen) renderPlanInspectorOnly();
-          updatePlanCtxBar();
-        }
-      };
-      window.addEventListener('pointermove', onMove);
-      window.addEventListener('pointerup', onUp);
+      startResize(el, dom, handle.dataset.h, ev);
       return;
     }
 
-    // 3. 零闪烁选中 + 拖拽移动（单击卡片不拖拽时，放开后自动打开卡片快速替换浮层）
+    // 3. 零闪烁选中 + 边框 6-8px 热区缩放 + 拖拽移动
     const elDom = ev.target.closest('.pl-el[data-el-id]');
     if(!elDom){
       if(PLAN_UI.selectedId){ PLAN_UI.selectedId = null; patchPlanSelectionDom(); }
@@ -1074,13 +2218,24 @@ function planAttachCanvasInteractions(canvasEl, stageEl, applyScale){
       PLAN_UI.selectedId = id;
       patchPlanSelectionDom();
     }
+    const edgeMode = !ev.target.closest('.pl-pcard,.pl-fcard') ? detectEdgeMode(el, ev) : '';
+    if(edgeMode){
+      startResize(el, elDom, edgeMode, ev);
+      return;
+    }
+
+    ev.preventDefault();
+    const pid = ev.pointerId;
     const sx = ev.clientX, sy = ev.clientY, orig = { x: el.x, y: el.y };
     const others = sl.elements.filter(o => o.id !== id);
-    let moved = false;
+    let moved = false, captured = false;
     const onMove = mv => {
       const sc = getScale(), dx = (mv.clientX - sx) / sc, dy = (mv.clientY - sy) / sc;
       if(!moved && Math.hypot(dx, dy) < 4) return;
-      moved = true;
+      if(!moved){
+        moved = true;
+        try{ elDom.setPointerCapture(pid); captured = true; }catch{}
+      }
       clearGuides();
       let nx = Math.max(0, Math.min(AnyDPlan.SLIDE_W - el.w, snap(orig.x + dx)));
       let ny = Math.max(0, Math.min(AnyDPlan.SLIDE_H - el.h, snap(orig.y + dy)));
@@ -1092,13 +2247,23 @@ function planAttachCanvasInteractions(canvasEl, stageEl, applyScale){
       }
       el.x = Math.round(nx); el.y = Math.round(ny);
       elDom.style.left = el.x + 'px'; elDom.style.top = el.y + 'px';
-      updatePlanCtxBar();
+      positionPlanCtxBar();
     };
-    const onUp = () => {
+    const finishDrag = isCancel => {
+      if(captured){ try{ elDom.releasePointerCapture(pid); }catch{} captured = false; }
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
       clearGuides();
+      if(isCancel && moved){
+        el.x = orig.x; el.y = orig.y;
+        elDom.style.left = el.x + 'px'; elDom.style.top = el.y + 'px';
+        positionPlanCtxBar();
+        return;
+      }
       if(moved){
+        suppressNextClick = true;
+        setTimeout(() => { suppressNextClick = false; }, 60);
         const cur = { x: el.x, y: el.y };
         el.x = orig.x; el.y = orig.y;
         planPushUndo('移动框体');
@@ -1108,12 +2273,16 @@ function planAttachCanvasInteractions(canvasEl, stageEl, applyScale){
           el.data.x1 = (el.data.x1 ?? orig.x) + ddx; el.data.y1 = (el.data.y1 ?? orig.y) + ddy;
           el.data.x2 = (el.data.x2 ?? (orig.x + el.w)) + ddx; el.data.y2 = (el.data.y2 ?? (orig.y + el.h)) + ddy;
         }
+        if(el.type === 'callout_box' && el.data) el.data.autoGap = false;
         savePlanDeck();
         if(PLAN_UI.inspectorOpen) renderPlanInspectorOnly();
       }
     };
+    const onUp = () => finishDrag(false);
+    const onCancel = () => finishDrag(true);
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
   });
 }
 
@@ -1128,18 +2297,7 @@ function renderPlanElementNode(el, sl){
   });
 
   if(el.type === 'arrow'){
-    const x1 = (d.x1 ?? el.x) - el.x, y1 = (d.y1 ?? el.y) - el.y;
-    const x2 = (d.x2 ?? el.x + el.w) - el.x, y2 = (d.y2 ?? el.y + el.h) - el.y;
-    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    svg.setAttribute('width', '100%'); svg.setAttribute('height', '100%');
-    svg.setAttribute('viewBox', `0 0 ${Math.max(1, el.w)} ${Math.max(1, el.h)}`);
-    svg.style.overflow = 'visible';
-    const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
-    line.setAttribute('x1', String(x1)); line.setAttribute('y1', String(y1));
-    line.setAttribute('x2', String(x2)); line.setAttribute('y2', String(y2));
-    line.setAttribute('stroke', d.color || '#C00000'); line.setAttribute('stroke-width', String(d.strokeW || 1.8));
-    if(d.dash) line.setAttribute('stroke-dasharray', '6 4');
-    svg.append(line); wrap.append(svg);
+    syncPlanArrowSvg(wrap, el);
   }else if(el.type === 'callout_box'){
     const dashCss = d.dash === 'dashDot' ? 'dashed' : (d.dash ? 'dashed' : 'solid');
     const lblNode = h('span', null, d.label || '');
@@ -1150,7 +2308,7 @@ function renderPlanElementNode(el, sl){
       ondblclick: ev => {
         ev.stopPropagation();
         startInlineEdit(lblNode, d.label || '', { multiline: false }, nv => {
-          planPushUndo('编辑批注文字'); d.label = nv; savePlanDeck();
+          planPushUndo('编辑批注文字'); d.label = nv; d.autoGap = false; savePlanDeck();
         });
       },
     }, lblNode);
@@ -1174,7 +2332,7 @@ function renderPlanElementNode(el, sl){
     wrap.append(h('div', {
       style: `width:100%;height:100%;border:1px solid ${d.border || '#cbd5e1'};background:#f8fafc;display:flex;align-items:center;justify-content:center;overflow:hidden`,
     }, d.src
-      ? h('img', { src: d.src, alt: d.caption || '', style: `width:100%;height:100%;object-fit:${d.fit || 'contain'}` })
+      ? h('img', { src: d.src, alt: d.caption || '', draggable: 'false', style: `width:100%;height:100%;object-fit:${d.fit || 'contain'}` })
       : h('span', { style: 'font-size:10px;color:#64748b' }, d.caption || '点击「格式」上传图片或插入图表')));
   }else if(el.type === 'persona'){
     if(d.header) wrap.append(h('div', { class: 'pl-col-hd', style: `background:${d.headerColor || '#1E4E79'}` }, d.header));
@@ -1210,32 +2368,46 @@ function renderPlanElementNode(el, sl){
       ev.stopPropagation();
       startInlineEdit(tdEl, String(rawVal ?? 0), { multiline: false }, nv => {
         const num = Number(String(nv).replace(/[▲▼%pp\s]/g, ''));
-        if(!Number.isFinite(num)) return;
+        if(!Number.isFinite(num)) return false;
         planPushUndo('手动微调份额');
         r[key] = Math.round(num * 10) / 10;
         mx.manualEdited = true;
         savePlanDeck(); renderPlanTab();
       });
     };
+    const bandPct = grps.length >= 6 ? 17 : (grps.length >= 5 ? 18 : 24);
+    const estDataColW = ((el.w || 186) * ((100 - bandPct) / 100)) / Math.max(1, 1 + grps.length);
+    const denseCls = (grps.length >= 5 || estDataColW < 24) ? ' is-ultra-dense' : ((grps.length >= 4 || estDataColW < 30) ? ' is-dense' : '');
     wrap.append(h('div', { class: 'pl-el-body' },
-      h('table', { class: 'pl-share-tbl' },
+      h('table', { class: 'pl-share-tbl' + denseCls },
         h('thead', null, h('tr', null,
-          h('th', { style: 'width:24%' }, '价位'),
-          h('th', null, '结构'),
-          ...grps.map((g, gi) => h('th', null, g, h('div', { style: 'font-weight:600;color:#475569' }, `${(mx.groupTotals && mx.groupTotals[gi] ? mx.groupTotals[gi].sharePct : 0)}%`))))),
-        h('tbody', null, ...(mx.rows || []).map(r => h('tr', null,
-          h('td', { class: 'band' }, r.label, h('div', { style: 'font-weight:500;color:#64748b' }, r.bandTotalText || `${r.volK}K`)),
-          (() => {
-            const td = h('td', { class: 'editable', title: '双击微调结构占比', ondblclick: ev => editShareCell(r, 'structPct', r.structPct, ev, td, '%') },
-              `${r.structPct}%`, r.structPp ? h('span', { class: r.structPp > 0 ? 'pp-up' : 'pp-dn' }, `${r.structPp > 0 ? '▲' : '▼'}${Math.abs(r.structPp)}%`) : h('span', { class: 'pp-flat' }, '–'));
-            return td;
-          })(),
-          ...(r.cells || []).map((c, ci) => {
-            const td = h('td', { class: (ci === 0 ? 'hl ' : '') + 'editable', title: '双击手动微调份额', ondblclick: ev => editShareCell(c, 'sharePct', c.sharePct, ev, td, '%') },
-              `${c.sharePct}%`,
-              c.pp ? h('span', { class: c.pp > 0 ? 'pp-up' : 'pp-dn' }, `${c.pp > 0 ? '▲' : '▼'}${Math.abs(c.pp)}%`) : h('span', { class: 'pp-flat' }, '–'));
-            return td;
-          })))))));
+          h('th', { style: `width:${bandPct}%`, title: '价位段' }, '价位'),
+          h('th', { title: '市场结构占比' }, '结构'),
+          ...grps.map((g, gi) => {
+            const totPct = (mx.groupTotals && mx.groupTotals[gi] ? mx.groupTotals[gi].sharePct : 0);
+            return h('th', { title: `${g} · ${totPct}%` },
+              h('div', { class: 'pl-sh-name' }, g),
+              h('div', { class: 'pl-sh-tot' }, `${totPct}%`));
+          }))),
+        h('tbody', null, ...(mx.rows || []).map(r => {
+          const bandSub = r.bandTotalText || `${r.volK}K`;
+          return h('tr', null,
+            h('td', { class: 'band', title: `${r.label} (${bandSub})` },
+              h('div', { class: 'pl-sh-val' }, r.label),
+              h('div', { class: 'pl-sh-sub' }, bandSub)),
+            (() => {
+              const td = h('td', { class: 'editable', title: `${r.label} · 结构 ${r.structPct}%（双击微调结构占比）`, ondblclick: ev => editShareCell(r, 'structPct', r.structPct, ev, td, '%') },
+                h('span', { class: 'pl-sh-val' }, `${r.structPct}%`),
+                r.structPp ? h('span', { class: r.structPp > 0 ? 'pp-up' : 'pp-dn' }, `${r.structPp > 0 ? '▲' : '▼'}${Math.abs(r.structPp)}%`) : h('span', { class: 'pp-flat' }, '–'));
+              return td;
+            })(),
+            ...(r.cells || []).map((c, ci) => {
+              const td = h('td', { class: (ci === 0 ? 'hl ' : '') + 'editable', title: `${r.label} · ${grps[ci] || ''} ${c.sharePct}%（双击手动微调份额）`, ondblclick: ev => editShareCell(c, 'sharePct', c.sharePct, ev, td, '%') },
+                h('span', { class: 'pl-sh-val' }, `${c.sharePct}%`),
+                c.pp ? h('span', { class: c.pp > 0 ? 'pp-up' : 'pp-dn' }, `${c.pp > 0 ? '▲' : '▼'}${Math.abs(c.pp)}%`) : h('span', { class: 'pp-flat' }, '–'));
+              return td;
+            }));
+        })))));
     // 编辑器专属底部悬浮胶囊：量/额快捷切换 + 口径由来（导出 PPT/PNG 时自动排除）
     const curMetric = mx.metric || (PLAN.scope && PLAN.scope.shareMetric) || 'units';
     const shortP = (mx.origin && mx.origin.shortPeriod) || (mx.periodMode === 'mat' ? 'MAT' : (mx.periodMode === 'full' ? '全年' : 'YTD'));
@@ -1277,22 +2449,56 @@ function renderPlanElementNode(el, sl){
   }else if(el.type === 'product_lane'){
     if(d.header) wrap.append(h('div', { class: 'pl-col-hd', style: `background:${d.headerColor || '#1E4E79'}` }, d.header));
     const lanes = Array.isArray(d.lanes) ? d.lanes : [];
-    const bands = Array.isArray(d.bands) ? d.bands : [{ idx: 0, label: '' }];
-    wrap.append(h('div', { class: 'pl-lanes' },
-      ...lanes.map(ln => h('div', { class: 'pl-lane' },
-        ln.label ? h('div', { class: 'pl-lane-lbl' }, ln.label) : null,
+    const bands = Array.isArray(d.bands) && d.bands.length ? d.bands : [{ idx: 0, label: '' }];
+    const lanesWrap = h('div', { class: 'pl-lanes' });
+    const laneNodes = [];
+    const totalRatio = lanes.reduce((s, l) => s + ((l && Number(l.widthRatio) > 0) ? Number(l.widthRatio) : 1), 0) || 1;
+    lanes.forEach((ln, li) => {
+      const ratio = Number(ln.widthRatio) > 0 ? Number(ln.widthRatio) : 1;
+      const estLaneW = (ratio / totalRatio) * (el.w || 300);
+      const canManageCols = d.role !== 'our' && lanes.length > 1;
+      const lblBar = h('div', { class: 'pl-lane-lbl' },
+        h('span', { class: 'pl-lane-lbl-txt', title: ln.label || ln.entity || ln.group || '' }, ln.label || ln.entity || ln.group || ''),
+        h('span', { class: 'pl-lane-hd-acts', 'data-no-export': 'true', onpointerdown: ev => ev.stopPropagation() },
+          canManageCols && li > 0 ? h('button', {
+            type: 'button', class: 'pl-lane-hd-btn', title: '左移泳道',
+            onclick: ev => { ev.stopPropagation(); planPushUndo('重排泳道'); [lanes[li - 1], lanes[li]] = [lanes[li], lanes[li - 1]]; planSyncRivalScopeFromLanes(el); savePlanDeck(); renderPlanTab(); },
+          }, '‹') : null,
+          canManageCols && li < lanes.length - 1 ? h('button', {
+            type: 'button', class: 'pl-lane-hd-btn', title: '右移泳道',
+            onclick: ev => { ev.stopPropagation(); planPushUndo('重排泳道'); [lanes[li], lanes[li + 1]] = [lanes[li + 1], lanes[li]]; planSyncRivalScopeFromLanes(el); savePlanDeck(); renderPlanTab(); },
+          }, '›') : null,
+          h('button', {
+            type: 'button', class: 'pl-lane-hd-btn add', title: `向「${ln.label || ln.entity || ln.group || '泳道'}」按品牌/集团选品加入`,
+            onclick: ev => {
+              ev.stopPropagation();
+              openPlanModelPickerPopover(ev.currentTarget, { el, mode: 'product', lane: ln, bandIdx: -1, bands });
+            },
+          }, '+'),
+          canManageCols ? h('button', {
+            type: 'button', class: 'pl-lane-hd-btn del', title: '移除此泳道',
+            onclick: ev => {
+              ev.stopPropagation();
+              planPushUndo(`移除${ln.label || ln.group || ''}泳道`);
+              lanes.splice(li, 1);
+              planSyncRivalScopeFromLanes(el);
+              savePlanDeck(); renderPlanTab();
+            },
+          }, '×') : null));
+
+      const laneNode = h('div', { class: 'pl-lane' + (estLaneW < 62 ? ' is-narrow' : ''), style: `flex:${ratio} 1 0` },
+        lblBar,
         h('div', { class: 'pl-lane-bands' },
           ...bands.map((_, bi) => {
+            if(!Array.isArray(ln.byBand)) ln.byBand = bands.map(() => []);
             if(!Array.isArray(ln.byBand[bi])) ln.byBand[bi] = [];
             const cards = ln.byBand[bi];
             return h('div', { class: 'pl-lane-band' },
               h('button', {
-                type: 'button', class: 'pl-band-add', title: '向此价位段添加型号卡片',
+                type: 'button', class: 'pl-band-add', title: `向「${bands[bi].label || '本档'}」选品加入（支持 GfK / EPREL / 草案多选）`,
                 onclick: ev => {
                   ev.stopPropagation();
-                  const nc = { id: AnyDPlan.puid('card'), model: '新型号', brand: ln.group || '', group: ln.group || '', eec: 'A', vol: 400, asp: 999, unitsText: '', bandIdx: bi, image: '' };
-                  cards.push(nc);
-                  openPlanCardPopover(ev.currentTarget, { el, mode: 'product', card: nc, listRef: cards, index: cards.length - 1 });
+                  openPlanModelPickerPopover(ev.currentTarget, { el, mode: 'product', lane: ln, bandIdx: bi, bands });
                 },
               }, '+'),
               ...cards.map((c, ci) => h('div', {
@@ -1302,15 +2508,80 @@ function renderPlanElementNode(el, sl){
                   openPlanCardPopover(ev.currentTarget, { el, mode: 'product', card: c, listRef: cards, index: ci });
                 },
               },
-                h('div', { class: 'pl-pcard-img', 'data-plan-model': c.model || '' }, c.image ? h('img', { src: c.image, alt: c.model }) : null),
+                h('div', { class: 'pl-pcard-img', 'data-plan-model': c.model || '' }, c.image ? h('img', { src: c.image, alt: c.model, draggable: 'false' }) : null),
                 h('div', { class: 'pl-pcard-info' },
                   h('div', { class: 'm' }, c.model || ''),
                   (c.eec || c.vol) ? h('div', { class: 'sp' }, `${c.eec ? c.eec + '/' : ''}${c.vol ? c.vol + 'L' : ''}`) : null,
                   c.asp ? h('div', { class: 'pr' }, `ASP:${c.asp}€`) : null,
                   c.unitsText ? h('div', { class: 'un' }, `Units:${c.unitsText}`) : null))));
-          }))))));
+          })));
+
+      // 相邻泳道分隔条拖拽调宽
+      if(li < lanes.length - 1){
+        const resizer = h('div', {
+          class: 'pl-lane-resizer', title: '拖动调整相邻泳道列宽',
+          onpointerdown: ev => {
+            ev.preventDefault(); ev.stopPropagation();
+            const pid = ev.pointerId;
+            try{ resizer.setPointerCapture(pid); }catch{}
+            resizer.classList.add('is-dragging');
+            const leftLn = lanes[li], rightLn = lanes[li + 1];
+            const leftDom = laneNodes[li], rightDom = laneNodes[li + 1];
+            const lw0 = leftDom ? leftDom.getBoundingClientRect().width : 100;
+            const rw0 = rightDom ? rightDom.getBoundingClientRect().width : 100;
+            const sumPx = Math.max(40, lw0 + rw0);
+            const r0 = (Number(leftLn.widthRatio) > 0 ? Number(leftLn.widthRatio) : 1);
+            const r1 = (Number(rightLn.widthRatio) > 0 ? Number(rightLn.widthRatio) : 1);
+            const sumR = r0 + r1;
+            const sx = ev.clientX;
+            let moved = false;
+            const onMv = mv => {
+              const dx = mv.clientX - sx;
+              if(!moved && Math.abs(dx) < 2) return;
+              moved = true;
+              const minFrac = 0.2;
+              const fracL = Math.max(minFrac, Math.min(1 - minFrac, (lw0 + dx) / sumPx));
+              leftLn.widthRatio = +(sumR * fracL).toFixed(3);
+              rightLn.widthRatio = +(sumR * (1 - fracL)).toFixed(3);
+              if(leftDom) leftDom.style.flex = `${leftLn.widthRatio} 1 0`;
+              if(rightDom) rightDom.style.flex = `${rightLn.widthRatio} 1 0`;
+            };
+            const done = isCancel => {
+              resizer.classList.remove('is-dragging');
+              try{ resizer.releasePointerCapture(pid); }catch{}
+              window.removeEventListener('pointermove', onMv);
+              window.removeEventListener('pointerup', onUp);
+              window.removeEventListener('pointercancel', onCan);
+              if(isCancel && moved){
+                leftLn.widthRatio = r0; rightLn.widthRatio = r1;
+                if(leftDom) leftDom.style.flex = `${r0} 1 0`;
+                if(rightDom) rightDom.style.flex = `${r1} 1 0`;
+                return;
+              }
+              if(moved){
+                const nr0 = leftLn.widthRatio, nr1 = rightLn.widthRatio;
+                leftLn.widthRatio = r0; rightLn.widthRatio = r1;
+                planPushUndo('调整泳道列宽');
+                leftLn.widthRatio = nr0; rightLn.widthRatio = nr1;
+                savePlanDeck();
+              }
+            };
+            const onUp = () => done(false);
+            const onCan = () => done(true);
+            window.addEventListener('pointermove', onMv);
+            window.addEventListener('pointerup', onUp);
+            window.addEventListener('pointercancel', onCan);
+          },
+        });
+        laneNode.append(resizer);
+      }
+      laneNodes.push(laneNode);
+      lanesWrap.append(laneNode);
+    });
+    wrap.append(lanesWrap);
   }else if(el.type === 'future_lane'){
     if(d.header) wrap.append(h('div', { class: 'pl-col-hd', style: `background:${d.headerColor || '#1E4E79'}` }, d.header));
+    const fBands = Array.isArray(d.bands) && d.bands.length ? d.bands : AnyDPlan.buildBandsFromEdges(PLAN.scope && PLAN.scope.priceEdges);
     if(Array.isArray(d.byBand) && d.byBand.length){
       wrap.append(h('div', { class: 'pl-fut-sub' }, d.subHeader || '分档规划'));
       wrap.append(h('div', { class: 'pl-future-bands' },
@@ -1318,12 +2589,10 @@ function renderPlanElementNode(el, sl){
           if(!Array.isArray(bandCards)) bandCards = d.byBand[bi] = [];
           return h('div', { class: 'pl-future-band' },
             h('button', {
-              type: 'button', class: 'pl-band-add', title: '向此价位段添加 27 年规划新品',
+              type: 'button', class: 'pl-band-add', title: `向「${(fBands[bi] && fBands[bi].label) || '本档'}」添加未来规划新品`,
               onclick: ev => {
                 ev.stopPropagation();
-                const nc = { id: AnyDPlan.puid('fc'), model: '新规划型号', price: '1199€', specs: '500L+ · NEL: A', hrDate: '27.Q2', bandIdx: bi, image: '' };
-                bandCards.push(nc);
-                openPlanCardPopover(ev.currentTarget, { el, mode: 'future', card: nc, listRef: bandCards, index: bandCards.length - 1 });
+                openPlanModelPickerPopover(ev.currentTarget, { el, mode: 'future', bandIdx: bi, bands: fBands });
               },
             }, '+'),
             ...bandCards.map((c, ci) => h('div', {
@@ -1333,7 +2602,7 @@ function renderPlanElementNode(el, sl){
                 openPlanCardPopover(ev.currentTarget, { el, mode: 'future', card: c, listRef: bandCards, index: ci });
               },
             },
-              h('div', { class: 'pl-fcard-img', 'data-plan-model': c.model || '' }, c.image ? h('img', { src: c.image, alt: c.model }) : 'NEW'),
+              h('div', { class: 'pl-fcard-img', 'data-plan-model': c.model || '' }, c.image ? h('img', { src: c.image, alt: c.model, draggable: 'false' }) : 'NEW'),
               h('div', { class: 'pl-fcard-info' },
                 h('div', { class: 'm' }, `${c.model || ''} ${c.price || ''}`.trim()),
                 h('div', { style: 'white-space:pre-line' }, c.specs || ''),
@@ -1350,7 +2619,7 @@ function renderPlanElementNode(el, sl){
             openPlanCardPopover(ev.currentTarget, { el, mode: 'future', card: c, listRef: d.cards, index: ci });
           },
         },
-          h('div', { class: 'pl-fcard-img', 'data-plan-model': c.model || '' }, c.image ? h('img', { src: c.image, alt: c.model }) : 'NEW'),
+          h('div', { class: 'pl-fcard-img', 'data-plan-model': c.model || '' }, c.image ? h('img', { src: c.image, alt: c.model, draggable: 'false' }) : 'NEW'),
           h('div', { class: 'pl-fcard-info' },
             h('div', { class: 'm' }, `${c.model || ''} ${c.price || ''}`.trim()),
             h('div', { style: 'white-space:pre-line' }, c.specs || ''),
@@ -1494,13 +2763,30 @@ function renderPlanInspectorOnly(){
         h('button', { type: 'button', class: 'btn sm', onclick: () => { const i = sl.elements.indexOf(el); if(i < sl.elements.length - 1){ planPushUndo('置顶'); sl.elements.splice(i, 1); sl.elements.push(el); savePlanDeck(); renderPlanTab(); } } }, '置顶'),
         h('button', { type: 'button', class: 'btn sm', onclick: () => { const i = sl.elements.indexOf(el); if(i > 0){ planPushUndo('置底'); sl.elements.splice(i, 1); sl.elements.unshift(el); savePlanDeck(); renderPlanTab(); } } }, '置底'),
         h('button', { type: 'button', class: 'btn sm', onclick: planDuplicateSelectedEl }, '复制'),
-        h('button', { type: 'button', class: 'btn sm danger-ghost', onclick: () => { planPushUndo('删除'); sl.elements = sl.elements.filter(x => x.id !== el.id); PLAN_UI.selectedId = null; savePlanDeck(); renderPlanTab(); } }, '删除'))));
+        h('button', { type: 'button', class: 'btn sm danger-ghost', onclick: () => deletePlanElement(el.id) }, '删除'))));
 
   const sec = h('section', { class: 'pl-insp-sec' }, h('h3', null, '样式与数据'));
   if(['text_box', 'conclusion', 'issue_box', 'persona', 'share_table', 'product_lane', 'future_lane'].includes(el.type)){
     sec.append(h('label', { class: 'pl-fld' }, '列头标题', h('input', { value: d.header || '', onchange: e => { planPushUndo('改列头'); d.header = e.target.value; savePlanDeck(); renderPlanTab(); } })));
   }
-  if(['text_box', 'conclusion', 'issue_box'].includes(el.type)){
+  if(el.type === 'conclusion' && Array.isArray(d.rows) && d.rows.length){
+    sec.append(
+      h('label', { class: 'pl-fld' }, '子表头', h('input', { value: d.subHeader || '分档差距', onchange: e => { planPushUndo('改子表头'); d.subHeader = e.target.value; savePlanDeck(); renderPlanTab(); } })),
+      ...d.rows.map(row => h('div', { class: 'pl-conc-row-edit' },
+        h('div', { class: 'pl-conc-row-hd' },
+          h('span', null, row.bandLabel || '档位'),
+          h('select', {
+            onchange: e => { planPushUndo('改结论色阶'); row.tone = e.target.value; d.source = 'manual'; savePlanDeck(); renderPlanTab(); },
+          },
+            h('option', { value: 'high', selected: row.tone === 'high' }, '红 · 重点缺口'),
+            h('option', { value: 'warn', selected: !row.tone || row.tone === 'warn' }, '橙 · 差距追赶'),
+            h('option', { value: 'ok', selected: row.tone === 'ok' }, '绿 · 优势守势'),
+            h('option', { value: 'muted', selected: row.tone === 'muted' }, '灰 · 非核心'))),
+        h('textarea', {
+          style: 'min-height:46px',
+          onchange: e => { planPushUndo('编辑分档对标结论'); row.text = e.target.value; d.source = 'manual'; savePlanDeck(); renderPlanTab(); },
+        }, row.text || ''))));
+  }else if(['text_box', 'conclusion', 'issue_box'].includes(el.type)){
     sec.append(
       h('label', { class: 'pl-fld' }, '正文', h('textarea', { onchange: e => { planPushUndo('改文字'); d.text = e.target.value; savePlanDeck(); renderPlanTab(); } }, d.text || '')),
       h('div', { class: 'pl-grid2' },
@@ -1511,12 +2797,20 @@ function renderPlanInspectorOnly(){
         h('label', { class: 'pl-fld' }, '边框色', h('input', { type: 'color', value: (d.border && d.border !== 'transparent') ? d.border : '#cbd5e1', onchange: e => { planPushUndo('改边框色'); d.border = e.target.value; savePlanDeck(); renderPlanTab(); } }))));
   }else if(el.type === 'callout_box'){
     sec.append(
-      h('label', { class: 'pl-fld' }, '批注文字', h('input', { value: d.label || '', onchange: e => { planPushUndo('改批注'); d.label = e.target.value; savePlanDeck(); renderPlanTab(); } })),
+      h('label', { class: 'pl-fld' }, '批注文字', h('input', { value: d.label || '', onchange: e => { planPushUndo('改批注'); d.label = e.target.value; d.autoGap = false; savePlanDeck(); renderPlanTab(); } })),
       h('div', { class: 'pl-grid2' },
-        h('label', { class: 'pl-fld' }, '位置', h('select', { onchange: e => { planPushUndo('改位置'); d.labelPos = e.target.value; savePlanDeck(); renderPlanTab(); } },
+        h('label', { class: 'pl-fld' }, '位置', h('select', { onchange: e => { planPushUndo('改位置'); d.labelPos = e.target.value; d.autoGap = false; savePlanDeck(); renderPlanTab(); } },
           h('option', { value: 'center', selected: d.labelPos !== 'top-left' }, '居中'),
           h('option', { value: 'top-left', selected: d.labelPos === 'top-left' }, '左上'))),
-        h('label', { class: 'pl-fld' }, '框线色', h('input', { type: 'color', value: d.border || '#C00000', onchange: e => { planPushUndo('改框色'); d.border = e.target.value; d.color = e.target.value; savePlanDeck(); renderPlanTab(); } }))));
+        h('label', { class: 'pl-fld' }, '框线色', h('input', { type: 'color', value: d.border || '#C00000', onchange: e => { planPushUndo('改框色'); d.border = e.target.value; d.color = e.target.value; d.autoGap = false; savePlanDeck(); renderPlanTab(); } }))));
+  }else if(el.type === 'arrow'){
+    sec.append(
+      h('div', { class: 'pl-grid2' },
+        h('label', { class: 'pl-fld' }, '线条色', h('input', { type: 'color', value: d.color || '#C00000', onchange: e => { planPushUndo('改线条色'); d.color = e.target.value; savePlanDeck(); renderPlanTab(); } })),
+        h('label', { class: 'pl-fld' }, '线宽', h('input', { type: 'number', min: 1, max: 6, step: 0.2, value: d.strokeW || 1.8, onchange: e => { planPushUndo('改线宽'); d.strokeW = Number(e.target.value) || 1.8; savePlanDeck(); renderPlanTab(); } }))),
+      h('label', { style: 'display:flex;align-items:center;gap:6px;font-size:12px' },
+        h('input', { type: 'checkbox', checked: !!d.arrowEnd, onchange: e => { planPushUndo('切换箭头端标'); d.arrowEnd = e.target.checked; savePlanDeck(); renderPlanTab(); } }),
+        '显示终点箭头'));
   }else if(el.type === 'badge'){
     sec.append(
       h('div', { class: 'pl-grid2' },
@@ -1580,14 +2874,29 @@ function renderPlanInspectorOnly(){
         h('button', { type: 'button', class: 'btn sm' + (curM === 'eur' ? ' primary' : ''), style: 'flex:1', onclick: () => planSwitchShareMetric(el, 'eur') }, '额份额 (EUR)')),
       h('button', { type: 'button', class: 'btn sm', onclick: () => { planPushUndo('重算份额'); d.matrix = AnyDPlan.computeShareMatrix(DS, RULESET, PLAN.scope); d.header = d.matrix.periodLabel; savePlanDeck(); renderPlanTab(); } }, '↻ 从 GfK 重算份额同比'));
   }else if(el.type === 'product_lane'){
-    sec.append(h('button', { type: 'button', class: 'btn sm primary', onclick: () => {
-      planPushUndo('刷新泳道'); const lu = AnyDPlan.extractLineupCardsForPlan(DS, RULESET, PLAN.scope);
-      d.lanes = d.role === 'our' ? [{ group: PLAN.scope.ourGroup || 'Haier', label: '', byBand: lu.ourByBand }] : lu.rivalLanes;
-      d.bands = lu.bands; savePlanDeck(); renderPlanTab();
-    } }, '↻ 从 GfK 刷新泳道'));
+    sec.append(
+      h('button', { type: 'button', class: 'btn sm', onclick: ev => openPlanAddLanePopover(ev.currentTarget, el) }, '＋ 添加品牌 / 集团泳道'),
+      h('button', { type: 'button', class: 'btn sm primary', onclick: () => {
+        planPushUndo('刷新泳道');
+        const lu = AnyDPlan.extractLineupCardsForPlan(DS, RULESET, PLAN.scope);
+        const ax = PLAN.scope.entityAxis === 'brand' ? 'brand' : 'group';
+        const ourG = PLAN.scope.ourGroup || 'Haier';
+        d.entityAxis = ax;
+        d.lanes = d.role === 'our'
+          ? [{ group: ourG, entity: ourG, entityAxis: ax, label: `${ourG} 机型`, widthRatio: 1, byBand: lu.ourByBand }]
+          : lu.rivalLanes;
+        d.bands = lu.bands;
+        AnyDPlan.reconcileAutoGapCallouts(sl);
+        savePlanDeck(); renderPlanTab();
+      } }, '↻ 从 GfK 刷新泳道'));
   }else if(el.type === 'future_lane'){
     sec.append(h('button', { type: 'button', class: 'btn sm primary', onclick: () => {
-      planPushUndo('同步新品库'); d.cards = AnyDPlan.extractNpdFutureCards(typeof NPD !== 'undefined' ? NPD : null, PLAN.scope); savePlanDeck(); renderPlanTab();
+      planPushUndo('同步新品库');
+      const bands = (Array.isArray(d.bands) && d.bands.length) ? d.bands : AnyDPlan.buildBandsFromEdges(PLAN.scope && PLAN.scope.priceEdges);
+      d.bands = bands;
+      d.byBand = AnyDPlan.extractNpdFutureCardsByBand(typeof NPD !== 'undefined' ? NPD : null, bands, PLAN.scope);
+      savePlanDeck(); renderPlanTab();
+      toast('已从新品立项草案库同步到分档阵容');
     } }, '↻ 从新品布局同步草案'));
   }
   host.append(sec);
@@ -1612,13 +2921,19 @@ function renderPlanTab(){
   host.innerHTML = '';
 
   const armTool = t => { closePlanPop(); PLAN_UI.tool = (PLAN_UI.tool === t && t !== 'select') ? 'select' : t; renderPlanTab(); };
-  const scopeLabel = `${sc.market && sc.market !== 'ALL' ? sc.market : '全部市场'} · ${sc.seg && sc.seg !== 'ALL' ? sc.seg : '全品类'} · ${sc.year || ''}年`;
+  const axisShort = sc.entityAxis === 'brand' ? '按品牌' : '按集团';
+  const scopeLabel = `${sc.market && sc.market !== 'ALL' ? sc.market : '全部市场'} · ${sc.seg && sc.seg !== 'ALL' ? sc.seg : '全品类'} · ${axisShort}`;
 
   // 单行 44px Apple 毛玻璃顶栏
   const scopeBtn = h('button', {
-    type: 'button', class: 'pl-scope-pill', title: '调整市场、品类、周期、价位段与对手品牌（全栏联动对齐）',
+    type: 'button', class: 'pl-scope-pill', title: `${scopeLabel} · 调整市场、品类、按品牌/集团维度、价位段与对手（全栏联动对齐）`,
     onclick: ev => openPlanScopeSharePopover(ev.currentTarget),
   }, h('span', null, scopeLabel), h('i', { class: 'pl-chev' }, '▾'));
+
+  const importLuBtn = h('button', {
+    type: 'button', class: 'pl-link-pill', title: '一键从已有「对阵」阵容导入为规划底图，继承品牌/集团列与价位段',
+    onclick: ev => openPlanImportLineupPopover(ev.currentTarget),
+  }, sl && sl.linkedLineup ? `↻ 同步对阵` : '↙ 导入对阵', h('i', { class: 'pl-chev' }, '▾'));
 
   const aiConnected = !!(typeof WEB !== 'undefined' && WEB);
   const aiBtn = h('button', {
@@ -1662,7 +2977,8 @@ function renderPlanTab(){
   const topbar = h('header', { class: 'pl-topbar' },
     h('div', { class: 'pl-tb-l' },
       h('button', { type: 'button', class: 'pl-icon-btn' + (PLAN_UI.slidesOpen ? ' on' : ''), title: '显示/隐藏缩略图栏', onclick: () => { PLAN_UI.slidesOpen = !PLAN_UI.slidesOpen; renderPlanTab(); } }, plSvg('rail', 15)),
-      scopeBtn),
+      scopeBtn,
+      importLuBtn),
     h('div', { class: 'pl-tb-c' },
       h('button', { type: 'button', class: 'pl-tool-btn' + (PLAN_UI.tool === 'select' ? ' on' : ''), title: '选择与移动 (Esc)', onclick: () => armTool('select') }, plSvg('cursor'), '选择'),
       h('button', { type: 'button', class: 'pl-tool-btn' + (PLAN_UI.tool === 'text_box' ? ' armed' : ''), title: '拖拉绘制文本框', onclick: () => armTool('text_box') }, plSvg('text'), '文本'),
@@ -1734,7 +3050,7 @@ function renderPlanTab(){
       canvasEl.append(
         h('div', { class: 'pl-banner', style: `background:${PLAN.brandColor || '#0057A8'}` }, titleEl),
         h('div', { class: 'pl-brand-mark' },
-          PLAN.brandLogo ? h('img', { src: PLAN.brandLogo, alt: PLAN.brandText || 'Brand' }) : h('b', { style: `color:${PLAN.brandColor || '#0057A8'}` }, PLAN.brandText || 'Haier')),
+          PLAN.brandLogo ? h('img', { src: PLAN.brandLogo, alt: PLAN.brandText || 'Brand', draggable: 'false' }) : h('b', { style: `color:${PLAN.brandColor || '#0057A8'}` }, PLAN.brandText || 'Haier')),
         h('div', { class: 'pl-target-bar' }, targetTxtEl));
     }
     (sl.elements || []).forEach(el => canvasEl.append(renderPlanElementNode(el, sl)));
@@ -1758,10 +3074,10 @@ function renderPlanTab(){
   };
 
   const zoomDock = h('div', { class: 'pl-zoom-dock', role: 'toolbar', 'aria-label': '画布缩放与翻页' },
-    h('button', { type: 'button', title: '缩小', onclick: () => { PLAN_UI.zoom = Math.max(0.4, Math.round(((PLAN_UI.appliedScale || 0.78) - 0.1) * 100) / 100); applyScale(); updatePlanCtxBar(); } }, '−'),
+    h('button', { type: 'button', title: '缩小', onclick: () => { PLAN_UI.zoom = Math.max(0.4, Math.round(((PLAN_UI.appliedScale || 0.78) - 0.1) * 100) / 100); applyScale(); positionPlanCtxBar(); } }, '−'),
     zoomLbl,
-    h('button', { type: 'button', title: '放大', onclick: () => { PLAN_UI.zoom = Math.min(1.5, Math.round(((PLAN_UI.appliedScale || 0.78) + 0.1) * 100) / 100); applyScale(); updatePlanCtxBar(); } }, '＋'),
-    h('button', { type: 'button', title: '适应窗口', onclick: () => { PLAN_UI.zoom = 'fit'; applyScale(); updatePlanCtxBar(); } }, '适应'),
+    h('button', { type: 'button', title: '放大', onclick: () => { PLAN_UI.zoom = Math.min(1.5, Math.round(((PLAN_UI.appliedScale || 0.78) + 0.1) * 100) / 100); applyScale(); positionPlanCtxBar(); } }, '＋'),
+    h('button', { type: 'button', title: '适应窗口', onclick: () => { PLAN_UI.zoom = 'fit'; applyScale(); positionPlanCtxBar(); } }, '适应'),
     h('span', { class: 'pl-dock-sep' }),
     h('button', { type: 'button', title: '上一页', disabled: slIdx <= 0, onclick: () => { PLAN.activeSlideId = PLAN.slides[slIdx - 1].id; PLAN_UI.selectedId = null; renderPlanTab(); } }, '‹'),
     h('span', { class: 'pl-page-lbl' }, `${slIdx + 1} / ${PLAN.slides.length}`),
@@ -1811,24 +3127,34 @@ window.addEventListener('keydown', e => {
   const el = planSelectedEl(), sl = planActiveSlide();
   if(!el || !sl) return;
   if(e.key === 'Delete' || e.key === 'Backspace'){
-    e.preventDefault(); planPushUndo('删除框体');
-    sl.elements = sl.elements.filter(x => x.id !== el.id);
-    PLAN_UI.selectedId = null; savePlanDeck(); patchPlanSelectionDom();
+    e.preventDefault(); deletePlanElement(el.id);
   }else if(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)){
     e.preventDefault();
     const step = e.shiftKey ? 10 : 2;
+    const ox = el.x, oy = el.y;
     if(e.key === 'ArrowLeft') el.x = Math.max(0, el.x - step);
     if(e.key === 'ArrowRight') el.x = Math.min(AnyDPlan.SLIDE_W - el.w, el.x + step);
     if(e.key === 'ArrowUp') el.y = Math.max(0, el.y - step);
     if(e.key === 'ArrowDown') el.y = Math.min(AnyDPlan.SLIDE_H - el.h, el.y + step);
+    if(el.type === 'arrow' && el.data){
+      const ddx = el.x - ox, ddy = el.y - oy;
+      el.data.x1 = (el.data.x1 ?? ox) + ddx; el.data.y1 = (el.data.y1 ?? oy) + ddy;
+      el.data.x2 = (el.data.x2 ?? (ox + el.w)) + ddx; el.data.y2 = (el.data.y2 ?? (oy + el.h)) + ddy;
+    }
     const dom = $(`#plCanvas .pl-el[data-el-id="${el.id}"]`);
     if(dom){ dom.style.left = el.x + 'px'; dom.style.top = el.y + 'px'; }
-    updatePlanCtxBar();
+    positionPlanCtxBar();
     savePlanDeck();
   }
 });
 window.addEventListener('keyup', e => {
   if(e.code === 'Space'){
+    PLAN_UI.spaceReady = false;
+    const st = $('#planView .pl-stage'); if(st) st.classList.remove('space-ready', 'is-panning');
+  }
+});
+window.addEventListener('blur', () => {
+  if(PLAN_UI.spaceReady){
     PLAN_UI.spaceReady = false;
     const st = $('#planView .pl-stage'); if(st) st.classList.remove('space-ready', 'is-panning');
   }

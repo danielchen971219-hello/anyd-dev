@@ -3920,6 +3920,7 @@ const api = {
   extractModelsFromHtml,
   buildAgentBrowserPrompt,
   inferSegment,
+  guessSegGroup,
   buildGfkModelIndex,
   buildGfkModelIndexAsync,
   diffEprelAgainstGfk,

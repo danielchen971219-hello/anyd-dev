@@ -536,9 +536,12 @@ function loadLineups(){
       colOrder,
       hideEmptyRows:x.hideEmptyRows!==false,
       emptyRowsMode:['trim','hide','all'].includes(x.emptyRowsMode)?x.emptyRowsMode:undefined,
-      items:x.items.filter(it=>it&&(Array.isArray(it.members)&&it.members.length||it.model)).map(it=>({
-        id:it.id||'it_'+uid(), members:[...new Set((it.members||[it.model]).map(String).filter(Boolean))], name:String(it.name||''),
-      })),
+      items:x.items.filter(it=>it&&(Array.isArray(it.members)&&it.members.length||it.model)).map(it=>{
+        const out={ id:it.id||'it_'+uid(), members:[...new Set((it.members||[it.model]).map(String).filter(Boolean))], name:String(it.name||'') };
+        if(it.virtual&&typeof it.virtual==='object') out.virtual=clone(it.virtual);
+        if(it.image&&typeof it.image==='string') out.image=it.image;
+        return out;
+      }),
       updatedAt:x.updatedAt||new Date().toISOString(),
     };
   }):[];
